@@ -19,10 +19,25 @@ type FindingSite struct {
 }
 
 // AnswerIDs are the row ids InsertAnswer wrote, in the answer's order.
+// Kept holds every kept finding's row, the ones stored muted or as a repeat
+// of an earlier row (AnswerMarks) included.
 type AnswerIDs struct {
 	Kept    []int64
 	Repeats []int64
 	Dropped []int64
+}
+
+// AnswerMarks are what the caller matched among an answer's kept findings
+// before storing it (scan.MatchKnown against RepoMutes, and against earlier
+// rows from FileFindings): Muted are indexes into Answer.Kept stored with
+// status muted; RepeatOf maps an index into Answer.Kept to the earlier
+// judged row whose verdict it inherits, stored with status repeat. Name the
+// judged row itself, never another repeat: UnreportedCritical follows one
+// step. An index in both, or out of range, is an error. Every other kept
+// finding is stored unjudged.
+type AnswerMarks struct {
+	Muted    []int
+	RepeatOf map[int]int64
 }
 
 // FindingOf is a finding's row with its identity filled: evidence hashes,
@@ -51,6 +66,34 @@ func FindingOf(site FindingSite, f scan.Finding, status string) Finding {
 	}
 }
 
+// ScanFindingOf is a stored finding as the scan package reads it: the
+// model's fields, without the row's identity or verdict.
+func ScanFindingOf(f Finding) scan.Finding {
+	return scan.Finding{
+		File:        f.File,
+		Line:        f.Line,
+		EndLine:     f.EndLine,
+		Category:    f.Category,
+		Headline:    f.Headline,
+		Explanation: f.Explanation,
+		Attack:      f.Attack,
+		Evidence:    f.Evidence,
+		Related:     f.Related,
+	}
+}
+
+// CandidatesOf are rows as judge candidates, ids 1..n in rows' order, and
+// the row id behind each candidate id (for VerdictsOf / CommitJudgeRun).
+func CandidatesOf(rows []Finding) ([]scan.Candidate, map[int]int64) {
+	cands := make([]scan.Candidate, 0, len(rows))
+	rowOf := make(map[int]int64, len(rows))
+	for i, r := range rows {
+		cands = append(cands, scan.Candidate{ID: i + 1, Finding: ScanFindingOf(r)})
+		rowOf[i+1] = r.ID
+	}
+	return cands, rowOf
+}
+
 // InsertAnswer stores one scan answer in one transaction: the kept findings
 // unjudged, each repeat with repeat_of naming its kept row, each drop with
 // its reason. A dropped finding is stored as the model sent it, has_secret
@@ -58,40 +101,66 @@ func FindingOf(site FindingSite, f scan.Finding, status string) Finding {
 func InsertAnswer(ctx context.Context, db *sql.DB, site FindingSite, ans scan.Answer) (AnswerIDs, error) {
 	var ids AnswerIDs
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
-		for _, f := range ans.Kept {
-			id, err := insertFinding(ctx, tx, FindingOf(site, f, FindingUnjudged))
-			if err != nil {
-				return err
-			}
-			ids.Kept = append(ids.Kept, id)
-		}
-		for _, r := range ans.Repeats {
-			if r.Of < 0 || r.Of >= len(ids.Kept) {
-				return fmt.Errorf("repeat of kept finding %d: the answer keeps %d", r.Of, len(ids.Kept))
-			}
-			row := FindingOf(site, r.Finding, FindingRepeat)
-			row.RepeatOf = &ids.Kept[r.Of]
-			id, err := insertFinding(ctx, tx, row)
-			if err != nil {
-				return err
-			}
-			ids.Repeats = append(ids.Repeats, id)
-		}
-		for _, d := range ans.Dropped {
-			row := FindingOf(site, d.Finding, FindingDroppedValidation)
-			row.DropReason = &d.Reason
-			// Its headline, explanation or attack carry the secret-like text.
-			row.HasSecret = row.HasSecret || d.Reason == scan.DropSecretInText
-			id, err := insertFinding(ctx, tx, row)
-			if err != nil {
-				return err
-			}
-			ids.Dropped = append(ids.Dropped, id)
-		}
-		return nil
+		var err error
+		ids, err = insertAnswer(ctx, tx, site, ans, AnswerMarks{})
+		return err
 	})
 	if err != nil {
 		return AnswerIDs{}, err
+	}
+	return ids, nil
+}
+
+func insertAnswer(ctx context.Context, q Querier, site FindingSite, ans scan.Answer, marks AnswerMarks) (AnswerIDs, error) {
+	var ids AnswerIDs
+	muted := map[int]bool{}
+	for _, i := range marks.Muted {
+		if i < 0 || i >= len(ans.Kept) {
+			return AnswerIDs{}, fmt.Errorf("muted kept finding %d: the answer keeps %d", i, len(ans.Kept))
+		}
+		muted[i] = true
+	}
+	for i := range marks.RepeatOf {
+		if i < 0 || i >= len(ans.Kept) || muted[i] {
+			return AnswerIDs{}, fmt.Errorf("repeat mark on kept finding %d: out of range or muted too", i)
+		}
+	}
+	for i, f := range ans.Kept {
+		row := FindingOf(site, f, FindingUnjudged)
+		switch of, repeat := marks.RepeatOf[i]; {
+		case muted[i]:
+			row.Status = FindingMuted
+		case repeat:
+			row.Status, row.RepeatOf = FindingRepeat, &of
+		}
+		id, err := insertFinding(ctx, q, row)
+		if err != nil {
+			return AnswerIDs{}, err
+		}
+		ids.Kept = append(ids.Kept, id)
+	}
+	for _, r := range ans.Repeats {
+		if r.Of < 0 || r.Of >= len(ids.Kept) {
+			return AnswerIDs{}, fmt.Errorf("repeat of kept finding %d: the answer keeps %d", r.Of, len(ids.Kept))
+		}
+		row := FindingOf(site, r.Finding, FindingRepeat)
+		row.RepeatOf = &ids.Kept[r.Of]
+		id, err := insertFinding(ctx, q, row)
+		if err != nil {
+			return AnswerIDs{}, err
+		}
+		ids.Repeats = append(ids.Repeats, id)
+	}
+	for _, d := range ans.Dropped {
+		row := FindingOf(site, d.Finding, FindingDroppedValidation)
+		row.DropReason = &d.Reason
+		// Its headline, explanation or attack carry the secret-like text.
+		row.HasSecret = row.HasSecret || d.Reason == scan.DropSecretInText
+		id, err := insertFinding(ctx, q, row)
+		if err != nil {
+			return AnswerIDs{}, err
+		}
+		ids.Dropped = append(ids.Dropped, id)
 	}
 	return ids, nil
 }
@@ -133,11 +202,6 @@ func insertFinding(ctx context.Context, q Querier, f Finding) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var reported *string
-	if f.ReportedAt != nil {
-		s := f.ReportedAt.UTC().Format(timeFormat)
-		reported = &s
-	}
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO findings (scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
 		       category, headline, explanation, attack, evidence, evidence_hashes, related, fingerprint, has_secret, status,
@@ -145,31 +209,37 @@ func insertFinding(ctx context.Context, q Querier, f Finding) (int64, error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ScanID, f.TeamSlug, f.Project, f.Repo, f.Day, f.File, f.Line, f.EndLine,
 		f.Category, f.Headline, f.Explanation, f.Attack, evidence, hashes, related, f.Fingerprint, f.HasSecret, f.Status,
-		f.DropReason, f.JudgeReason, proof, f.RepeatOf, f.ScanPRID, f.CommentID, reported)
+		f.DropReason, f.JudgeReason, proof, f.RepeatOf, f.ScanPRID, f.CommentID, formatTimePtr(f.ReportedAt))
 	if err != nil {
 		return 0, fmt.Errorf("insert finding: %w", err)
 	}
 	return res.LastInsertId()
 }
 
-// timeFormat is how a timestamp column is written, as the schema's
-// strftime defaults write it.
-const timeFormat = "2006-01-02T15:04:05Z"
+// findingSelect is the SELECT readFindings scans; callers add FROM's
+// WHERE/ORDER. The table is aliased f.
+const findingSelect = `
+	SELECT f.id, f.scan_id, f.team_slug, f.project_key, f.repo_slug, f.day, f.file, f.line, f.end_line,
+	       f.category, f.headline, f.explanation, f.attack, f.evidence, f.evidence_hashes, f.related, f.fingerprint,
+	       f.has_secret, f.status, f.drop_reason, f.judge_reason, f.proof, f.repeat_of, f.scan_pr_id, f.comment_id,
+	       f.reported_at, f.created_at
+	FROM findings f`
 
-// FileFindings lists every finding stored for one file of a team's repo,
-// oldest first, whatever its status: the caller picks the judged ones, the
-// reported ones, and compares their EvidenceHashes (KnownFindings).
-func FileFindings(ctx context.Context, q Querier, team, project, repo, file string) ([]Finding, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
-		       category, headline, explanation, attack, evidence, evidence_hashes, related, fingerprint, has_secret, status,
-		       drop_reason, judge_reason, proof, repeat_of, scan_pr_id, comment_id, reported_at, created_at
-		FROM findings
-		WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND file = ?
-		ORDER BY id`, team, project, repo, file)
+// statusFilter keeps rows whose status is in the JSON array argument
+// statusArg makes; an empty array keeps every row.
+const statusFilter = `(? = '[]' OR f.status IN (SELECT value FROM json_each(?)))`
+
+// statusArgs are statusFilter's two arguments.
+func statusArgs(statuses []string) ([]any, error) {
+	list, err := jsonList(statuses)
 	if err != nil {
-		return nil, fmt.Errorf("list findings: %w", err)
+		return nil, err
 	}
+	return []any{list, list}, nil
+}
+
+// readFindings reads findingSelect's rows.
+func readFindings(rows *sql.Rows) ([]Finding, error) {
 	defer func() { _ = rows.Close() }()
 	var out []Finding
 	for rows.Next() {
@@ -182,6 +252,7 @@ func FileFindings(ctx context.Context, q Querier, team, project, repo, file stri
 			&reported, &created); err != nil {
 			return nil, fmt.Errorf("scan finding: %w", err)
 		}
+		var err error
 		if f.Evidence, err = parseList("evidence", evidence); err != nil {
 			return nil, err
 		}
@@ -205,14 +276,63 @@ func FileFindings(ctx context.Context, q Querier, team, project, repo, file stri
 	return out, rows.Err()
 }
 
+// queryFindings runs query, findingSelect with its WHERE, and reads the rows.
+func queryFindings(ctx context.Context, q Querier, query string, args ...any) ([]Finding, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list findings: %w", err)
+	}
+	return readFindings(rows)
+}
+
+// FileFindings lists the findings stored for one file of a team's repo,
+// oldest first; with statuses only those, without every one. The caller
+// picks the judged ones, the reported ones, and compares their
+// EvidenceHashes (KnownFindings).
+func FileFindings(ctx context.Context, q Querier, team, project, repo, file string, statuses ...string) ([]Finding, error) {
+	sargs, err := statusArgs(statuses)
+	if err != nil {
+		return nil, err
+	}
+	return queryFindings(ctx, q, findingSelect+`
+		WHERE f.team_slug = ? AND f.project_key = ? AND f.repo_slug = ? AND f.file = ? AND `+statusFilter+`
+		ORDER BY f.id`, append([]any{team, project, repo, file}, sargs...)...)
+}
+
+// ScanFindings lists a scan's findings, oldest first; with statuses only
+// those (ScanFindings(ctx, q, id, FindingUnjudged) are the judge's next
+// candidates, CandidatesOf).
+func ScanFindings(ctx context.Context, q Querier, scanID int64, statuses ...string) ([]Finding, error) {
+	sargs, err := statusArgs(statuses)
+	if err != nil {
+		return nil, err
+	}
+	return queryFindings(ctx, q, findingSelect+` WHERE f.scan_id = ? AND `+statusFilter+` ORDER BY f.id`,
+		append([]any{scanID}, sargs...)...)
+}
+
+// muteSelect is the SELECT queryMutes scans; callers add WHERE/ORDER.
+const muteSelect = `
+	SELECT id, team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id, comment_id,
+	       muted_by, created_at
+	FROM mutes`
+
 // FileMutes lists the mutes of one file of a team's repo, oldest first.
 func FileMutes(ctx context.Context, q Querier, team, project, repo, file string) ([]Mute, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id, comment_id,
-		       muted_by, created_at
-		FROM mutes
-		WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND file = ?
-		ORDER BY id`, team, project, repo, file)
+	return queryMutes(ctx, q, muteSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND file = ? ORDER BY id`,
+		team, project, repo, file)
+}
+
+// RepoMutes lists every mute of a team's repo, oldest first: one read for
+// all files of a chunk (KnownMutes, scan.MatchKnown).
+func RepoMutes(ctx context.Context, q Querier, team, project, repo string) ([]Mute, error) {
+	return queryMutes(ctx, q, muteSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? ORDER BY id`,
+		team, project, repo)
+}
+
+// queryMutes runs query, muteSelect with its WHERE, and reads the rows.
+func queryMutes(ctx context.Context, q Querier, query string, args ...any) ([]Mute, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list mutes: %w", err)
 	}
@@ -255,7 +375,9 @@ func KnownMutes(ms []Mute) []scan.Known {
 	return out
 }
 
-// inTx runs fn in a transaction, committed when fn returns nil.
+// inTx runs fn in a transaction, committed when fn returns nil. The driver
+// opens it BEGIN IMMEDIATE (ncruces' default _txlock): the write lock is
+// taken up front, so a check and the write it guards see the same table.
 func inTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

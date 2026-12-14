@@ -29,7 +29,8 @@ const (
 	CallJudge   = "judge"
 )
 
-// Day is one team's scan day; the row is the daily limit.
+// Day is one team's scan day; the row is the daily limit. The calls taken
+// against it are counted in calls (BudgetCallsUsed), not kept here.
 //
 // Table: days
 type Day struct {
@@ -37,7 +38,6 @@ type Day struct {
 	Day        string
 	ClaimedAt  time.Time
 	FinishedAt *time.Time
-	CallsUsed  int
 	Outcome    *string
 	ScanID     *int64
 }
@@ -151,10 +151,12 @@ type Finding struct {
 	JudgeReason *string
 	Proof       []string
 	RepeatOf    *int64
-	ScanPRID    *int64
-	CommentID   *int64
-	ReportedAt  *time.Time
-	CreatedAt   time.Time
+	// ScanPRID is the prs row (PR.ID) it was reported in, not Bitbucket's PR
+	// id; CommentID the Bitbucket comment holding it.
+	ScanPRID   *int64
+	CommentID  *int64
+	ReportedAt *time.Time
+	CreatedAt  time.Time
 }
 
 // PR is the PR a scan reports its critical findings in. PRID is nil while
@@ -176,7 +178,7 @@ type PR struct {
 
 // Mute is a finding marked a false positive in its report PR. It matches a
 // later finding in the same repo and file sharing at least one evidence line
-// hash.
+// hash. PRID is Bitbucket's PR id, CommentID the reply that muted it.
 //
 // Table: mutes
 type Mute struct {

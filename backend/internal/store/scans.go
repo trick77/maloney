@@ -1,0 +1,323 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/scan"
+)
+
+// RepoRef names one repo of a team: the project key and the repo slug.
+type RepoRef struct {
+	Project string
+	Repo    string
+}
+
+// NewScan is a scan row to start: the repo, the branch and head commit it
+// scans, the hash of the file order (files.Plan.Hash) and the number of
+// files in it.
+type NewScan struct {
+	TeamSlug   string
+	Project    string
+	Repo       string
+	Branch     string
+	CommitID   string
+	OrderHash  string
+	FilesTotal int
+}
+
+// ErrScanRunning is InsertScan for a team that has a running scan: at most
+// one per team. Resume it (RunningScan) or end it (EndScan) first.
+var ErrScanRunning = errors.New("the team already has a running scan")
+
+// endStatuses are the statuses EndScan may set.
+var endStatuses = []string{ScanCompleted, ScanAbandoned, ScanTooLarge}
+
+// Scan end reasons the runner writes (scans.end_reason has no CHECK).
+const (
+	// EndHeadMoved: the branch head moved; ReplaceScan starts over.
+	EndHeadMoved = "head_moved"
+	// EndTooManyFailures: failed_attempts at the cursor reached the cap.
+	EndTooManyFailures = "too_many_failures"
+	// EndTooLarge: the repo is over the clone size limit.
+	EndTooLarge = "too_large"
+	// EndRepoGone: the repo is no longer held or no longer on Bitbucket.
+	EndRepoGone = "repo_gone"
+)
+
+// InsertScan starts a running scan at cursor 0 (started_at = updated_at =
+// now) and returns its id; ErrScanRunning when the team has one running.
+func InsertScan(ctx context.Context, db *sql.DB, s NewScan, now time.Time) (int64, error) {
+	var id int64
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		id, err = insertRunning(ctx, tx, s, now)
+		return err
+	})
+	return id, err
+}
+
+func insertRunning(ctx context.Context, tx *sql.Tx, s NewScan, now time.Time) (int64, error) {
+	var running int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM scans WHERE team_slug = ? AND status = ?`,
+		s.TeamSlug, ScanRunning).Scan(&running); err != nil {
+		return 0, fmt.Errorf("insert scan: %w", err)
+	}
+	if running > 0 {
+		return 0, ErrScanRunning
+	}
+	return insertScanRow(ctx, tx, s, ScanRunning, nil, nil, now)
+}
+
+func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, reason, finished *string, now time.Time) (int64, error) {
+	at := formatTime(now)
+	res, err := q.ExecContext(ctx, `
+		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
+		       files_total, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, at, at, finished)
+	if err != nil {
+		return 0, fmt.Errorf("insert scan: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// InsertTooLargeScan writes a scan of a repo over the clone size limit,
+// closed at once: status too_large, end_reason EndTooLarge, finished now.
+// It never collides with the running scan. OrderHash and FilesTotal may be
+// zero: nothing was read.
+func InsertTooLargeScan(ctx context.Context, q Querier, s NewScan, now time.Time) (int64, error) {
+	reason, at := EndTooLarge, formatTime(now)
+	return insertScanRow(ctx, q, s, ScanTooLarge, &reason, &at, now)
+}
+
+// ReplaceScan ends the running scan oldID as abandoned with reason (e.g.
+// EndHeadMoved) and starts s in its place, in one transaction. The old
+// scan's findings stay with it.
+func ReplaceScan(ctx context.Context, db *sql.DB, oldID int64, reason string, s NewScan, now time.Time) (int64, error) {
+	var id int64
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		if err := endScan(ctx, tx, oldID, ScanAbandoned, reason, now); err != nil {
+			return err
+		}
+		var err error
+		id, err = insertRunning(ctx, tx, s, now)
+		return err
+	})
+	return id, err
+}
+
+// EndScan closes a running scan: status ScanCompleted, ScanAbandoned (a
+// failed scan: reason says why, e.g. EndTooManyFailures) or ScanTooLarge;
+// reason "" stores none. ErrNotFound when the scan is not running.
+func EndScan(ctx context.Context, q Querier, scanID int64, status, reason string, now time.Time) error {
+	return endScan(ctx, q, scanID, status, reason, now)
+}
+
+func endScan(ctx context.Context, q Querier, scanID int64, status, reason string, now time.Time) error {
+	if !slices.Contains(endStatuses, status) {
+		return fmt.Errorf("end scan %d: status %q ends no scan", scanID, status)
+	}
+	at := formatTime(now)
+	return execOne(ctx, q, fmt.Sprintf("end scan %d", scanID), `
+		UPDATE scans SET status = ?, end_reason = ?, finished_at = ?, updated_at = ?
+		WHERE id = ? AND status = ?`, status, nonEmpty(reason), at, at, scanID, ScanRunning)
+}
+
+// ResetCursor restarts a running scan from index 0 at the same commit: the
+// recomputed file order hashes differently (a release changed the ordering
+// rules). File counters and failed_attempts restart too; the repository
+// profile and the findings stay.
+func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal int, now time.Time) error {
+	return execOne(ctx, q, fmt.Sprintf("reset scan %d", scanID), `
+		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_scanned = 0,
+		       files_skipped = 0, failed_attempts = 0, updated_at = ?
+		WHERE id = ? AND status = ?`, orderHash, filesTotal, formatTime(now), scanID, ScanRunning)
+}
+
+// ChunkWrite is one scanned chunk as CommitChunk commits it: the answer's
+// findings (Site carries the scan id), the scan call's row, the matches the
+// caller made among the kept findings, and where the cursor goes.
+type ChunkWrite struct {
+	Site   FindingSite
+	Call   Call
+	Answer scan.Answer
+	Marks  AnswerMarks
+	// Next is chunk.Chunk.Next; with Done the cursor goes to the end of the
+	// order (next_index = files_total) instead.
+	Next chunk.Cursor
+	Done bool
+	// Scanned and Skipped add to files_scanned and files_skipped
+	// (chunk.Chunk.Scanned, len(chunk.Chunk.Skipped)).
+	Scanned int
+	Skipped int
+}
+
+// CommitChunk commits one scanned chunk in one transaction: the call row,
+// the findings (InsertAnswer with w.Marks), the cursor, the file counters,
+// failed_attempts reset to 0, updated_at now. The scan must be running
+// (ErrNotFound otherwise), and then nothing is written. Ending the scan
+// after its last chunk is EndScan's.
+func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (AnswerIDs, error) {
+	var ids AnswerIDs
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := InsertCall(ctx, tx, w.Call); err != nil {
+			return err
+		}
+		var err error
+		if ids, err = insertAnswer(ctx, tx, w.Site, w.Answer, w.Marks); err != nil {
+			return err
+		}
+		return execOne(ctx, tx, fmt.Sprintf("advance scan %d", w.Site.ScanID), `
+			UPDATE scans SET
+			       next_index = CASE WHEN ? THEN files_total ELSE ? END,
+			       next_line = CASE WHEN ? THEN 0 ELSE ? END,
+			       files_scanned = files_scanned + ?, files_skipped = files_skipped + ?,
+			       failed_attempts = 0, updated_at = ?
+			WHERE id = ? AND status = ?`,
+			w.Done, w.Next.Index, w.Done, w.Next.Line, w.Scanned, w.Skipped, formatTime(now), w.Site.ScanID, ScanRunning)
+	})
+	if err != nil {
+		return AnswerIDs{}, err
+	}
+	return ids, nil
+}
+
+// FailChunk records a failure at the cursor in one transaction: the failed
+// call's row when there was a call (nil for a clone or read failure), and
+// failed_attempts + 1. Returns the failures in a row now; the cursor stays.
+// ErrNotFound when the scan is not running.
+func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now time.Time) (int, error) {
+	var n int
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		if call != nil {
+			if _, err := InsertCall(ctx, tx, *call); err != nil {
+				return err
+			}
+		}
+		err := tx.QueryRowContext(ctx, `
+			UPDATE scans SET failed_attempts = failed_attempts + 1, updated_at = ?
+			WHERE id = ? AND status = ? RETURNING failed_attempts`,
+			formatTime(now), scanID, ScanRunning).Scan(&n)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("fail chunk of scan %d: %w", scanID, ErrNotFound)
+		}
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// scanSelect is the SELECT readScan scans; callers add WHERE/ORDER.
+const scanSelect = `
+	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
+	       next_index, next_line, order_hash, files_total, files_scanned, files_skipped, failed_attempts,
+	       started_at, updated_at, finished_at
+	FROM scans`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func readScan(r rowScanner) (Scan, error) {
+	var s Scan
+	var started, updated string
+	var finished *string
+	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
+		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesScanned, &s.FilesSkipped,
+		&s.FailedAttempts, &started, &updated, &finished); err != nil {
+		return Scan{}, err
+	}
+	var err error
+	if s.StartedAt, err = parseTime("started_at", started); err != nil {
+		return Scan{}, err
+	}
+	if s.UpdatedAt, err = parseTime("updated_at", updated); err != nil {
+		return Scan{}, err
+	}
+	if s.FinishedAt, err = parseTimePtr("finished_at", finished); err != nil {
+		return Scan{}, err
+	}
+	return s, nil
+}
+
+// oneScan runs query (scanSelect with its WHERE) and reads its one row; nil
+// for none.
+func oneScan(ctx context.Context, q Querier, query string, args ...any) (*Scan, error) {
+	s, err := readScan(q.QueryRowContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get scan: %w", err)
+	}
+	return &s, nil
+}
+
+// GetScan is the scan with that id, nil when there is none.
+func GetScan(ctx context.Context, q Querier, scanID int64) (*Scan, error) {
+	return oneScan(ctx, q, scanSelect+` WHERE id = ?`, scanID)
+}
+
+// RunningScan is the team's running scan, nil when it has none: the scan
+// to resume before picking a repo.
+func RunningScan(ctx context.Context, q Querier, team string) (*Scan, error) {
+	return oneScan(ctx, q, scanSelect+` WHERE team_slug = ? AND status = ?`, team, ScanRunning)
+}
+
+// LastScan is the repo's newest scan of any status, nil when it was never
+// scanned.
+func LastScan(ctx context.Context, q Querier, team, project, repo string) (*Scan, error) {
+	return oneScan(ctx, q, scanSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ?
+		ORDER BY id DESC LIMIT 1`, team, project, repo)
+}
+
+// LastCompletedScan is the repo's newest completed scan, nil when none
+// completed: a head equal to its CommitID means nothing changed, skip.
+func LastCompletedScan(ctx context.Context, q Querier, team, project, repo string) (*Scan, error) {
+	return oneScan(ctx, q, scanSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND status = ?
+		ORDER BY id DESC LIMIT 1`, team, project, repo, ScanCompleted)
+}
+
+// RotationOrder sorts the candidate repos (the team's repos the caller
+// listed, exclusions applied) into the order to try them: repos never
+// scanned first, then by the last activity of their newest scan (its
+// updated_at), oldest first; ties by project key without case, then repo
+// slug. Project keys match the stored scans without case. The caller still
+// skips the ones whose head is unchanged or whose report PR is open.
+func RotationOrder(ctx context.Context, q Querier, team string, candidates []RepoRef) ([]RepoRef, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT upper(project_key), repo_slug, max(updated_at) FROM scans WHERE team_slug = ?
+		GROUP BY upper(project_key), repo_slug`, team)
+	if err != nil {
+		return nil, fmt.Errorf("rotation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	last := map[RepoRef]string{}
+	for rows.Next() {
+		var project, repo, at string
+		if err := rows.Scan(&project, &repo, &at); err != nil {
+			return nil, fmt.Errorf("rotation: %w", err)
+		}
+		last[RepoRef{Project: project, Repo: repo}] = at
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := slices.Clone(candidates)
+	key := func(r RepoRef) RepoRef { return RepoRef{Project: strings.ToUpper(r.Project), Repo: r.Repo} }
+	// The timestamps are fixed-width RFC 3339 UTC text: they sort as text,
+	// and "" (never scanned) sorts first.
+	slices.SortStableFunc(out, func(a, b RepoRef) int {
+		ka, kb := key(a), key(b)
+		return cmp.Or(cmp.Compare(last[ka], last[kb]), cmp.Compare(ka.Project, kb.Project), cmp.Compare(ka.Repo, kb.Repo))
+	})
+	return out, nil
+}

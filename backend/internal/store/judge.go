@@ -51,29 +51,61 @@ func VerdictOf(id int64, j scan.JudgedCandidate) (Verdict, bool) {
 // judgedStatuses are the statuses a verdict may set.
 var judgedStatuses = []string{FindingCritical, FindingNotCritical, FindingJudgedDropped}
 
+// VerdictsOf are a judge run's verdicts on stored rows, in run order:
+// rowOf maps each candidate id to its row (CandidatesOf). A candidate left
+// without a verdict, or with an id rowOf does not hold, gives none.
+func VerdictsOf(run scan.JudgeRun, rowOf map[int]int64) []Verdict {
+	var out []Verdict
+	for _, j := range run.Judged {
+		id, ok := rowOf[j.Candidate.ID]
+		if !ok {
+			continue
+		}
+		if v, ok := VerdictOf(id, j); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // SetVerdicts stores one judge run's verdicts in one transaction: status,
 // judge_reason and proof. Each finding must still be unjudged; one that is
 // not, or a status no verdict sets, rolls the whole run back.
 func SetVerdicts(ctx context.Context, db *sql.DB, vs []Verdict) error {
+	return inTx(ctx, db, func(tx *sql.Tx) error { return setVerdicts(ctx, tx, vs) })
+}
+
+// CommitJudgeRun stores a judge run in one transaction: its calls (JudgeCalls
+// on site) and its verdicts (VerdictsOf with rowOf), as SetVerdicts does.
+func CommitJudgeRun(ctx context.Context, db *sql.DB, site CallSite, run scan.JudgeRun, rowOf map[int]int64) error {
 	return inTx(ctx, db, func(tx *sql.Tx) error {
-		for _, v := range vs {
-			if !slices.Contains(judgedStatuses, v.Status) {
-				return fmt.Errorf("verdict on finding %d: status %q is no verdict", v.FindingID, v.Status)
-			}
-			proof, err := jsonList(v.Proof)
-			if err != nil {
+		for _, c := range JudgeCalls(site, run) {
+			if _, err := InsertCall(ctx, tx, c); err != nil {
 				return err
 			}
-			res, err := tx.ExecContext(ctx, `
-				UPDATE findings SET status = ?, judge_reason = ?, proof = ?
-				WHERE id = ? AND status = ?`, v.Status, v.Reason, proof, v.FindingID, FindingUnjudged)
-			if err != nil {
-				return fmt.Errorf("verdict on finding %d: %w", v.FindingID, err)
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				return fmt.Errorf("verdict on finding %d: no unjudged finding with that id", v.FindingID)
-			}
 		}
-		return nil
+		return setVerdicts(ctx, tx, VerdictsOf(run, rowOf))
 	})
+}
+
+func setVerdicts(ctx context.Context, q Querier, vs []Verdict) error {
+	for _, v := range vs {
+		if !slices.Contains(judgedStatuses, v.Status) {
+			return fmt.Errorf("verdict on finding %d: status %q is no verdict", v.FindingID, v.Status)
+		}
+		proof, err := jsonList(v.Proof)
+		if err != nil {
+			return err
+		}
+		res, err := q.ExecContext(ctx, `
+			UPDATE findings SET status = ?, judge_reason = ?, proof = ?
+			WHERE id = ? AND status = ?`, v.Status, v.Reason, proof, v.FindingID, FindingUnjudged)
+		if err != nil {
+			return fmt.Errorf("verdict on finding %d: %w", v.FindingID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("verdict on finding %d: no unjudged finding with that id", v.FindingID)
+		}
+	}
+	return nil
 }

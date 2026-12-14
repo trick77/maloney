@@ -8,15 +8,14 @@
 -- key: insert order stays free and no row's delete is blocked by another.
 
 -- One row per team and scan day: the row IS the daily limit. claimed_at by
--- the first scheduler tick of the day; calls_used counts model calls taken
--- against the day's budget; finished_at set once. scan_id is the scan worked
--- on last that day.
+-- the first scheduler tick of the day; finished_at set once. scan_id is the
+-- scan worked on last that day. The calls taken against the day's budget are
+-- counted in calls (kinds profile and scan), never kept here: one ledger.
 CREATE TABLE days (
     team_slug   TEXT NOT NULL,
     day         TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     claimed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     finished_at TEXT,
-    calls_used  INTEGER NOT NULL DEFAULT 0 CHECK (calls_used >= 0),
     outcome     TEXT,
     scan_id     INTEGER,
     PRIMARY KEY (team_slug, day)
@@ -108,6 +107,8 @@ CREATE TABLE calls (
 
 CREATE INDEX calls_team_idx ON calls (team_slug, created_at);
 CREATE INDEX calls_created_idx ON calls (created_at);
+-- The day's budget count and the status page's per-day sums.
+CREATE INDEX calls_day_idx ON calls (team_slug, day);
 
 -- The PR a scan reports its critical findings in. pr_id is NULL while
 -- opening (the row is written before Bitbucket is asked).
@@ -142,8 +143,10 @@ CREATE INDEX prs_pr_idx ON prs (team_slug, project_key, repo_slug, pr_id);
 -- files or symbols the scan said are needed to follow the flaw (a JSON
 -- array): model text, only ever resolved against the scanned tree, so a
 -- judge run on a later day shows the same neighbours. judge_reason and proof
--- are the judge's. scan_pr_id/comment_id/reported_at are set once it is
--- reported.
+-- are the judge's. scan_pr_id/comment_id/reported_at are set when it is
+-- reported: scan_pr_id is the prs row (prs.id, not Bitbucket's PR id),
+-- comment_id the Bitbucket comment holding it. A finding whose PR closed is
+-- reported again, and relinked, in the scan's next PR.
 CREATE TABLE findings (
     id              INTEGER PRIMARY KEY,
     scan_id         INTEGER NOT NULL,
@@ -180,12 +183,15 @@ CREATE TABLE findings (
 CREATE INDEX findings_repo_file_idx ON findings (team_slug, project_key, repo_slug, file);
 CREATE INDEX findings_scan_idx ON findings (scan_id);
 CREATE INDEX findings_team_idx ON findings (team_slug, created_at);
+-- The webhook's lookup of a finding by its PR and comment.
+CREATE INDEX findings_pr_idx ON findings (scan_pr_id, comment_id);
 
 -- A finding someone in the report PR marked a false positive, by replying
 -- the fixed phrase under its comment. A mute matches a later finding in the
 -- same repo and file that shares at least one evidence line hash
--- (evidence_hashes, a JSON array). finding_id is the finding answered;
--- pr_id/comment_id the Bitbucket PR and comment; muted_by the replier's
+-- (evidence_hashes, a JSON array). finding_id is the finding answered, whose
+-- status turns muted with it; pr_id is the Bitbucket PR, comment_id the
+-- Bitbucket comment of the reply that muted it; muted_by the replier's
 -- Bitbucket user slug.
 CREATE TABLE mutes (
     id              INTEGER PRIMARY KEY,

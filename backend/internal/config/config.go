@@ -11,8 +11,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,6 +36,7 @@ const (
 	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
 	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile         = "BACKEND_GIT_CA_FILE"
+	EnvPublicURL         = "BACKEND_PUBLIC_URL"
 	DefaultAddr          = ":8080"
 	DefaultDataDir       = "/data"
 	DefaultTeamsConfig   = "teams.yaml"
@@ -72,6 +75,9 @@ type Config struct {
 	// own store: the git binary ignores SSL_CERT_FILE, so a TLS-inspecting
 	// proxy's CA reaches it only this way. Empty: git's own store.
 	GitCAFile string
+	// PublicURL is how Bitbucket reaches this instance, the webhook URLs'
+	// base: scheme and host, no trailing slash. "" leaves onboarding off.
+	PublicURL string
 	Scan      Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
 	// with the reason. A slug is in exactly one of the two.
@@ -125,6 +131,13 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 	if _, err := logging.ParseLevel(c.LogLevel); err != nil {
 		r.Fail("%s: %v", EnvLogLevel, err)
 	}
+	if raw := r.String(EnvPublicURL, ""); raw != "" {
+		if u, err := publicURL(raw); err != nil {
+			r.Fail("%s: %v, got %q", EnvPublicURL, err, raw)
+		} else {
+			c.PublicURL = u
+		}
+	}
 	start := r.String(EnvScanDayStart, DefaultScanDayStart)
 	if setEmpty(lookup, EnvScanDayStart) {
 		start = ""
@@ -162,6 +175,29 @@ func readableFile(path string) error {
 		return fmt.Errorf("%s: not a regular file", path)
 	}
 	return nil
+}
+
+// publicURL validates BACKEND_PUBLIC_URL: http(s), a host, and nothing a
+// webhook path could not be appended to (a path, a query, a fragment) or
+// that would carry a credential. One trailing slash is dropped.
+func publicURL(raw string) (string, error) {
+	trimmed := strings.TrimSuffix(raw, "/")
+	u, err := url.Parse(trimmed)
+	switch {
+	case err != nil:
+		return "", errors.New("not a URL")
+	case u.Scheme != "https" && u.Scheme != "http":
+		return "", errors.New("scheme must be http or https")
+	case u.Host == "":
+		return "", errors.New("host required")
+	case u.User != nil:
+		return "", errors.New("must not carry userinfo")
+	case u.Path != "" || u.RawPath != "":
+		return "", errors.New("must not carry a path")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
+		return "", errors.New("must not carry a query or fragment")
+	}
+	return trimmed, nil
 }
 
 // Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.

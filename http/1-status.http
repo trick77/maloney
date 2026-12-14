@@ -1,0 +1,21 @@
+# maloney team onboarding, IntelliJ HTTP client. Pick an environment (dev / prod): copy
+# http-client.env.json.example to http-client.env.json (gitignored), fill in host, team, secret and token there; do not
+# commit secret or token.
+#   {{secret}}  the team's webhook secret (from the maloney admin): authenticates every call
+#   {{token}}   your own Bitbucket HTTP access token with project admin, NOT the team bot's token (it has no admin)
+
+### Status of everything the team holds: ownership, bot write access, webhook state, stray repo hooks. No writes.
+POST {{host}}/onboard/{{team}}
+Authorization: Bearer {{secret}}
+X-Bitbucket-Token: {{token}}
+Content-Type: application/json
+
+{"action": "status"}
+
+### The same for some targets only
+POST {{host}}/onboard/{{team}}
+Authorization: Bearer {{secret}}
+X-Bitbucket-Token: {{token}}
+Content-Type: application/json
+
+{"action": "status", "targets": ["PLAT", "INFRA/terraform-core"]}

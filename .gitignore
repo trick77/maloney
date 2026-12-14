@@ -7,3 +7,5 @@ bin/
 /data/
 # The deployment's own teams file; teams.example.yaml is the template.
 /teams.yaml
+# The HTTP client's filled-in environment: team secret and Bitbucket token.
+/http/http-client.env.json

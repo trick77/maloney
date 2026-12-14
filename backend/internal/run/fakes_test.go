@@ -530,9 +530,42 @@ type fakeReporter struct {
 	// answered; nil keeps every live PR live.
 	prClosed func(project, repo string) (string, error)
 	settles  int
+	// prState, when set, is Bitbucket's state of a repo's declined report PR
+	// (OPEN when reopened) or its error, as Reopened asks it; nil keeps every
+	// declined PR declined. reopenAsks counts the questions.
+	prState    func(project, repo string) (string, error)
+	reopenAsks int
 }
 
-var _ Settler = (*report.Reporter)(nil)
+var (
+	_ Settler  = (*report.Reporter)(nil)
+	_ Reopener = (*report.Reporter)(nil)
+)
+
+// Reopened is report.Reopened on the fake's Bitbucket answer.
+func (f *fakeReporter) Reopened(ctx context.Context, tm *config.Team, project, repo string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, err := store.LatestPR(ctx, f.db, tm.Slug, project, repo)
+	if err != nil || p == nil || p.State != store.PRDeclined {
+		return false, err
+	}
+	f.reopenAsks++
+	if f.prState == nil {
+		return false, nil
+	}
+	state, err := f.prState(project, repo)
+	if err != nil || state != "OPEN" {
+		return false, err
+	}
+	return true, store.SetPRState(ctx, f.db, p.ID, store.PROpen, time.Unix(0, 0))
+}
+
+func (f *fakeReporter) reopenCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reopenAsks
+}
 
 func (f *fakeReporter) Settle(ctx context.Context, tm *config.Team, project, repo string) (bool, error) {
 	f.mu.Lock()

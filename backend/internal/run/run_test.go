@@ -1,10 +1,13 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -335,6 +338,80 @@ func TestLivePRSettleErrorSkips(t *testing.T) {
 	}
 	if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
 		t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
+	}
+}
+
+// declinedPR stores a report PR row of PRJ/a, opened in Bitbucket and then
+// declined.
+func (e *env) declinedPR(head string) int64 {
+	e.t.Helper()
+	id, err := store.InsertPR(e.t.Context(), e.db, store.NewPR{TeamSlug: "t1", Project: "PRJ", Repo: "a",
+		Branch: "maloney/security-scan-" + day1, CommitID: head}, time.Now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := store.SetPROpened(e.t.Context(), e.db, id, 7); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := store.SetPRState(e.t.Context(), e.db, id, store.PRDeclined, time.Now()); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// A declined report PR is asked about before its repo is scanned again:
+// reopened in Bitbucket, its row is open again and the repo skipped; still
+// declined, or the check failing (logged), the repo is scanned.
+func TestDeclinedPRReopened(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		state    func(string, string) (string, error)
+		reopened bool
+		logged   string
+	}{
+		{"reopened", func(string, string) (string, error) { return "OPEN", nil }, true, ""},
+		{"still declined", func(string, string) (string, error) { return "DECLINED", nil }, false, ""},
+		{"check failed", func(string, string) (string, error) { return "", serverError("pull-requests") },
+			false, "report_pr_reopen_unchecked"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, 10)
+			r := e.addRepo("PRJ", "a", goFiles(1))
+			tm := team("t1", whole("PRJ"))
+			e.runDay(e.runner(), tm, day1)
+			row := e.declinedPR(r.head)
+			e.reporter.prState = c.state
+			e.commit(r, "f02.go", vulnFile("f02"))
+
+			run := e.runner()
+			var logs bytes.Buffer
+			run.log = slog.New(slog.NewTextHandler(&logs, nil))
+			e.runDay(run, tm, day2)
+			if n := e.reporter.reopenCalls(); n != 1 {
+				t.Fatalf("reopen checks = %d, want 1", n)
+			}
+			live, err := store.LivePR(t.Context(), e.db, "t1", "PRJ", "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scans := len(e.scans("t1"))
+			if c.reopened {
+				if live == nil || live.ID != row || scans != 1 {
+					t.Errorf("live = %+v, scans = %d; want row %d open, no new scan", live, scans, row)
+				}
+				if !strings.Contains(logs.String(), "reason=live_pr") {
+					t.Errorf("logs = %s, want the repo skipped as live_pr", logs.String())
+				}
+			} else if live != nil || scans != 2 {
+				t.Errorf("live = %+v, scans = %d; want the row declined, a new scan", live, scans)
+			}
+			if c.logged != "" && !strings.Contains(logs.String(), c.logged) {
+				t.Errorf("logs = %s, want %s", logs.String(), c.logged)
+			}
+			if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
+				t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
+			}
+		})
 	}
 }
 

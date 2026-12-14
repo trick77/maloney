@@ -208,6 +208,60 @@ func yamlHolder(others []*config.Team, server string, scope config.ProjectScope)
 	return nil
 }
 
+// StoredClaim is one stored claim as the boot check reads it: the team, the
+// server it was claimed on, the project and the repo ("" = whole project).
+type StoredClaim struct {
+	Team    string
+	Server  string
+	Project string
+	Repo    string
+}
+
+// ClaimOverlap is a stored claim that another team's teams.yaml block holds
+// on the claim's server: both teams would scan it.
+type ClaimOverlap struct {
+	Claim     StoredClaim
+	OtherTeam string
+}
+
+func (o ClaimOverlap) String() string {
+	return fmt.Sprintf("team %s claims %s on %s, held by team %s in teams.yaml",
+		o.Claim.Team, Target{Project: o.Claim.Project, Repo: o.Claim.Repo}.Key(), o.Claim.Server, o.OtherTeam)
+}
+
+// YAMLOverlaps lists, in claims' order, every claim that another team's
+// teams.yaml block holds on the server the claim was made on, or on the
+// claiming team's current server: ListClaims is not scoped by server, so a
+// claim made before the team's bitbucket.url changed still counts for it
+// there. A claim is refused when made against teams.yaml; an overlap here
+// means teams.yaml changed afterwards. teams are the enabled teams.
+func YAMLOverlaps(claims []StoredClaim, teams []*config.Team) []ClaimOverlap {
+	var out []ClaimOverlap
+	for _, c := range claims {
+		var others []*config.Team
+		servers := []string{c.Server}
+		for _, t := range teams {
+			switch {
+			case t.Slug != c.Team:
+				others = append(others, t)
+			case t.Bitbucket.BaseURL != c.Server:
+				servers = append(servers, t.Bitbucket.BaseURL)
+			}
+		}
+		scope := config.ProjectScope{Key: c.Project}
+		if c.Repo != "" {
+			scope.Repos = []string{c.Repo}
+		}
+		for _, srv := range servers {
+			if hit := yamlHolder(others, srv, scope); hit != nil {
+				out = append(out, ClaimOverlap{Claim: c, OtherTeam: hit.OtherTeam})
+				break
+			}
+		}
+	}
+	return out
+}
+
 // RemoveResult is what RemoveAndUnclaim did.
 type RemoveResult struct {
 	Results     []TargetResult

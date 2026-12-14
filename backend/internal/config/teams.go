@@ -67,7 +67,8 @@ type Bitbucket struct {
 }
 
 // ProjectScope is a Bitbucket project a team owns, optionally narrowed to
-// some repos (nil = the whole project).
+// some repos (nil = the whole project). Team.Projects is nil for a team whose
+// block has no projects key: it holds only its claims.
 type ProjectScope struct {
 	Key   string
 	Repos []string
@@ -440,12 +441,13 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 	return tb, nil
 }
 
-// projects parses the required, non-empty projects list: a team that claims
-// nothing would scan nothing.
+// projects parses the optional projects list. Without the key the team has
+// no projects of its own and holds only what it claims through POST
+// /onboard; an empty list is refused, since it reads as a mistake rather
+// than as "claims only".
 func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
 	pn := mappingGet(m, "projects")
 	if pn == nil {
-		b.add("projects", "Field required")
 		return nil
 	}
 	if pn.Kind != yaml.SequenceNode {

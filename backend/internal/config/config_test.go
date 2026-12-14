@@ -361,6 +361,26 @@ func TestLoadTeamsNoOverlap(t *testing.T) {
 	}
 }
 
+// A block without projects is a team that holds only its claims: enabled,
+// no projects, and no overlap with a team holding the same server.
+func TestLoadTeamsWithoutProjects(t *testing.T) {
+	const rest = "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
+		"    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
+	body := "teams:\n" +
+		"  - slug: claims-only\n" + rest +
+		"  - slug: b\n    projects: [{key: PAY}]\n" + rest
+	teams, disabled, err := LoadTeams(writeTeams(t, body), mapLookup(validEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 2 || len(disabled) != 0 {
+		t.Fatalf("teams = %d, disabled = %v", len(teams), disabled)
+	}
+	if teams[0].Slug != "claims-only" || teams[0].Projects != nil {
+		t.Errorf("team = %s, projects %#v; want nil", teams[0].Slug, teams[0].Projects)
+	}
+}
+
 func TestLoadTeamsMissingFile(t *testing.T) {
 	_, _, err := LoadTeams(filepath.Join(t.TempDir(), "nope.yaml"), mapLookup(nil))
 	if err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), EnvTeamsConfig) {
@@ -399,7 +419,6 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"slug missing", map[string]string{"slug": ""}, "slug: Field required"},
 		{"slug format", map[string]string{"slug": "Bad_Team"}, "slug: Value error"},
 		{"slug not scalar", map[string]string{"slug": "[a]"}, "slug: Input should be a valid string"},
-		{"projects missing", map[string]string{"projects": ""}, "projects: Field required"},
 		{"projects not list", map[string]string{"projects": "BAD"}, "projects: Input should be a valid list"},
 		{"projects empty", map[string]string{"projects": "[]"}, "projects: Value error"},
 		{"project not mapping", map[string]string{"projects": "[BAD]"}, "projects.0: Input should be a valid dictionary"},

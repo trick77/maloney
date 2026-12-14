@@ -2,7 +2,7 @@
 
 # Database schema
 
-7 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+8 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## calls
 
@@ -58,6 +58,32 @@ Checks:
 - `CHECK (kind IN ('profile', 'scan', 'judge'))`
 - `CHECK (round >= 0)`
 - `CHECK (json_type(warnings) = 'array')`
+
+## claims
+
+Go types:
+
+- `store.Claim` (internal/store): Claim is a project (Repo "") or a repo a team claimed through POST /onboard on top of its teams.yaml projects. Server is the team's Bitbucket base URL when it claimed: a project key is unique per server only.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `team_slug` | TEXT | no |  |  |
+| `server` | TEXT | no |  |  |
+| `project_key` | TEXT | no |  |  |
+| `repo_slug` | TEXT | no | `''` |  |
+| `claimed_by` | TEXT | no |  |  |
+| `claimed_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+
+Indexes:
+
+- `claims_target_idx` (`server`, `project_key COLLATE NOCASE`, `repo_slug`) unique
+- `claims_team_idx` (`team_slug`)
+
+Checks:
+
+- `CHECK (server <> '')`
+- `CHECK (project_key <> '')`
 
 ## days
 
@@ -281,6 +307,15 @@ erDiagram
         INTEGER total_ms
         TEXT warnings
         TEXT created_at
+    }
+    claims {
+        INTEGER id PK
+        TEXT team_slug
+        TEXT server
+        TEXT project_key
+        TEXT repo_slug
+        TEXT claimed_by
+        TEXT claimed_at
     }
     days {
         TEXT team_slug PK

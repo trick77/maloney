@@ -547,3 +547,37 @@ func TestRemoveAndUnclaimStoreFailures(t *testing.T) {
 		}
 	}
 }
+
+// A stored claim that another team's teams.yaml block holds on the claim's
+// server, or on the claiming team's current one, is reported; the team's
+// own block, a third team's server or a disjoint repo is not.
+func TestYAMLOverlaps(t *testing.T) {
+	own := newTeam(whole("OWN"))
+	other := newTeam(whole("PAY"), repos("CORE", "a"))
+	other.Slug = "other"
+	moved := newTeam(whole("FAR"))
+	moved.Slug, moved.Bitbucket.BaseURL = "moved", "https://elsewhere.test"
+	claims := []StoredClaim{
+		{Team: team, Server: server, Project: "OWN"},
+		{Team: team, Server: server, Project: "pay", Repo: "r1"},
+		{Team: team, Server: server, Project: "CORE", Repo: "b"},
+		{Team: team, Server: server, Project: "CORE"},
+		{Team: team, Server: server, Project: "FAR"},
+		{Team: team, Server: "https://old.test", Project: "PAY"},
+	}
+	got := YAMLOverlaps(claims, []*config.Team{own, other, moved})
+	want := []ClaimOverlap{{Claim: claims[1], OtherTeam: "other"}, {Claim: claims[3], OtherTeam: "other"},
+		{Claim: claims[5], OtherTeam: "other"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overlaps = %+v, want %+v", got, want)
+	}
+	if s := got[0].String(); s != "team platform claims pay/r1 on https://bitbucket.test, held by team other in teams.yaml" {
+		t.Errorf("String() = %q", s)
+	}
+	// The team's url changed since it claimed: the claim counts on the new
+	// server, so it overlaps there.
+	stale := []StoredClaim{{Team: team, Server: "https://old.test", Project: "PAY"}}
+	if got := YAMLOverlaps(stale, []*config.Team{own, other}); len(got) != 1 || got[0].OtherTeam != "other" {
+		t.Errorf("stale-server claim = %+v", got)
+	}
+}

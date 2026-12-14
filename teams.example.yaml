@@ -2,7 +2,8 @@
 # environment variable that holds the value. Unknown keys disable the team.
 teams:
   - slug: payments                  # [a-z0-9][a-z0-9-]*; the webhook path segment and the DB key
-    projects:
+    projects:                       # optional: without it the team holds only what it claims through POST /onboard;
+                                    # an empty list is refused
       - key: PAY                    # the whole project
       - key: CORE
         repos: [ledger, billing]    # or only these repos

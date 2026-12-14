@@ -140,6 +140,127 @@ func TestFetch_refetchFollowsTheBranch(t *testing.T) {
 	}
 }
 
+// moveNoise commits fresh bytes that do not compress over noise.bin: every
+// commit leaves the previous one's blob unreachable.
+func moveNoise(rem *remote, n int) string {
+	noise := make([]byte, n)
+	_, _ = rand.Read(noise)
+	return rem.commitFile("noise.bin", noise)
+}
+
+func TestFetch_refetchPrunesTheOldCommit(t *testing.T) {
+	// Given: a clone of 64 KiB of noise, a watcher that never looks and a
+	// bound that never trips
+	rem := newRemote(t, false, false)
+	moveNoise(rem, 64<<10)
+	c := newClient(t)
+	c.poll = time.Hour
+	ctx := waittest.Context(t)
+	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+	dir := filepath.Join(c.root, "team-a", "PRJ", "repo.git")
+	first, err := dirSize(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// When: the branch moves to new noise five times, each refetched
+	for i := range 5 {
+		want := moveNoise(rem, 64<<10)
+		got, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+		if err != nil || got != want {
+			t.Fatalf("refetch %d = %s, %v; want %s", i, got, err, want)
+		}
+
+		// Then: the clone holds one commit's worth, not one per fetch
+		size, err := dirSize(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size > first+first/2 {
+			t.Fatalf("refetch %d: clone is %d bytes, first fetch %d: old objects kept", i, size, first)
+		}
+	}
+	tree, err := c.Open(ctx, testRepo, git(t, rem.work, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatalf("Open() err = %v", err)
+	}
+	defer func() { _ = tree.Close() }()
+	if _, err := tree.Read(ctx, "noise.bin", 1<<20); err != nil {
+		t.Errorf("Read(noise.bin) err = %v", err)
+	}
+}
+
+func TestFetch_tightBoundHoldsOverRefetches(t *testing.T) {
+	// Given: a clone whose fresh state fits a bound that two commits' noise
+	// do not, and a watcher looking every millisecond
+	rem := newRemote(t, false, false)
+	moveNoise(rem, 128<<10)
+	c := newClient(t)
+	ctx := waittest.Context(t)
+	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+	first, err := dirSize(filepath.Join(c.root, "team-a", "PRJ", "repo.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.maxBytes = first + first/2
+	c.poll = time.Millisecond
+
+	// When / Then: no refetch is over the bound
+	for i := range 5 {
+		want := moveNoise(rem, 128<<10)
+		if got, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil || got != want {
+			t.Fatalf("refetch %d = %s, %v; want %s", i, got, err, want)
+		}
+	}
+}
+
+func TestFetch_refetchOverTheBoundStartsFromScratch(t *testing.T) {
+	// Given: git behind a wrapper that logs every command and skips gc, so
+	// a refetch keeps the old pack beside the new one
+	rem := newRemote(t, false, false)
+	moveNoise(rem, 128<<10)
+	c := newClient(t)
+	c.poll = time.Hour
+	bin := t.TempDir()
+	argvLog := filepath.Join(bin, "argv")
+	wrapper := filepath.Join(bin, "git")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + argvLog + "'\n" +
+		"for a in \"$@\"; do [ \"$a\" = gc ] && exit 0; done\nexec '" + c.git + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.git = wrapper
+	ctx := waittest.Context(t)
+	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+	first, err := dirSize(filepath.Join(c.root, "team-a", "PRJ", "repo.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.maxBytes = first + first/2
+	want := moveNoise(rem, 128<<10)
+
+	// When
+	got, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+
+	// Then: old and new pack were over the bound, the fresh clone is not
+	if err != nil || got != want {
+		t.Fatalf("refetch = %s, %v; want %s", got, err, want)
+	}
+	argv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(argv), " init --quiet --bare "); n != 2 {
+		t.Errorf("%d inits, want 2: the first fetch and the retry from scratch\n%s", n, argv)
+	}
+}
+
 func TestFetch_staleLockClearsOnTheNextFailure(t *testing.T) {
 	// Given: a clone a crash left a lock file in, and the branch moved
 	rem := newRemote(t, false, false)
@@ -379,6 +500,35 @@ func TestFetch_caFileInTheRemoteCommandsEnv(t *testing.T) {
 	for _, got := range remoteCAInfo(t, envLog) {
 		if got != "/etc/ssl/corp-ca.pem" {
 			t.Errorf("remote command GIT_SSL_CAINFO = %q, want the CA file", got)
+		}
+	}
+}
+
+func TestFetch_relativeCAFileReachesGitAbsolute(t *testing.T) {
+	// Given: a CA file named relative to the process's working directory,
+	// which is not the directory git runs in
+	rem := newRemote(t, false, false)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("ca.pem", []byte("unused over http\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t).WithCAFile("ca.pem")
+	envLog := envWrapper(t, c)
+
+	// When
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+
+	// Then
+	want := filepath.Join(wd, "ca.pem")
+	for _, got := range remoteCAInfo(t, envLog) {
+		if got != want {
+			t.Errorf("remote command GIT_SSL_CAINFO = %q, want %q", got, want)
 		}
 	}
 }

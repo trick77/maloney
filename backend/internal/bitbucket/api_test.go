@@ -30,6 +30,58 @@ func wantQuery(t *testing.T, got recorded, key, value string) {
 	}
 }
 
+// Every endpoint escapes the key and slug as one path segment each: `X/../PAY`
+// reaches Bitbucket as `X%2F..%2FPAY` and cannot resolve to project PAY.
+// Branch names travel in the query or the body, never the path.
+func TestPathsEscapeKeyAndSlug(t *testing.T) {
+	const key, slug = "X/../PAY", "a?b#c"
+	const repo = "/projects/X%2F..%2FPAY/repos/a%3Fb%23c"
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		call func(c *Client)
+		want string
+	}{
+		{"ListProjectRepos", func(c *Client) { _, _ = c.ListProjectRepos(ctx, key) }, "/rest/api/1.0/projects/X%2F..%2FPAY/repos"},
+		{"RepoInfo", func(c *Client) { _, _ = c.RepoInfo(ctx, key, slug) }, "/rest/api/1.0" + repo},
+		{"DefaultBranch", func(c *Client) { _, _ = c.DefaultBranch(ctx, key, slug) }, "/rest/api/1.0" + repo + "/default-branch"},
+		{"BranchHead", func(c *Client) { _, _, _ = c.BranchHead(ctx, key, slug, "feat/x") }, "/rest/api/1.0" + repo + "/branches"},
+		{"CreateBranch", func(c *Client) { _ = c.CreateBranch(ctx, key, slug, "feat/x", "abc") }, "/rest/api/1.0" + repo + "/branches"},
+		{"DeleteBranch", func(c *Client) { _ = c.DeleteBranch(ctx, key, slug, "feat/x") }, "/rest/branch-utils/1.0" + repo + "/branches"},
+		{"EditFile", func(c *Client) { _, _ = c.EditFile(ctx, key, slug, "feat/x", "dir/a b?.md", "", "m", nil) },
+			"/rest/api/1.0" + repo + "/browse/dir/a%20b%3F.md"},
+		{"DefaultReviewers", func(c *Client) { _, _ = c.DefaultReviewers(ctx, key, slug, 1, "feat/x", "main") },
+			"/rest/default-reviewers/1.0" + repo + "/reviewers"},
+		{"CreatePR", func(c *Client) { _, _ = c.CreatePR(ctx, key, slug, NewPR{FromBranch: "feat/x", ToBranch: "main"}) },
+			"/rest/api/1.0" + repo + "/pull-requests"},
+		{"PRState", func(c *Client) { _, _ = c.PRState(ctx, key, slug, 7) }, "/rest/api/1.0" + repo + "/pull-requests/7"},
+		{"PRByBranch", func(c *Client) { _, _, _, _ = c.PRByBranch(ctx, key, slug, "feat/x") }, "/rest/api/1.0" + repo + "/pull-requests"},
+		{"PostPRComment", func(c *Client) { _, _, _ = c.PostPRComment(ctx, key, slug, 7, "t") },
+			"/rest/api/1.0" + repo + "/pull-requests/7/comments"},
+		{"ReplyToComment", func(c *Client) { _, _ = c.ReplyToComment(ctx, key, slug, 7, 3, "t") },
+			"/rest/api/1.0" + repo + "/pull-requests/7/comments"},
+		{"FetchPRComment", func(c *Client) { _, _ = c.FetchPRComment(ctx, key, slug, 7, 3) },
+			"/rest/api/1.0" + repo + "/pull-requests/7/comments/3"},
+		{"GetProject", func(c *Client) { _ = c.GetProject(ctx, key) }, "/rest/api/1.0/projects/X%2F..%2FPAY"},
+		{"ListWebhooks", func(c *Client) { _, _ = c.ListWebhooks(ctx, key, slug) }, "/rest/api/1.0" + repo + "/webhooks"},
+		{"CreateWebhook", func(c *Client) { _, _ = c.CreateWebhook(ctx, key, slug, Webhook{}) }, "/rest/api/1.0" + repo + "/webhooks"},
+		{"UpdateWebhook", func(c *Client) { _, _ = c.UpdateWebhook(ctx, key, slug, 5, Webhook{}) }, "/rest/api/1.0" + repo + "/webhooks/5"},
+		{"DeleteWebhook", func(c *Client) { _ = c.DeleteWebhook(ctx, key, slug, 5) }, "/rest/api/1.0" + repo + "/webhooks/5"},
+		{"GrantUserPermission", func(c *Client) { _ = c.GrantUserPermission(ctx, key, slug, "bot", "REPO_WRITE") },
+			"/rest/api/1.0" + repo + "/permissions/users"},
+		{"UserPermissionOn", func(c *Client) { _, _ = c.UserPermissionOn(ctx, key, slug, "bot") },
+			"/rest/api/1.0" + repo + "/permissions/users"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t, jsonReply(200, `{"values":[],"isLastPage":true}`))
+			tc.call(c)
+			if got := f.at(0).Raw; got != tc.want {
+				t.Errorf("path = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // --- repositories and branches ----------------------------------------------
 
 func TestListProjectReposPagesAndFlagsArchived(t *testing.T) {

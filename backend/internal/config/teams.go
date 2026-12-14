@@ -55,6 +55,29 @@ func HasRepo(repos []string, slug string) bool {
 	return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, slug) })
 }
 
+// projectKeyRE is Bitbucket's project key format: a letter, then letters,
+// digits and underscores. Personal projects (`~user`) are not supported.
+var projectKeyRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,127}$`)
+
+// repoSlugRE is a repo slug as Bitbucket makes them. The first character
+// rules out `.` and `..`.
+var repoSlugRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ProjectKeyFormat and RepoSlugFormat describe the two formats in an error.
+const (
+	ProjectKeyFormat = "not a Bitbucket project key (a letter, then letters, digits or _; at most 128)"
+	RepoSlugFormat   = "not a Bitbucket repo slug (a letter or digit, then letters, digits, ., _ or -; at most 128)"
+)
+
+// ValidProjectKey reports whether key is a project key. Keys and slugs
+// become URL path segments and claims, so nothing else gets through: a `/`
+// or `..` would let Bitbucket resolve the path to another project than the
+// one claimed.
+func ValidProjectKey(key string) bool { return projectKeyRE.MatchString(key) }
+
+// ValidRepoSlug reports whether slug is a repo slug, as ValidProjectKey.
+func ValidRepoSlug(slug string) bool { return repoSlugRE.MatchString(slug) }
+
 // DefaultReasoningEffort is a team's reasoning level when its block names
 // none.
 const DefaultReasoningEffort = "high"
@@ -474,9 +497,17 @@ func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
 		}
 		b.checkKeys(item, path, "key", "repos")
 		scope := ProjectScope{Key: b.nonEmpty(item, path, "key")}
+		if scope.Key != "" && !ValidProjectKey(scope.Key) {
+			b.add(path+".key", "Value error, "+ProjectKeyFormat)
+		}
 		if repos := b.stringList(item, path, "repos"); repos != nil {
 			if len(repos) == 0 {
 				b.add(path+".repos", "Value error, repos must list at least one slug when present")
+			}
+			for j, r := range repos {
+				if !ValidRepoSlug(r) {
+					b.add(fmt.Sprintf("%s.repos.%d", path, j), "Value error, "+RepoSlugFormat)
+				}
 			}
 			scope.Repos = repos
 		}

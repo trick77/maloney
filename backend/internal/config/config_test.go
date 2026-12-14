@@ -430,6 +430,10 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"project not mapping", map[string]string{"projects": "[BAD]"}, "projects.0: Input should be a valid dictionary"},
 		{"project key missing", map[string]string{"projects": "[{repos: [a]}]"}, "projects.0.key: Field required"},
 		{"project key blank", map[string]string{"projects": `[{key: " "}]`}, "projects.0.key: Value error"},
+		{"project key traversal", map[string]string{"projects": `[{key: "X/../PAY"}]`}, "projects.0.key: Value error, not a Bitbucket project key"},
+		{"project key personal", map[string]string{"projects": `[{key: "~jdoe"}]`}, "projects.0.key: Value error, not a Bitbucket project key"},
+		{"repo slug dot-dot", map[string]string{"projects": `[{key: BAD, repos: [ok, ".."]}]`}, "projects.0.repos.1: Value error, not a Bitbucket repo slug"},
+		{"repo slug slash", map[string]string{"projects": `[{key: BAD, repos: [a/b]}]`}, "projects.0.repos.0: Value error, not a Bitbucket repo slug"},
 		{"project unknown key", map[string]string{"projects": "[{key: BAD, repo: a}]"}, "projects.0.repo: Extra inputs"},
 		{"repos empty", map[string]string{"projects": "[{key: BAD, repos: []}]"}, "projects.0.repos: Value error"},
 		{"repos not list", map[string]string{"projects": "[{key: BAD, repos: a}]"}, "projects.0.repos: Input should be a valid list"},
@@ -513,6 +517,29 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValidNames(t *testing.T) {
+	for _, k := range []string{"PAY", "pay", "P", "PAY_2", strings.Repeat("A", 128)} {
+		if !ValidProjectKey(k) {
+			t.Errorf("key %q refused", k)
+		}
+	}
+	for _, k := range []string{"", "1PAY", "_PAY", "~jdoe", "X/../PAY", "PAY-2", "PAY ", "PAY%2F", strings.Repeat("A", 129)} {
+		if ValidProjectKey(k) {
+			t.Errorf("key %q accepted", k)
+		}
+	}
+	for _, s := range []string{"api", "Ledger", "1st", "my.repo-1_x", "a..b", strings.Repeat("a", 128)} {
+		if !ValidRepoSlug(s) {
+			t.Errorf("slug %q refused", s)
+		}
+	}
+	for _, s := range []string{"", ".", "..", ".hidden", "-x", "a/b", "a?b", "a#b", "a b", "a%2Fb", strings.Repeat("a", 129)} {
+		if ValidRepoSlug(s) {
+			t.Errorf("slug %q accepted", s)
+		}
 	}
 }
 

@@ -24,6 +24,9 @@ import (
 type recorded struct {
 	Method string
 	Path   string
+	// Raw is the path as sent, escapes kept: Path cannot tell `a%2Fb` from
+	// `a/b`.
+	Raw    string
 	Query  url.Values
 	Header http.Header
 	Body   map[string]any
@@ -46,7 +49,8 @@ func newFakeLog(t *testing.T, log *slog.Logger, handler func(w http.ResponseWrit
 	t.Helper()
 	f := &fake{t: t, handler: handler}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone()}
+		raw, _, _ := strings.Cut(r.RequestURI, "?")
+		rec := recorded{Method: r.Method, Path: r.URL.Path, Raw: raw, Query: r.URL.Query(), Header: r.Header.Clone()}
 		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
 			_ = json.Unmarshal(raw, &rec.Body)
 		}
@@ -190,6 +194,23 @@ func TestBrowseURL(t *testing.T) {
 	} {
 		if got := c.BrowseURL("PROJ", "api", tc.path, "abc123", tc.line); got != base+tc.want {
 			t.Errorf("BrowseURL(%q, %d) = %q, want %q", tc.path, tc.line, got, base+tc.want)
+		}
+	}
+}
+
+// A key or slug never adds a path segment to a link: `/`, `?` and `#` are
+// escaped inside their own.
+func TestLinksEscapeEverySegment(t *testing.T) {
+	_, c := newFake(t, jsonReply(200, `{}`))
+	base := c.base.String()
+	for got, want := range map[string]string{
+		c.CommentURL("X/..", "a?b", 7, 1):               base + "/projects/X%2F../repos/a%3Fb/pull-requests/7/overview?commentId=1",
+		c.CommitURL("X/", "r#1", "c/d"):                 base + "/projects/X%2F/repos/r%231/commits/c%2Fd",
+		c.BrowseURL("X/", "r", "a/b?c", "s", 0):         base + "/projects/X%2F/repos/r/browse/a/b%3Fc?at=s",
+		PRURL("https://bb.example/ctx", "X/", "a b", 7): "https://bb.example/ctx/projects/X%2F/repos/a%20b/pull-requests/7/overview",
+	} {
+		if got != want {
+			t.Errorf("link = %q, want %q", got, want)
 		}
 	}
 }

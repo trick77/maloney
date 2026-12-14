@@ -3,7 +3,9 @@ package gitrepo
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -16,11 +18,13 @@ import (
 
 const testToken = "s3cret-bearer-token-value"
 
-// TestMain keeps the developer's git config and a hook's repository
-// variables (the pre-push gate runs these tests) out of every git here.
+// TestMain keeps the developer's git config, TLS overrides and a hook's
+// repository variables (the pre-push gate runs these tests) out of every git
+// here.
 func TestMain(m *testing.M) {
 	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CONFIG_COUNT"} {
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CONFIG_COUNT",
+		"GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_SSL_NO_VERIFY"} {
 		_ = os.Unsetenv(v)
 	}
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -76,6 +80,30 @@ type remote struct {
 // that fetch ends only by being killed.
 func newRemote(t *testing.T, requireToken, hold bool) *remote {
 	t.Helper()
+	return startRemote(t, requireToken, hold, httptest.NewServer)
+}
+
+// newTLSRemote is newRemote over https, with a certificate no trust store
+// holds; caFile is it as PEM.
+func newTLSRemote(t *testing.T, requireToken bool) (r *remote, caFile string) {
+	t.Helper()
+	r = startRemote(t, requireToken, false, func(h http.Handler) *httptest.Server {
+		srv := httptest.NewUnstartedServer(h)
+		// A refused certificate is what the tests are after, not news.
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.StartTLS()
+		return srv
+	})
+	caFile = filepath.Join(t.TempDir(), "ca.pem")
+	block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, block, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return r, caFile
+}
+
+func startRemote(t *testing.T, requireToken, hold bool, serve func(http.Handler) *httptest.Server) *remote {
+	t.Helper()
 	bin := gitBin(t)
 	root := t.TempDir()
 	r := &remote{t: t, work: filepath.Join(root, "work"), bare: filepath.Join(root, "repo.git"),
@@ -89,7 +117,7 @@ func newRemote(t *testing.T, requireToken, hold bool) *remote {
 		Args: []string{"http-backend"},
 		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull},
 	}
-	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.srv = serve(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if requireToken && req.Header.Get("Authorization") != "Bearer "+testToken {
 			http.Error(w, "auth", http.StatusUnauthorized)
 			return

@@ -49,8 +49,29 @@ type Client struct {
 	git      string
 	root     string
 	maxBytes int64
+	// caFile is the PEM bundle git trusts for https remotes, "" for git's
+	// own store.
+	caFile string
 	// poll is the size watcher's interval; tests shorten or lengthen it.
 	poll time.Duration
+}
+
+// WithCAFile makes every git process that talks to a remote trust the PEM
+// bundle at path in place of git's own store: git ignores SSL_CERT_FILE and
+// reads GIT_SSL_CAINFO. "" leaves git's environment as it is.
+func (c *Client) WithCAFile(path string) *Client {
+	c.caFile = path
+	return c
+}
+
+// remoteEnv is what a command that reaches the remote gets on top of the
+// process environment.
+func (c *Client) remoteEnv(token string) []string {
+	env := bearerEnv(token)
+	if c.caFile != "" {
+		env = append(env, "GIT_SSL_CAINFO="+c.caFile)
+	}
+	return env
 }
 
 // New builds a Client. gitBin is the git binary, root the directory every
@@ -142,7 +163,7 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch stri
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
 		return "", fmt.Errorf("create clone directory: %w", err)
 	}
-	env := bearerEnv(token)
+	env := c.remoteEnv(token)
 
 	// ls-remote --exit-code exits 2 when nothing matches: the missing branch
 	// told by status, not by git's wording.

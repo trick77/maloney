@@ -83,6 +83,49 @@ func TestLoadEnvInvalid(t *testing.T) {
 	}
 }
 
+func TestLoadEnvGitCAFile(t *testing.T) {
+	c, err := LoadEnv(mapLookup(nil))
+	if err != nil || c.GitCAFile != "" {
+		t.Fatalf("unset: GitCAFile = %q, err = %v; want empty", c.GitCAFile, err)
+	}
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, []byte("pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = LoadEnv(mapLookup(map[string]string{EnvGitCAFile: ca}))
+	if err != nil || c.GitCAFile != ca {
+		t.Fatalf("set: GitCAFile = %q, err = %v; want %q", c.GitCAFile, err, ca)
+	}
+}
+
+// A CA file that git could not read aborts the boot, naming the variable.
+func TestLoadEnvGitCAFileInvalid(t *testing.T) {
+	dir := t.TempDir()
+	unreadable := filepath.Join(dir, "unreadable.pem")
+	if err := os.WriteFile(unreadable, []byte("pem"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"missing":   filepath.Join(dir, "nope.pem"),
+		"directory": dir,
+	}
+	// root reads a 0o000 file all the same.
+	if os.Geteuid() != 0 {
+		cases["unreadable"] = unreadable
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadEnv(mapLookup(map[string]string{EnvGitCAFile: path}))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), EnvGitCAFile) {
+				t.Errorf("error %q does not name %s", err, EnvGitCAFile)
+			}
+		})
+	}
+}
+
 // All faults at once, not one per restart.
 func TestLoadEnvReportsEveryFault(t *testing.T) {
 	_, err := LoadEnv(mapLookup(map[string]string{EnvScanMaxCalls: "0", EnvScanDayStart: "x"}))

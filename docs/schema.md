@@ -8,7 +8,7 @@
 
 Go types:
 
-- `store.Call` (internal/store): Call is one model call (profile, scan or judge), the only ledger of the scan's cost. Cost nil is unpriced, never zero.
+- `store.Call` (internal/store): Call is one model call (profile, scan or judge), the only ledger of the scan's cost. Cost nil is unpriced, never zero. Round is the judge round within a chunk (1..3) for kind judge, 0 otherwise. Profile is the llmwire profile id the call ran on, not the repository profile.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -20,6 +20,7 @@ Go types:
 | `day` | TEXT | no |  |  |
 | `kind` | TEXT | no |  |  |
 | `outcome` | TEXT | no |  |  |
+| `round` | INTEGER | no | `0` |  |
 | `profile` | TEXT | yes |  |  |
 | `model` | TEXT | yes |  |  |
 | `deployment` | TEXT | yes |  |  |
@@ -55,6 +56,7 @@ Checks:
 
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
 - `CHECK (kind IN ('profile', 'scan', 'judge'))`
+- `CHECK (round >= 0)`
 - `CHECK (json_type(warnings) = 'array')`
 
 ## days
@@ -82,7 +84,7 @@ Checks:
 
 Go types:
 
-- `store.Finding` (internal/store): Finding is one finding a scan chunk returned, whatever became of it.
+- `store.Finding` (internal/store): Finding is one finding a scan chunk returned, whatever became of it. Its identity is overlap: same team, project, repo and file, and at least one shared evidence line hash; Fingerprint is kept as data only.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -100,6 +102,7 @@ Go types:
 | `explanation` | TEXT | no |  |  |
 | `attack` | TEXT | no |  |  |
 | `evidence` | TEXT | no | `'[]'` |  |
+| `evidence_hashes` | TEXT | no | `'[]'` |  |
 | `fingerprint` | TEXT | no |  |  |
 | `has_secret` | INTEGER | no | `0` |  |
 | `status` | TEXT | no |  |  |
@@ -114,7 +117,6 @@ Go types:
 
 Indexes:
 
-- `findings_fingerprint_idx` (`project_key`, `repo_slug`, `fingerprint`)
 - `findings_repo_file_idx` (`team_slug`, `project_key`, `repo_slug`, `file`)
 - `findings_scan_idx` (`scan_id`)
 - `findings_team_idx` (`team_slug`, `created_at`)
@@ -123,6 +125,7 @@ Checks:
 
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
 - `CHECK (json_type(evidence) = 'array')`
+- `CHECK (json_type(evidence_hashes) = 'array')`
 - `CHECK (has_secret IN (0, 1))`
 - `CHECK (status IN ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted'))`
 - `CHECK (json_type(proof) = 'array')`
@@ -203,7 +206,7 @@ Checks:
 
 Go types:
 
-- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextPath/NextLine is where the next chunk starts.
+- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextIndex/NextLine is where the next chunk starts: the index of the file in the scan order (entry points first, with the files they import, recomputed from the tree at CommitID), then the line inside it. A repo over the clone size limit gets a row closed at once with status too_large.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -215,8 +218,8 @@ Go types:
 | `commit_id` | TEXT | no |  |  |
 | `status` | TEXT | no |  |  |
 | `end_reason` | TEXT | yes |  |  |
-| `profile` | TEXT | yes |  |  |
-| `next_path` | TEXT | no | `''` |  |
+| `repo_profile` | TEXT | yes |  |  |
+| `next_index` | INTEGER | no | `0` |  |
 | `next_line` | INTEGER | no | `0` |  |
 | `files_total` | INTEGER | no | `0` |  |
 | `files_scanned` | INTEGER | no | `0` |  |
@@ -233,7 +236,8 @@ Indexes:
 
 Checks:
 
-- `CHECK (status IN ('running', 'completed', 'abandoned'))`
+- `CHECK (status IN ('running', 'completed', 'abandoned', 'too_large'))`
+- `CHECK (next_index >= 0)`
 
 ## Diagram
 
@@ -248,6 +252,7 @@ erDiagram
         TEXT day
         TEXT kind
         TEXT outcome
+        INTEGER round
         TEXT profile
         TEXT model
         TEXT deployment
@@ -298,6 +303,7 @@ erDiagram
         TEXT explanation
         TEXT attack
         TEXT evidence
+        TEXT evidence_hashes
         TEXT fingerprint
         INTEGER has_secret
         TEXT status
@@ -352,8 +358,8 @@ erDiagram
         TEXT commit_id
         TEXT status
         TEXT end_reason
-        TEXT profile
-        TEXT next_path
+        TEXT repo_profile
+        INTEGER next_index
         INTEGER next_line
         INTEGER files_total
         INTEGER files_scanned

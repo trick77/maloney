@@ -23,10 +23,15 @@ CREATE TABLE days (
 ) STRICT;
 
 -- One scan of one repo at one commit, worked through over days in chunks.
--- next_path/next_line is where the next chunk starts. profile is the
--- repository profile a model call produced at the scan's start (frameworks,
--- how auth is enforced, central sanitizers), JSON; NULL until then. It is
--- context for every scan and judge prompt of this scan, never evidence.
+-- next_index/next_line is where the next chunk starts. Files are not scanned
+-- in path order but entry points first, each with the files it imports; that
+-- order is recomputed deterministically from the tree at commit_id, so the
+-- cursor is a position in it: the index of the file, then the line inside
+-- it. repo_profile is the repository profile a model call produced at the
+-- scan's start (frameworks, how auth is enforced, central sanitizers), JSON;
+-- NULL until then. It is context for every scan and judge prompt of this
+-- scan, never evidence. status too_large: the repo is over the clone size
+-- limit; the row is written and closed with it at once, nothing scanned.
 CREATE TABLE scans (
     id              INTEGER PRIMARY KEY,
     team_slug       TEXT NOT NULL,
@@ -34,10 +39,10 @@ CREATE TABLE scans (
     repo_slug       TEXT NOT NULL,
     branch          TEXT NOT NULL,
     commit_id       TEXT NOT NULL,
-    status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'abandoned')),
+    status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'abandoned', 'too_large')),
     end_reason      TEXT,
-    profile         TEXT,
-    next_path       TEXT NOT NULL DEFAULT '',
+    repo_profile    TEXT,
+    next_index      INTEGER NOT NULL DEFAULT 0 CHECK (next_index >= 0),
     next_line       INTEGER NOT NULL DEFAULT 0,
     files_total     INTEGER NOT NULL DEFAULT 0,
     files_scanned   INTEGER NOT NULL DEFAULT 0,
@@ -57,7 +62,8 @@ CREATE INDEX scans_repo_idx ON scans (team_slug, project_key, repo_slug, started
 
 -- One row per model call: the repository profile, a scan chunk, a judge
 -- round. The only ledger of the scan's cost. profile here is the llmwire
--- profile id the call ran on, not the repository profile.
+-- profile id the call ran on, not the repository profile (scans.repo_profile).
+-- round is the judge round within a chunk (1..3) for kind judge, 0 otherwise.
 CREATE TABLE calls (
     id                        INTEGER PRIMARY KEY,
     team_slug                 TEXT NOT NULL,
@@ -67,6 +73,7 @@ CREATE TABLE calls (
     day                       TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
     kind                      TEXT NOT NULL CHECK (kind IN ('profile', 'scan', 'judge')),
     outcome                   TEXT NOT NULL,
+    round                     INTEGER NOT NULL DEFAULT 0 CHECK (round >= 0),
     profile                   TEXT,
     model                     TEXT,
     deployment                TEXT,
@@ -119,42 +126,49 @@ CREATE UNIQUE INDEX prs_live_idx ON prs (team_slug, project_key, repo_slug) WHER
 CREATE INDEX prs_pr_idx ON prs (team_slug, project_key, repo_slug, pr_id);
 
 -- Every finding a scan chunk returned, kept whatever became of it.
--- status: dropped_validation (blunt validation refused it), repeat (same
--- finding as an earlier judged one, whose verdict it inherits via
+-- status: dropped_validation (blunt validation refused it), repeat
+-- (overlaps an earlier judged one, whose verdict it inherits via
 -- repeat_of), unjudged (waits for the judge), judged_dropped, not_critical,
--- critical, muted (matches a mute). evidence holds the quoted lines;
--- scan_pr_id/comment_id/reported_at are set once it is reported.
+-- critical, muted (matches a mute). evidence holds the quoted lines,
+-- evidence_hashes the hashes of those lines (a JSON array). A finding's
+-- identity is overlap: same team, project, repo and file, and at least one
+-- shared evidence line hash. It dedupes inside one answer, finds a finding
+-- already in the open PR and matches mutes. fingerprint is the exact
+-- fingerprint, kept as data, not identity. scan_pr_id/comment_id/reported_at
+-- are set once it is reported.
 CREATE TABLE findings (
-    id           INTEGER PRIMARY KEY,
-    scan_id      INTEGER NOT NULL,
-    team_slug    TEXT NOT NULL,
-    project_key  TEXT NOT NULL,
-    repo_slug    TEXT NOT NULL,
-    day          TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    file         TEXT NOT NULL,
-    line         INTEGER NOT NULL,
-    end_line     INTEGER NOT NULL,
-    category     TEXT NOT NULL,
-    headline     TEXT NOT NULL,
-    explanation  TEXT NOT NULL,
-    attack       TEXT NOT NULL,
-    evidence     TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'),
-    fingerprint  TEXT NOT NULL,
-    has_secret   INTEGER NOT NULL DEFAULT 0 CHECK (has_secret IN (0, 1)),
-    status       TEXT NOT NULL CHECK (status IN
+    id              INTEGER PRIMARY KEY,
+    scan_id         INTEGER NOT NULL,
+    team_slug       TEXT NOT NULL,
+    project_key     TEXT NOT NULL,
+    repo_slug       TEXT NOT NULL,
+    day             TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    file            TEXT NOT NULL,
+    line            INTEGER NOT NULL,
+    end_line        INTEGER NOT NULL,
+    category        TEXT NOT NULL,
+    headline        TEXT NOT NULL,
+    explanation     TEXT NOT NULL,
+    attack          TEXT NOT NULL,
+    evidence        TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'),
+    evidence_hashes TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence_hashes) = 'array'),
+    fingerprint     TEXT NOT NULL,
+    has_secret      INTEGER NOT NULL DEFAULT 0 CHECK (has_secret IN (0, 1)),
+    status          TEXT NOT NULL CHECK (status IN
         ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted')),
-    drop_reason  TEXT,
-    judge_reason TEXT,
-    proof        TEXT NOT NULL DEFAULT '[]' CHECK (json_type(proof) = 'array'),
-    repeat_of    INTEGER,
-    scan_pr_id   INTEGER,
-    comment_id   INTEGER,
-    reported_at  TEXT,
-    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    drop_reason     TEXT,
+    judge_reason    TEXT,
+    proof           TEXT NOT NULL DEFAULT '[]' CHECK (json_type(proof) = 'array'),
+    repeat_of       INTEGER,
+    scan_pr_id      INTEGER,
+    comment_id      INTEGER,
+    reported_at     TEXT,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
 
+-- The overlap lookup: candidates in the same repo and file, then the
+-- evidence_hashes compared.
 CREATE INDEX findings_repo_file_idx ON findings (team_slug, project_key, repo_slug, file);
-CREATE INDEX findings_fingerprint_idx ON findings (project_key, repo_slug, fingerprint);
 CREATE INDEX findings_scan_idx ON findings (scan_id);
 CREATE INDEX findings_team_idx ON findings (team_slug, created_at);
 

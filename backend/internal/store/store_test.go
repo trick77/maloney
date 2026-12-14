@@ -110,13 +110,18 @@ func TestSchemaConstraints(t *testing.T) {
 		}
 	}
 
-	mustExec(`INSERT INTO scans (id, team_slug, project_key, repo_slug, branch, commit_id, status, profile)
-		VALUES (1, 'a', 'P', 'r', 'master', 'abc', 'running', '{"frameworks":["spring"]}')`)
+	mustExec(`INSERT INTO scans (id, team_slug, project_key, repo_slug, branch, commit_id, status, repo_profile)
+		VALUES (1, 'a', 'P', 'r', 'master', 'abc', ?, '{"frameworks":["spring"]}')`, ScanRunning)
 	mustFail("second running scan of a team",
 		`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
 		 VALUES ('a', 'P', 'r2', 'master', 'def', 'running')`)
-	mustExec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
-		VALUES ('a', 'P', 'r2', 'master', 'def', 'completed')`)
+	for _, status := range []string{ScanCompleted, ScanAbandoned, ScanTooLarge} {
+		mustExec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+			VALUES ('a', 'P', 'r2', 'master', 'def', ?)`, status)
+	}
+	mustFail("unknown scan status", `INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+		VALUES ('a', 'P', 'r3', 'master', 'def', 'paused')`)
+	mustFail("negative next_index", `UPDATE scans SET next_index = -1 WHERE id = 1`)
 
 	mustExec(`INSERT INTO days (team_slug, day, scan_id) VALUES ('a', '2026-12-14', 1)`)
 	mustFail("day not YYYY-MM-DD", `INSERT INTO days (team_slug, day) VALUES ('a', '14.12.2026')`)
@@ -128,6 +133,10 @@ func TestSchemaConstraints(t *testing.T) {
 	}
 	mustFail("unknown call kind", `INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome)
 		VALUES ('a', 'P', 'r', '2026-12-14', 'agent', 'ok')`)
+	mustExec(`INSERT INTO calls (team_slug, project_key, repo_slug, scan_id, day, kind, outcome, round)
+		VALUES ('a', 'P', 'r', 1, '2026-12-14', ?, 'ok', 3)`, CallJudge)
+	mustFail("negative round", `INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome, round)
+		VALUES ('a', 'P', 'r', '2026-12-14', 'judge', 'ok', -1)`)
 	mustFail("warnings not an array", `INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome, warnings)
 		VALUES ('a', 'P', 'r', '2026-12-14', 'scan', 'ok', '"x"')`)
 
@@ -150,6 +159,9 @@ func TestSchemaConstraints(t *testing.T) {
 	mustFail("evidence not an array", insertFinding, 101, `{}`, FindingCritical)
 	mustFail("has_secret not 0/1",
 		`UPDATE findings SET has_secret = 2 WHERE id = 1`)
+	mustExec(`UPDATE findings SET evidence_hashes = '["h1"]' WHERE id = 1`)
+	mustFail("evidence_hashes of a finding not an array",
+		`UPDATE findings SET evidence_hashes = 'h1' WHERE id = 1`)
 
 	mustExec(`INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
 		comment_id, muted_by) VALUES ('a', 'P', 'r', 'a.go', '["h1","h2"]', 6, 1, 10, 'alice')`)

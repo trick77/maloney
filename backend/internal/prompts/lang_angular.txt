@@ -1,0 +1,6 @@
+### Angular
+
+- Angular escapes interpolation (`{{ }}`) and property bindings, and sanitizes `[innerHTML]`, `[src]` and `[href]` on its own. A value shown that way is not XSS.
+- A finding needs one of these with untrusted data: `DomSanitizer.bypassSecurityTrustHtml`, `bypassSecurityTrustScript`, `bypassSecurityTrustUrl`, `bypassSecurityTrustResourceUrl` or `bypassSecurityTrustStyle`; `[innerHTML]` bound to a value that went through such a bypass; `ElementRef.nativeElement.innerHTML` or `outerHTML`, `document.write`, or `Renderer2.setProperty` on `innerHTML`.
+- A route guard (`canActivate`, `canMatch`) only hides a page in the browser. It is never the authorization check: that belongs to the server, so a missing guard is not `auth_bypass`, and a present guard does not protect an API.
+- Tokens or secrets in `environment.ts` or other client code ship to every browser; a real credential there is `hardcoded_secret`, a public API key or a client id meant for browsers is not.

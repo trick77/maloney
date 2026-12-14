@@ -1,0 +1,8 @@
+### Java and Kotlin (Spring)
+
+- Untrusted input: parameters bound with `@RequestParam`, `@PathVariable`, `@RequestBody`, `@RequestHeader` and `@CookieValue`; `HttpServletRequest` getters; message listener payloads.
+- Injection sinks: SQL or JPQL built by string concatenation or `String.format` and passed to `Statement`, `JdbcTemplate`, `createQuery` or `createNativeQuery`; SpEL `ExpressionParser.parseExpression` on input; `Runtime.exec` and `ProcessBuilder` with input.
+- Safe, not a finding: bind parameters (`?`, `:name`, `setParameter`, `PreparedStatement`), Spring Data derived query methods, `@Query` with parameters.
+- Deserialization: `ObjectInputStream.readObject` on untrusted bytes; Jackson with default typing enabled (`activateDefaultTyping`, `enableDefaultTyping`, `@JsonTypeInfo(use = Id.CLASS)`); XStream and SnakeYAML `new Yaml().load` on input.
+- XXE: `DocumentBuilderFactory`, `SAXParserFactory`, `XMLInputFactory` and `TransformerFactory` parsing input without disabling DTDs or external entities.
+- Authorization: `@PreAuthorize`, `@Secured`, `@RolesAllowed` and the `SecurityFilterChain` rules are the checks; an endpoint is unprotected only when neither the annotation nor the shown security configuration covers it.

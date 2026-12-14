@@ -1,0 +1,8 @@
+### Python (Flask, Django, FastAPI)
+
+- Untrusted input: Flask `request.args`, `request.form`, `request.json`, `request.files`, headers and cookies; Django `request.GET`, `request.POST`, `request.body`; FastAPI path, query and body parameters and Pydantic models built from them.
+- Injection sinks: SQL built with f-strings, `%` or `+` and passed to `cursor.execute`, `raw()`, `extra()` or `text()`; `subprocess` with `shell=True` or `os.system` with input; `eval`, `exec`; Jinja2 `Template(input)` or `render_template_string` with input.
+- Safe, not a finding: query parameters (`cursor.execute(sql, params)`, `%s` placeholders with arguments, SQLAlchemy bound parameters, the Django ORM), `subprocess.run([...])` with a list and no shell.
+- Deserialization: `pickle`, `cPickle`, `shelve`, `marshal` on untrusted bytes; `yaml.load` without `SafeLoader` (`yaml.safe_load` is safe).
+- XSS: Jinja2 and Django templates escape by default; a finding needs `|safe`, `mark_safe`, `Markup`, `{% autoescape false %}` or `autoescape=False` on input.
+- Configuration: `DEBUG = True` or an `ALLOWED_HOSTS` with `*` in production settings; `verify=False` on `requests`/`httpx` calls; `SECRET_KEY` as a literal.

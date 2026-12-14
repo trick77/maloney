@@ -110,6 +110,8 @@ teams:
       username: maloney
     webhook_secret_env: PAYMENTS_HOOK
     model: mimo-v2.6-pro
+    api_key_env: PAYMENTS_LLM_KEY
+    reasoning_effort: Medium
     language: en
     security_scan: true
   - slug: web
@@ -126,6 +128,7 @@ teams:
 var validEnv = map[string]string{
 	"PAYMENTS_BB_TOKEN": "t1",
 	"PAYMENTS_HOOK":     "h1",
+	"PAYMENTS_LLM_KEY":  "k1",
 	"WEB_BB_TOKEN":      "t2",
 	"WEB_HOOK":          "h2",
 }
@@ -153,7 +156,7 @@ func TestLoad(t *testing.T) {
 	}
 	p := c.Teams[0]
 	if p.Slug != "payments" || p.Model != "mimo-v2.6-pro" || p.Language != EN || !p.SecurityScan ||
-		p.WebhookSecret != "h1" {
+		p.WebhookSecret != "h1" || p.APIKey != "k1" || p.ReasoningEffort != "medium" {
 		t.Errorf("payments = %+v", p)
 	}
 	if p.Bitbucket != (Bitbucket{BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
@@ -167,8 +170,22 @@ func TestLoad(t *testing.T) {
 		t.Errorf("exclude_repos = %v", p.ExcludeRepos)
 	}
 	w := c.Teams[1]
-	if w.Language != DefaultLang || w.SecurityScan || w.ExcludeRepos == nil || len(w.ExcludeRepos) != 0 {
+	if w.Language != DefaultLang || w.SecurityScan || w.ExcludeRepos == nil || len(w.ExcludeRepos) != 0 ||
+		w.APIKey != "" || w.ReasoningEffort != DefaultReasoningEffort {
 		t.Errorf("web defaults = %+v", w)
+	}
+}
+
+// The example file loads as it stands, once its variables are set.
+func TestTeamsExample(t *testing.T) {
+	teams, disabled, err := LoadTeams(filepath.Join("..", "..", "..", "teams.example.yaml"), mapLookup(map[string]string{
+		"PAYMENTS_BITBUCKET_TOKEN": "t", "PAYMENTS_WEBHOOK_SECRET": "h", "PAYMENTS_LLM_KEY": "k",
+	}))
+	if err != nil || len(teams) != 1 || len(disabled) != 0 {
+		t.Fatalf("teams = %v, disabled = %v, err = %v", teams, disabled, err)
+	}
+	if teams[0].APIKey != "k" || teams[0].ReasoningEffort != "high" {
+		t.Errorf("team = %+v", teams[0])
 	}
 }
 
@@ -216,14 +233,14 @@ func overlapTeams(reposA, reposB string) string {
 			s += "        repos: " + repos + "\n"
 		}
 		return s + "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
-			"    webhook_secret_env: WEB_HOOK\n    model: m\n"
+			"    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
 	}
 	return "teams:\n" + block("a", reposA) + block("b", reposB)
 }
 
 // The same project on two servers is no overlap; nor are disjoint repos.
 func TestLoadTeamsNoOverlap(t *testing.T) {
-	const rest = "    webhook_secret_env: WEB_HOOK\n    model: m\n"
+	const rest = "    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
 	const one = "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
 	const other = "    bitbucket: {url: https://other.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
 	body := "teams:\n" +
@@ -260,14 +277,14 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
     projects: [{key: GOOD}]
     bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}
     webhook_secret_env: WEB_HOOK
-    model: m
+    model: mimo-v2.6-pro
 `
 	base := map[string]string{
 		"slug":               "bad",
 		"projects":           "[{key: BAD}]",
 		"bitbucket":          "{url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}",
 		"webhook_secret_env": "WEB_HOOK",
-		"model":              "m",
+		"model":              "mimo-v2.6-pro",
 	}
 	for _, tc := range []struct {
 		name string
@@ -305,6 +322,14 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"webhook secret missing", map[string]string{"webhook_secret_env": ""}, "webhook_secret_env: Field required"},
 		{"webhook secret unset", map[string]string{"webhook_secret_env": "NOPE"}, "webhook_secret_env: environment variable NOPE is not set"},
 		{"model missing", map[string]string{"model": ""}, "model: Field required"},
+		{"model unknown", map[string]string{"model": "no-such-model"}, `model: model "no-such-model"`},
+		{"model not a chat model", map[string]string{"model": "text-embedding-3-small"}, "model: "},
+		{"reasoning_effort not accepted", map[string]string{"reasoning_effort": "turbo"}, `reasoning_effort "turbo" is not accepted`},
+		{"reasoning_effort off", map[string]string{"reasoning_effort": "none"}, "switches reasoning off"},
+		{"reasoning_effort blank", map[string]string{"reasoning_effort": `" "`}, "reasoning_effort: Value error"},
+		{"api_key_env blank", map[string]string{"api_key_env": `""`}, "api_key_env: Value error"},
+		{"api_key_env unset", map[string]string{"api_key_env": "NOPE"}, "api_key_env: environment variable NOPE is not set"},
+		{"api_key_env empty", map[string]string{"api_key_env": "EMPTY"}, "api_key_env: environment variable EMPTY is empty"},
 		{"language", map[string]string{"language": "fr"}, "language: Input should be 'de' or 'en'"},
 		{"security_scan", map[string]string{"security_scan": "maybe"}, "security_scan: Input should be a valid boolean"},
 		{"duplicate key", map[string]string{"model: m\n    model": "m"}, "model: Duplicate key"},
@@ -325,7 +350,7 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 			b.WriteString("teams:\n" + good)
 			first := true
 			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
-				"model", "language", "security_scan", "name", "model: m\n    model"} {
+				"model", "api_key_env", "reasoning_effort", "language", "security_scan", "name", "model: m\n    model"} {
 				v, ok := kv[k]
 				if !ok {
 					continue

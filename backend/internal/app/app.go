@@ -158,8 +158,12 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 
 	mux := http.NewServeMux()
 	httpx.Health(mux, log, httpx.Check{Name: "db", Run: db.PingContext})
+	// Holders is cfg.Teams, the list checkClaims reads: a team disabled for
+	// its model still holds its teams.yaml projects, so a claim on them,
+	// accepted now, would abort the next boot.
 	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
-		Teams: served.Teams, Disabled: served.Disabled, PublicURL: cfg.PublicURL, Claims: claims, Log: log,
+		Teams: served.Teams, Disabled: served.Disabled, Holders: cfg.Teams, PublicURL: cfg.PublicURL,
+		Claims: claims, Log: log,
 		Bitbucket: func(t *config.Team) (api.Bitbucket, error) {
 			c, err := bb.get(t)
 			if err != nil {

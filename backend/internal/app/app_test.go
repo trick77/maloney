@@ -165,6 +165,33 @@ func TestClaimOverlapAbortsBoot(t *testing.T) {
 	}
 }
 
+// A team disabled for its model still holds its teams.yaml projects: another
+// team's claim on them is refused, as the boot check would refuse it at the
+// next start. The disabled team itself stays unservable.
+func TestModelDisabledTeamStillHolds(t *testing.T) {
+	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"), team("beta", "glm-5.3-flash", config.ProjectScope{Key: "PAY"}))
+	cfg.PublicURL = "https://maloney.example.invalid"
+	a := newApp(t, cfg, &logBuf{})
+	if _, ok := a.Config.Disabled["beta"]; !ok {
+		t.Fatal("beta not disabled for its model")
+	}
+	onboard := func(slug, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/onboard/"+slug, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer secret-"+slug)
+		r.Header.Set("X-Bitbucket-Token", "admin-token")
+		w := httptest.NewRecorder()
+		a.Handler.ServeHTTP(w, r)
+		return w
+	}
+	w := onboard("alpha", `{"action":"onboard","projects":[{"key":"pay"}]}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"team":"beta"`) {
+		t.Errorf("claim on beta's PAY = %d %s, want 409 naming beta", w.Code, w.Body.String())
+	}
+	if w := onboard("beta", `{}`); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("beta = %d, want 503", w.Code)
+	}
+}
+
 // Clones a crash left behind are removed at boot; the running scan's stays.
 func TestOrphanClonesRemoved(t *testing.T) {
 	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"))

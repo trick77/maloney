@@ -79,6 +79,10 @@ type dayWork struct {
 	// keys.
 	repos []candidate
 	held  map[repoKey]bool
+	// unlisted are the project keys (upper case) whose listing failed today:
+	// their repos are unknown, not unheld, so their running scan is not
+	// ended as gone.
+	unlisted map[string]bool
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
 	// scanned are the repos that got scan work today (work ran on their
@@ -116,7 +120,7 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		return "", fmt.Errorf("model client: %w", err)
 	}
 	w := &dayWork{r: r, team: team, day: day, bb: bb, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{},
-		scanned: map[repoKey]bool{}}
+		scanned: map[repoKey]bool{}, unlisted: map[string]bool{}}
 	if w.repos, err = w.listRepos(ctx); err != nil {
 		return "", err
 	}
@@ -211,7 +215,9 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 // those Team.Excluded matches. A repo named explicitly, in teams.yaml repos
 // or in a repo claim, is never excluded, even when its project is held whole
 // too: Union folds the name into the whole project, so the names are taken
-// from both lists before.
+// from both lists before. A project whose listing fails (other than 404) is
+// logged and left out for the day (unlisted); only when every project of the
+// team failed so is the day failed.
 func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 	claims, err := store.NewClaims(w.r.d.DB).ListClaims(ctx, w.team.Slug)
 	if err != nil {
@@ -233,7 +239,9 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 			out = append(out, c)
 		}
 	}
-	for _, s := range onboarding.Union(w.team.Projects, claims) {
+	scopes := onboarding.Union(w.team.Projects, claims)
+	var errs []error
+	for _, s := range scopes {
 		if s.Repos != nil {
 			for _, repo := range s.Repos {
 				c, ok := w.resolve(ctx, s.Key, repo)
@@ -249,7 +257,13 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 				w.r.log.WarnContext(ctx, "project_gone", "project", s.Key)
 				continue
 			}
-			return nil, fmt.Errorf("list project %s: %w", s.Key, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			w.unlisted[strings.ToUpper(s.Key)] = true
+			errs = append(errs, fmt.Errorf("list project %s: %w", s.Key, err))
+			w.r.log.WarnContext(ctx, "project_unlisted", "project", s.Key, logging.Err(err))
+			continue
 		}
 		for _, br := range listed {
 			project := cmp.Or(br.Project, s.Key)
@@ -263,6 +277,9 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 			info := br
 			add(candidate{ref: store.RepoRef{Project: project, Repo: br.Slug}, info: &info})
 		}
+	}
+	if len(errs) > 0 && len(errs) == len(scopes) {
+		return nil, errors.Join(errs...)
 	}
 	return out, nil
 }

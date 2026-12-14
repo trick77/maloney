@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/trick77/ship/kit/logging"
 
@@ -48,7 +49,7 @@ func (sr *scanRun) close() {
 // its cursor reset when the file order hashes differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
-	if !w.held[keyOf(s.Project, s.Repo)] {
+	if !w.held[keyOf(s.Project, s.Repo)] && !w.unlisted[strings.ToUpper(s.Project)] {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
 	info, err := w.bb.RepoInfo(ctx, s.Project, s.Repo)

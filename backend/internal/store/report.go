@@ -1,0 +1,263 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Two id spaces meet here: a prs row's own id (PR.ID, findings.scan_pr_id;
+// parameters named prRowID) and Bitbucket's PR id (PR.PRID, mutes.pr_id,
+// notices.pr_id; parameters named bitbucketPRID).
+
+// NewPR is a report PR to open: the repo, the branch it comes from
+// (maloney/security-scan-<day>) and the commit the branch is cut at.
+type NewPR struct {
+	TeamSlug string
+	Project  string
+	Repo     string
+	Branch   string
+	CommitID string
+}
+
+// ErrLivePR is a second live (opening or open) report PR in one repo.
+var ErrLivePR = errors.New("the repo already has a live report PR")
+
+// prStates are the states SetPRState may set.
+var prStates = []string{PROpen, PRDeclined, PRMerged, PRDeleted}
+
+// InsertPR writes the report PR's row in state opening, before Bitbucket is
+// asked, and returns its row id; ErrLivePR when the repo has a live one.
+func InsertPR(ctx context.Context, db *sql.DB, p NewPR, now time.Time) (int64, error) {
+	var id int64
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		if err := noLivePR(ctx, tx, p.TeamSlug, p.Project, p.Repo, 0); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO prs (team_slug, project_key, repo_slug, branch, commit_id, state, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, p.TeamSlug, p.Project, p.Repo, p.Branch, p.CommitID, PROpening, formatTime(now))
+		if err != nil {
+			return fmt.Errorf("insert pr: %w", err)
+		}
+		id, err = res.LastInsertId()
+		return err
+	})
+	return id, err
+}
+
+// noLivePR is ErrLivePR when the repo has a live PR row other than except.
+func noLivePR(ctx context.Context, tx *sql.Tx, team, project, repo string, except int64) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM prs
+		WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND state IN (?, ?) AND id <> ?`,
+		team, project, repo, PROpening, PROpen, except).Scan(&n); err != nil {
+		return fmt.Errorf("check live pr: %w", err)
+	}
+	if n > 0 {
+		return ErrLivePR
+	}
+	return nil
+}
+
+// SetPROpened records Bitbucket's id of the PR the opening row became and
+// moves it to open. ErrNotFound when the row is not opening.
+func SetPROpened(ctx context.Context, q Querier, prRowID int64, bitbucketPRID int) error {
+	return execOne(ctx, q, fmt.Sprintf("open pr row %d", prRowID),
+		`UPDATE prs SET pr_id = ?, state = ? WHERE id = ? AND state = ?`, bitbucketPRID, PROpen, prRowID, PROpening)
+}
+
+// SetPRState moves a PR row to state: PRDeclined, PRMerged or PRDeleted
+// close it (closed_at = now; PRDeleted also clears a stuck opening row),
+// PROpen reopens a closed one (Bitbucket reopens declined PRs), ErrLivePR
+// when the repo has another live one by then.
+func SetPRState(ctx context.Context, db *sql.DB, prRowID int64, state string, now time.Time) error {
+	if !slices.Contains(prStates, state) {
+		return fmt.Errorf("pr row %d: state %q is not one to set", prRowID, state)
+	}
+	return inTx(ctx, db, func(tx *sql.Tx) error {
+		if state != PROpen {
+			return execOne(ctx, tx, fmt.Sprintf("close pr row %d", prRowID),
+				`UPDATE prs SET state = ?, closed_at = ? WHERE id = ?`, state, formatTime(now), prRowID)
+		}
+		p, err := getPR(ctx, tx, prSelect+` WHERE id = ?`, prRowID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return fmt.Errorf("reopen pr row %d: %w", prRowID, ErrNotFound)
+		}
+		if err := noLivePR(ctx, tx, p.TeamSlug, p.Project, p.Repo, prRowID); err != nil {
+			return err
+		}
+		return execOne(ctx, tx, fmt.Sprintf("reopen pr row %d", prRowID),
+			`UPDATE prs SET state = ?, closed_at = NULL WHERE id = ? AND pr_id IS NOT NULL`, PROpen, prRowID)
+	})
+}
+
+// prSelect is the SELECT getPR scans; callers add WHERE/ORDER.
+const prSelect = `
+	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, pr_id, state, created_at, closed_at FROM prs`
+
+func getPR(ctx context.Context, q Querier, query string, args ...any) (*PR, error) {
+	var p PR
+	var created string
+	var closed *string
+	err := q.QueryRowContext(ctx, query, args...).Scan(&p.ID, &p.TeamSlug, &p.Project, &p.Repo, &p.Branch,
+		&p.CommitID, &p.PRID, &p.State, &created, &closed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get pr: %w", err)
+	}
+	if p.CreatedAt, err = parseTime("created_at", created); err != nil {
+		return nil, err
+	}
+	if p.ClosedAt, err = parseTimePtr("closed_at", closed); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// LivePR is the repo's opening or open report PR, nil when it has none:
+// the PR a running scan reports into, and the reason to skip the repo for a
+// new scan.
+func LivePR(ctx context.Context, q Querier, team, project, repo string) (*PR, error) {
+	return getPR(ctx, q, prSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND state IN (?, ?)`,
+		team, project, repo, PROpening, PROpen)
+}
+
+// PRByBitbucketID is the repo's PR row Bitbucket knows as bitbucketPRID,
+// nil when it is none of ours.
+func PRByBitbucketID(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int) (*PR, error) {
+	return getPR(ctx, q, prSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND pr_id = ?
+		ORDER BY id DESC LIMIT 1`, team, project, repo, bitbucketPRID)
+}
+
+// MarkReported links a finding to the PR row and the Bitbucket comment it
+// was posted as, reported_at = now. A finding reported in a PR that closed
+// is relinked to the new one. ErrNotFound for a missing finding.
+func MarkReported(ctx context.Context, q Querier, findingID, prRowID, commentID int64, now time.Time) error {
+	return execOne(ctx, q, fmt.Sprintf("mark finding %d reported", findingID),
+		`UPDATE findings SET scan_pr_id = ?, comment_id = ?, reported_at = ? WHERE id = ?`,
+		prRowID, commentID, formatTime(now), findingID)
+}
+
+// UnreportedCritical are the scan's findings to post, oldest first, none in
+// a live report PR (never reported, or reported in a PR that closed since:
+// declining mutes nothing):
+//   - its critical findings;
+//   - for each critical row of an earlier scan that this scan found again
+//     (stored as a repeat of it, AnswerMarks.RepeatOf), the first such
+//     repeat, unless the earlier row or a repeat of it here is in a live PR.
+//
+// Muted rows and repeats inside one answer are never among them.
+func UnreportedCritical(ctx context.Context, q Querier, scanID int64) ([]Finding, error) {
+	// A row is in a live PR when its scan_pr_id names an opening or open
+	// prs row.
+	return queryFindings(ctx, q, findingSelect+`
+		WHERE f.scan_id = ?1 AND (
+		      (f.status = ?2 AND NOT EXISTS (
+		          SELECT 1 FROM prs p WHERE p.id = f.scan_pr_id AND p.state IN (?4, ?5)))
+		   OR f.id IN (
+		      SELECT min(r.id) FROM findings r JOIN findings o ON o.id = r.repeat_of
+		      WHERE r.scan_id = ?1 AND r.status = ?3 AND o.status = ?2 AND o.scan_id <> r.scan_id
+		        AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.id = o.scan_pr_id AND p.state IN (?4, ?5))
+		      GROUP BY r.repeat_of
+		      HAVING sum(EXISTS (SELECT 1 FROM prs p WHERE p.id = r.scan_pr_id AND p.state IN (?4, ?5))) = 0))
+		ORDER BY f.id`, scanID, FindingCritical, FindingRepeat, PROpening, PROpen)
+}
+
+// PRFindings are the findings linked to the PR row, oldest first: what the
+// PR already holds (KnownFindings, so a new finding overlapping one is not
+// posted twice).
+func PRFindings(ctx context.Context, q Querier, prRowID int64) ([]Finding, error) {
+	return queryFindings(ctx, q, findingSelect+` WHERE f.scan_pr_id = ? ORDER BY f.id`, prRowID)
+}
+
+// FindingByComment is the finding posted as comment commentID in the repo's
+// PR Bitbucket knows as bitbucketPRID, nil when that comment holds none of
+// ours (the webhook's lookup of a reply's parent).
+func FindingByComment(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, commentID int64) (*Finding, error) {
+	fs, err := queryFindings(ctx, q, findingSelect+`
+		JOIN prs p ON p.id = f.scan_pr_id
+		WHERE p.team_slug = ? AND p.project_key = ? AND p.repo_slug = ? AND p.pr_id = ? AND f.comment_id = ?
+		ORDER BY f.id DESC LIMIT 1`, team, project, repo, bitbucketPRID, commentID)
+	if err != nil || len(fs) == 0 {
+		return nil, err
+	}
+	return &fs[0], nil
+}
+
+// InsertMute mutes the finding, in one transaction: a mutes row carrying
+// the finding's repo, file and evidence hashes (what later findings are
+// matched on), and the finding's status set to muted. bitbucketPRID is the
+// PR, replyID the reply that muted it, mutedBy the replier's user slug.
+// Idempotent for a redelivered webhook: a finding muted already returns its
+// first mute and created false. ErrNotFound for a missing finding.
+func InsertMute(ctx context.Context, db *sql.DB, findingID int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) (Mute, bool, error) {
+	var created bool
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
+			       comment_id, muted_by, created_at)
+			SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?
+			FROM findings WHERE id = ?
+			ON CONFLICT (finding_id) DO NOTHING`, bitbucketPRID, replyID, mutedBy, formatTime(now), findingID)
+		if err != nil {
+			return fmt.Errorf("insert mute: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if created = n == 1; created {
+			_, err = tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE id = ?`, FindingMuted, findingID)
+		}
+		return err
+	})
+	if err != nil {
+		return Mute{}, false, err
+	}
+	ms, err := queryMutes(ctx, db, muteSelect+` WHERE finding_id = ?`, findingID)
+	if err != nil {
+		return Mute{}, false, err
+	}
+	if len(ms) == 0 {
+		return Mute{}, false, fmt.Errorf("mute finding %d: %w", findingID, ErrNotFound)
+	}
+	return ms[0], created, nil
+}
+
+// RecordNotice claims the bot's one answer in a comment thread (rootCommentID
+// on Bitbucket PR bitbucketPRID): true for the caller that should post it,
+// false when it was claimed before. Claim, then post; a post that fails
+// gives the claim back with DeleteNotice, so the next delivery retries.
+func RecordNotice(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, rootCommentID int64, now time.Time) (bool, error) {
+	res, err := q.ExecContext(ctx, `
+		INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, team, project, repo, bitbucketPRID, rootCommentID, formatTime(now))
+	if err != nil {
+		return false, fmt.Errorf("record notice: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// DeleteNotice gives a thread's notice claim back (its post failed).
+func DeleteNotice(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, rootCommentID int64) error {
+	if _, err := q.ExecContext(ctx, `
+		DELETE FROM notices WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND pr_id = ? AND root_comment_id = ?`,
+		team, project, repo, bitbucketPRID, rootCommentID); err != nil {
+		return fmt.Errorf("delete notice: %w", err)
+	}
+	return nil
+}

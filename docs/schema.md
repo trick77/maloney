@@ -50,6 +50,7 @@ Go types:
 Indexes:
 
 - `calls_created_idx` (`created_at`)
+- `calls_day_idx` (`team_slug`, `day`)
 - `calls_team_idx` (`team_slug`, `created_at`)
 
 Checks:
@@ -89,7 +90,7 @@ Checks:
 
 Go types:
 
-- `store.Day` (internal/store): Day is one team's scan day; the row is the daily limit.
+- `store.Day` (internal/store): Day is one team's scan day; the row is the daily limit. The calls taken against it are counted in calls (BudgetCallsUsed), not kept here.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -97,14 +98,12 @@ Go types:
 | `day` | TEXT | no |  | 2 |
 | `claimed_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `finished_at` | TEXT | yes |  |  |
-| `calls_used` | INTEGER | no | `0` |  |
 | `outcome` | TEXT | yes |  |  |
 | `scan_id` | INTEGER | yes |  |  |
 
 Checks:
 
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
-- `CHECK (calls_used >= 0)`
 
 ## findings
 
@@ -144,6 +143,7 @@ Go types:
 
 Indexes:
 
+- `findings_pr_idx` (`scan_pr_id`, `comment_id`)
 - `findings_repo_file_idx` (`team_slug`, `project_key`, `repo_slug`, `file`)
 - `findings_scan_idx` (`scan_id`)
 - `findings_team_idx` (`team_slug`, `created_at`)
@@ -162,7 +162,7 @@ Checks:
 
 Go types:
 
-- `store.Mute` (internal/store): Mute is a finding marked a false positive in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash.
+- `store.Mute` (internal/store): Mute is a finding marked a false positive in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash. PRID is Bitbucket's PR id, CommentID the reply that muted it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -322,7 +322,6 @@ erDiagram
         TEXT day PK
         TEXT claimed_at
         TEXT finished_at
-        INTEGER calls_used
         TEXT outcome
         INTEGER scan_id
     }

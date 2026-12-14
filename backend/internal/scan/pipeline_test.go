@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/ship/kit/waittest"
 	"github.com/trick77/toolkit/llmwire/llmwiretest"
@@ -277,14 +278,9 @@ func TestPipeline(t *testing.T) {
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	// store has no insert for a scan row yet: the runner will own it.
-	row, err := db.ExecContext(ctx, `INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status,
-		order_hash, files_total) VALUES (?, ?, ?, 'main', ?, ?, ?, ?)`,
-		team, project, slug, commit, store.ScanRunning, plan.Hash(), len(paths))
-	if err != nil {
-		t.Fatal(err)
-	}
-	scanID, err := row.LastInsertId()
+	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	scanID, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: team, Project: project, Repo: slug, Branch: "main",
+		CommitID: commit, OrderHash: plan.Hash(), FilesTotal: len(paths)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,51 +288,37 @@ func TestPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	callSite := store.CallSite{TeamSlug: team, Project: project, Repo: slug, ScanID: &scanID, Day: day}
-	for _, c := range []struct {
-		kind    string
-		outcome llm.Outcome
-		cost    llm.CallCost
-	}{{store.CallProfile, prof.Outcome, prof.Cost}, {store.CallScan, res.Outcome, res.Cost}} {
-		site := callSite
-		site.Kind = c.kind
-		if _, err := store.InsertCall(ctx, db, store.CallOf(site, c.outcome, c.cost)); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := store.InsertCall(ctx, db, store.ProfileCall(callSite, prof)); err != nil {
+		t.Fatal(err)
 	}
 	site := store.FindingSite{ScanID: scanID, TeamSlug: team, Project: project, Repo: slug, Day: day}
-	ids, err := store.InsertAnswer(ctx, db, site, ans)
+	ids, err := store.CommitChunk(ctx, db, store.ChunkWrite{Site: site, Call: store.ScanCall(callSite, res), Answer: ans,
+		Next: whole.Next, Done: whole.Done, Scanned: whole.Scanned, Skipped: len(whole.Skipped)}, now)
 	if err != nil || len(ids.Kept) != 1 || len(ids.Dropped) != 1 {
-		t.Fatalf("InsertAnswer() = %+v, %v", ids, err)
+		t.Fatalf("CommitChunk() = %+v, %v", ids, err)
+	}
+	if used, err := store.BudgetCallsUsed(ctx, db, team, day); err != nil || used != 2 {
+		t.Errorf("budget calls = %d, %v; want profile and scan", used, err)
 	}
 
 	// Judge candidates from what is stored: the unjudged rows, the profile
 	// as the scan row holds it.
-	rows, err := store.FileFindings(ctx, db, team, project, slug, helperPath)
+	rows, err := store.ScanFindings(ctx, db, scanID, store.FindingUnjudged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cands []scan.Candidate
-	var candRows []int64
-	for _, r := range rows {
-		if r.Status != store.FindingUnjudged {
-			continue
-		}
-		candRows = append(candRows, r.ID)
-		cands = append(cands, scan.Candidate{ID: len(cands) + 1, Finding: scan.Finding{
-			File: r.File, Line: r.Line, EndLine: r.EndLine, Category: r.Category, Headline: r.Headline,
-			Explanation: r.Explanation, Attack: r.Attack, Evidence: r.Evidence, Related: r.Related,
-		}})
-	}
-	if len(cands) != 1 || candRows[0] != ids.Kept[0] || !slices.Equal(rows[0].EvidenceHashes, scan.EvidenceHashes(kept)) {
+	cands, rowOf := store.CandidatesOf(rows)
+	if len(cands) != 1 || rowOf[cands[0].ID] != ids.Kept[0] || !slices.Equal(rows[0].EvidenceHashes, scan.EvidenceHashes(kept)) {
 		t.Fatalf("candidates = %+v from rows %+v", cands, rows)
 	}
-	var storedProfile string
-	if err := db.QueryRowContext(ctx, `SELECT repo_profile FROM scans WHERE id = ?`, scanID).Scan(&storedProfile); err != nil {
-		t.Fatal(err)
+	stored, err := store.GetScan(ctx, db, scanID)
+	if err != nil || stored == nil || stored.RepoProfile == nil || stored.NextIndex != len(paths) ||
+		stored.FilesScanned != len(paths) {
+		t.Fatalf("stored scan = %+v, %v", stored, err)
 	}
-	judgeProfile, ok := scan.ParseProfile(storedProfile)
+	judgeProfile, ok := scan.ParseProfile(*stored.RepoProfile)
 	if !ok || scan.RenderProfile(judgeProfile) != profileText {
-		t.Fatalf("stored profile %q does not read back as the scan's", storedProfile)
+		t.Fatalf("stored profile %q does not read back as the scan's", *stored.RepoProfile)
 	}
 	if got := plan.Resolve(cands[0].Finding.Related, helperPath); !slices.Equal(got, []string{handlerPath}) {
 		t.Fatalf("Resolve(related) = %v, want the handler", got)
@@ -367,18 +349,7 @@ func TestPipeline(t *testing.T) {
 		!strings.Contains(judgePrompt, sourceLine) || !strings.Contains(judgePrompt, profileText) {
 		t.Errorf("judge call: schema %q, prompt:\n%s", judgeSchema, judgePrompt)
 	}
-	for _, c := range run.Calls {
-		s := callSite
-		s.Kind, s.Round = store.CallJudge, c.Round
-		if _, err := store.InsertCall(ctx, db, store.CallOf(s, c.Outcome, c.Cost)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	v, ok := store.VerdictOf(candRows[0], j)
-	if !ok {
-		t.Fatal("VerdictOf() = no verdict")
-	}
-	if err := store.SetVerdicts(ctx, db, []store.Verdict{v}); err != nil {
+	if err := store.CommitJudgeRun(ctx, db, callSite, run, rowOf); err != nil {
 		t.Fatal(err)
 	}
 
@@ -389,13 +360,16 @@ func TestPipeline(t *testing.T) {
 	statuses := map[int64]string{}
 	for _, r := range rows {
 		statuses[r.ID] = r.Status
-		if r.ID == candRows[0] && (r.JudgeReason == nil || *r.JudgeReason != "critical" ||
+		if r.ID == ids.Kept[0] && (r.JudgeReason == nil || *r.JudgeReason != "critical" ||
 			!slices.Equal(r.Proof, []string{sourceLine, sinkLine})) {
 			t.Errorf("judged row = %+v", r)
 		}
 	}
 	if statuses[ids.Kept[0]] != store.FindingCritical || statuses[ids.Dropped[0]] != store.FindingDroppedValidation {
 		t.Errorf("statuses = %v, want %d critical and %d dropped", statuses, ids.Kept[0], ids.Dropped[0])
+	}
+	if report, err := store.UnreportedCritical(ctx, db, scanID); err != nil || len(report) != 1 || report[0].ID != ids.Kept[0] {
+		t.Errorf("to report = %+v, %v; want the critical finding", report, err)
 	}
 	var kinds []string
 	krows, err := db.QueryContext(ctx, `SELECT kind || ':' || outcome || ':' || round FROM calls WHERE scan_id = ? ORDER BY id`, scanID)

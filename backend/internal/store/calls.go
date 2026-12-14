@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/scan"
 )
 
 // Querier is what the store functions run on: a *sql.DB or a *sql.Tx.
@@ -99,6 +100,59 @@ func InsertCall(ctx context.Context, q Querier, c Call) (int64, error) {
 	}
 	return res.LastInsertId()
 }
+
+// ProfileCall is the calls row of a scan's repository-profile call: kind
+// profile, round 0, whatever site says of either.
+func ProfileCall(site CallSite, res scan.ProfileResult) Call {
+	site.Kind, site.Round = CallProfile, 0
+	return CallOf(site, res.Outcome, res.Cost)
+}
+
+// ScanCall is the calls row of one scan-chunk call: kind scan, round 0.
+func ScanCall(site CallSite, res scan.Result) Call {
+	site.Kind, site.Round = CallScan, 0
+	return CallOf(site, res.Outcome, res.Cost)
+}
+
+// JudgeCalls are the calls rows of one judge run, in call order: kind
+// judge, each call's own round.
+func JudgeCalls(site CallSite, run scan.JudgeRun) []Call {
+	out := make([]Call, 0, len(run.Calls))
+	for _, c := range run.Calls {
+		s := site
+		s.Kind, s.Round = CallJudge, c.Round
+		out = append(out, CallOf(s, c.Outcome, c.Cost))
+	}
+	return out
+}
+
+// InsertCalls records the calls in one transaction.
+func InsertCalls(ctx context.Context, db *sql.DB, cs []Call) error {
+	return inTx(ctx, db, func(tx *sql.Tx) error {
+		for _, c := range cs {
+			if _, err := InsertCall(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// formatTime is how a timestamp column is written: RFC 3339 UTC, whole
+// seconds, as the schema's strftime defaults write it.
+func formatTime(t time.Time) string { return t.UTC().Format(timeFormat) }
+
+// formatTimePtr is formatTime for a nullable column.
+func formatTimePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := formatTime(*t)
+	return &s
+}
+
+// timeFormat is formatTime's layout.
+const timeFormat = "2006-01-02T15:04:05Z"
 
 // nonEmpty is s as a nullable column: nil for "".
 func nonEmpty(s string) *string {

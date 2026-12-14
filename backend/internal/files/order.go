@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -119,10 +120,13 @@ type facts struct {
 // themselves (breadth-first, at most MaxImportsPerEntry); then the remaining files with a sink (by path); then
 // the rest (by path). A file that cannot be read, holds a NUL byte or carries
 // a generated-code header is skipped with its reason; the checks run on the
-// text Decode gives. Only a ctx error fails the plan.
+// text Decode gives. A ctx error fails the plan, and so does a source that
+// answers no read any more (gitrepo.ErrReaderBroken): skipping every file
+// after it would cut the plan short and change its Hash.
 func Order(ctx context.Context, src Source) (*Plan, error) {
 	entries := slices.Clone(src.Entries())
 	slices.SortFunc(entries, func(a, b gitrepo.Entry) int { return cmp.Compare(a.Path, b.Path) })
+	layout := NewLayout(entries)
 
 	plan := &Plan{SkippedByReason: map[string]int{}, at: map[string]int{}}
 	skip := func(p, reason string) {
@@ -134,7 +138,7 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 	symbols := map[string][]string{}
 	goMods := map[string][]byte{}
 	for _, e := range entries {
-		if reason := Classify(e); reason != "" {
+		if reason := Classify(e, layout); reason != "" {
 			skip(e.Path, reason)
 			continue
 		}
@@ -142,6 +146,9 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, fmt.Errorf("order: %w", ctxErr)
+			}
+			if errors.Is(err, gitrepo.ErrReaderBroken) {
+				return nil, fmt.Errorf("order: %w", err)
 			}
 			skip(e.Path, ReasonUnreadable)
 			continue

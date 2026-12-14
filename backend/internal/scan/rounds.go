@@ -3,10 +3,13 @@ package scan
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/files"
+	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/prompts"
 )
@@ -69,10 +72,15 @@ type JudgeCall struct {
 // order; Judged false is a candidate to leave unjudged, for a later run:
 // its file was not shown (NotShown) or a call failed before it got a
 // verdict.
+//
+// Err is a source that answers no read any more (gitrepo.ErrReaderBroken):
+// the run stopped at the read, verdicts given before it stand, every other
+// candidate is Judged false. Run them again on a fresh source.
 type JudgeRun struct {
 	Calls    []JudgeCall
 	Judged   []JudgedCandidate
 	NotShown []int
+	Err      error
 }
 
 // Judge rates the candidates in up to MaxJudgeRounds calls.
@@ -94,7 +102,8 @@ type JudgeRun struct {
 // without a need, or open when nothing new can be shown or the last round is
 // over, gets not_critical with ReasonUndecided. A failed call (any outcome
 // but OK, an unparseable answer included) ends the run: the candidates
-// without a verdict stay Judged false. The same inputs give the same prompts.
+// without a verdict stay Judged false; so does a read from a broken source,
+// which sets Err. The same inputs give the same prompts.
 func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 	run := JudgeRun{Judged: make([]JudgedCandidate, len(req.Candidates))}
 	pos := map[int]int{}
@@ -111,7 +120,14 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 	paths, in, _ := judgePaths(req.Candidates, maxJudgeFiles)
 	contents := map[string]string{}
 	for _, p := range paths {
-		if text, err := deps.Read(ctx, p); err == nil {
+		text, err := deps.Read(ctx, p)
+		if errors.Is(err, gitrepo.ErrReaderBroken) {
+			// Not this file's fault: every file after it would read as
+			// unreadable too, and its candidates as NotShown.
+			run.Err = fmt.Errorf("judge: %w", err)
+			return run
+		}
+		if err == nil {
 			contents[p] = text
 		}
 	}
@@ -151,6 +167,10 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 		}
 	}
 	nb.add(ctx, wants, nil)
+	if nb.err != nil {
+		run.Err = nb.err
+		return run
+	}
 
 	open := in
 	lower := func(ids []Candidate) {
@@ -205,7 +225,12 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 				wants = append(wants, want{path: p, owner: c.ID})
 			}
 		}
-		if nb.add(ctx, wants, asking) == 0 {
+		n := nb.add(ctx, wants, asking)
+		if nb.err != nil {
+			run.Err = nb.err
+			return run
+		}
+		if n == 0 {
 			lower(asking)
 			return run
 		}
@@ -289,6 +314,8 @@ type neighbours struct {
 	used    int
 	added   int
 	tried   map[string]bool
+	// err is a broken source met by add: the run cannot go on.
+	err error
 }
 
 // resolve is the scanned files names resolve to from a candidate's file.
@@ -321,6 +348,10 @@ func (nb *neighbours) add(ctx context.Context, wants []want, open []Candidate) i
 			continue
 		}
 		text, err := nb.deps.Read(ctx, w.path)
+		if errors.Is(err, gitrepo.ErrReaderBroken) {
+			nb.err = fmt.Errorf("judge: %w", err)
+			return added
+		}
 		if err != nil {
 			nb.tried[w.path] = true
 			continue

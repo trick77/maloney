@@ -27,18 +27,58 @@ const (
 	ReasonUnreadable = "unreadable" // Read failed while ordering
 )
 
-// buildDirs are directory names whose whole subtree is skipped, at any depth.
-// Compared lowercased.
+// buildDirs are directory names whose whole subtree is skipped, at any depth:
+// no hand-written package is called that. Compared lowercased.
 var buildDirs = map[string]bool{
 	"node_modules": true, "bower_components": true, "jspm_packages": true,
-	"dist": true, "build": true, "target": true, "out": true,
-	"vendor": true, ".venv": true, "venv": true, "__pycache__": true,
+	".venv": true, "venv": true, "__pycache__": true,
 	"site-packages": true, ".tox": true, ".mypy_cache": true, ".pytest_cache": true,
-	".gradle": true, ".idea": true, ".vscode-test": true,
-	"coverage": true, ".nyc_output": true,
+	".gradle": true, ".idea": true, ".vscode-test": true, ".nyc_output": true,
 	".next": true, ".nuxt": true, ".angular": true, ".svelte-kit": true,
 	".yarn": true, ".cache": true, ".parcel-cache": true, ".terraform": true,
 	"storybook-static": true,
+}
+
+// outputDirs are build output and dependency directories whose names
+// hand-written packages use too (com/acme/coverage, internal/build). Their
+// subtree is skipped only where a build tool puts them: at the repository
+// root, or beside a build manifest (Layout). Compared lowercased.
+var outputDirs = map[string]bool{
+	"dist": true, "build": true, "target": true, "out": true, "vendor": true, "coverage": true,
+}
+
+// manifestNames are build manifests by exact basename: the directory holding
+// one is a module root, where Maven, Gradle, npm, Go, pip, Composer and Cargo
+// write their output and dependencies.
+var manifestNames = setOf(
+	"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+	"package.json", "angular.json", "go.mod", "pyproject.toml", "setup.py", "setup.cfg",
+	"composer.json", "Cargo.toml",
+)
+
+// Layout is what Classify needs of the whole tree: the directories holding a
+// build manifest. The zero value knows none, so only the root's output
+// directories are skipped.
+type Layout struct {
+	modules map[string]bool // slash-joined directory, "" for the root
+}
+
+// NewLayout finds the module roots among a tree's entries.
+func NewLayout(entries []gitrepo.Entry) Layout {
+	l := Layout{modules: map[string]bool{}}
+	for _, e := range entries {
+		dirs, base := splitPath(e.Path)
+		if manifestNames[base] {
+			l.modules[strings.Join(dirs, "/")] = true
+		}
+	}
+	return l
+}
+
+// isOutput reports whether dirs[i], an outputDirs name, is build output: at
+// the root or in a module root.
+func (l Layout) isOutput(dirs []string, i int) bool {
+	return i == 0 || l.modules[strings.Join(dirs[:i], "/")]
 }
 
 // lockfiles are matched by exact basename: file names are case-sensitive.
@@ -108,12 +148,13 @@ var configNames = setOf(
 // configDirs hold extensionless proxy configs (sites-available/default).
 var configDirs = map[string]bool{"nginx": true, "conf.d": true, "sites-available": true, "sites-enabled": true, "httpd": true}
 
-// Classify decides whether an entry is scanned, by its path, mode and size
-// alone. It returns "" for a scanned file, else the skip reason. The checks
-// run in a fixed order, so overlapping rules (package-lock.json is .json,
+// Classify decides whether an entry is scanned, by its path, mode and size,
+// and the tree's module roots (NewLayout, built from the same tree). It
+// returns "" for a scanned file, else the skip reason. The checks run in a
+// fixed order, so overlapping rules (package-lock.json is .json,
 // dist/logo.png is both) always give the same reason: not regular, build
 // directory, lockfile, generated, binary, docs, unknown type, empty, too large.
-func Classify(e gitrepo.Entry) string {
+func Classify(e gitrepo.Entry, l Layout) string {
 	if !e.Regular() {
 		return ReasonNotRegular
 	}
@@ -121,8 +162,9 @@ func Classify(e gitrepo.Entry) string {
 	dirs, base := splitPath(p)
 	lowerBase := strings.ToLower(base)
 	ext := path.Ext(lowerBase)
-	for _, d := range dirs {
-		if buildDirs[strings.ToLower(d)] {
+	for i, d := range dirs {
+		ld := strings.ToLower(d)
+		if buildDirs[ld] || outputDirs[ld] && l.isOutput(dirs, i) {
 			return ReasonBuildDir
 		}
 	}

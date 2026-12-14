@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -75,12 +76,14 @@ type ProfileAuth struct {
 // code; the README is docs, which the plan leaves out, so it is read here.
 // A file over the remaining budget is cut to its first lines that fit, with
 // a note saying so; one that fits no line is passed over. A read that fails
-// skips the file; only a ctx error fails the pick.
+// skips the file; a ctx error or a broken source (gitrepo.ErrReaderBroken)
+// fails the pick.
 func SelectProfileFiles(ctx context.Context, plan *files.Plan, src files.Source, budget int, count func(string) int) ([]ShownFile, error) {
 	entries := slices.Clone(src.Entries())
 	slices.SortFunc(entries, func(a, b gitrepo.Entry) int {
 		return cmp.Or(cmp.Compare(strings.Count(a.Path, "/"), strings.Count(b.Path, "/")), cmp.Compare(a.Path, b.Path))
 	})
+	layout := files.NewLayout(entries)
 	var picks []string
 	seen := map[string]bool{}
 	pick := func(paths []string) {
@@ -99,7 +102,7 @@ func SelectProfileFiles(ctx context.Context, plan *files.Plan, src files.Source,
 	tier := func(match func(p string) bool) []string {
 		var out []string
 		for _, e := range entries {
-			if files.Classify(e) == "" && !isTestPath(e.Path) && match(e.Path) {
+			if files.Classify(e, layout) == "" && !isTestPath(e.Path) && match(e.Path) {
 				out = append(out, e.Path)
 			}
 		}
@@ -128,11 +131,23 @@ func SelectProfileFiles(ctx context.Context, plan *files.Plan, src files.Source,
 			used += t
 		}
 	}
+	// A file that cannot be read is passed over; a ctx that ended or a
+	// source that answers no read any more would pass over every pick after
+	// it, so it fails the pick.
+	fatal := func(err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("profile files: %w", ctxErr)
+		}
+		if errors.Is(err, gitrepo.ErrReaderBroken) {
+			return fmt.Errorf("profile files: %w", err)
+		}
+		return nil
+	}
 	for _, p := range picks {
 		text, err := readText(ctx, src, p)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, fmt.Errorf("profile files: %w", ctxErr)
+			if err := fatal(err); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -142,8 +157,10 @@ func SelectProfileFiles(ctx context.Context, plan *files.Plan, src files.Source,
 	if i := slices.IndexFunc(entries, func(e gitrepo.Entry) bool { return e.Path == profileReadme }); i >= 0 &&
 		entries[i].Regular() && entries[i].Size <= files.MaxFileSize {
 		text, err := readText(ctx, src, profileReadme)
-		if err != nil && ctx.Err() != nil {
-			return nil, fmt.Errorf("profile files: %w", ctx.Err())
+		if err != nil {
+			if err := fatal(err); err != nil {
+				return nil, err
+			}
 		}
 		if err == nil {
 			lines := splitLines(text)

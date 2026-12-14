@@ -67,14 +67,14 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
 	if err != nil {
-		return fmt.Errorf("repo info %s/%s: %w", s.Project, s.Repo, err)
+		return w.bitbucketFailure(ctx, s, repo, "repo_info", err)
 	}
 	if info.Archived {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
 	_, found, err := w.bb.BranchHead(ctx, s.Project, s.Repo, s.Branch)
 	if err != nil {
-		return fmt.Errorf("branch head %s/%s: %w", s.Project, s.Repo, err)
+		return w.bitbucketFailure(ctx, s, repo, "branch_head", err)
 	}
 	if !found {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
@@ -649,6 +649,32 @@ func (w *dayWork) gitFailure(ctx context.Context, s *store.Scan, repo gitrepo.Re
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndTooManyFailures)
 	}
 	return fmt.Errorf("%s %s/%s: %w", what, s.Project, s.Repo, cause)
+}
+
+// errBitbucketFailed ends the team's day as store.DayBitbucketFailed:
+// Bitbucket failed on the running scan's repo, and the scan holds the team's
+// only slot, so no other repo can start.
+var errBitbucketFailed = errors.New("bitbucket failed on the running scan")
+
+// bitbucketFailure records a Bitbucket error (other than 404) on the running
+// scan's repo as a failure at its cursor, as gitFailure does, so an error
+// that persists cannot hold the team's slot for good: the MaxFailures-th in
+// a row abandons the scan and the day goes on with other repos; before that
+// the day ends (errBitbucketFailed), not failed.
+func (w *dayWork) bitbucketFailure(ctx context.Context, s *store.Scan, repo gitrepo.Repo, what string, cause error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	n, err := store.FailChunk(ctx, w.r.d.DB, s.ID, nil, w.r.now())
+	if err != nil {
+		return err
+	}
+	w.r.log.WarnContext(ctx, "scan_bitbucket_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "step", what,
+		"attempt", n, logging.Err(cause))
+	if n >= MaxFailures {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndTooManyFailures)
+	}
+	return errBitbucketFailed
 }
 
 // endScan ends the running scan as it did not complete and deletes its

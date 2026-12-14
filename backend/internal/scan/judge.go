@@ -314,19 +314,31 @@ func judgePaths(cands []Candidate, max int) (paths []string, in []Candidate, lef
 // order, with real line numbers via StartLine. A span past the file's end
 // shows nothing.
 func judgeWindows(path, content string, spans [][2]int, n int) []chunk.File {
-	if content == "" {
+	js := make([]judgeSpan, len(spans))
+	for i, s := range spans {
+		js[i] = judgeSpan{line: s[0], end: s[1], n: n}
+	}
+	return spanWindows(path, splitLines(content), js)
+}
+
+// judgeSpan is one span [line, end] to show with n lines on each side.
+type judgeSpan struct{ line, end, n int }
+
+// spanWindows is judgeWindows over a file's lines, each span with its own
+// context.
+func spanWindows(path string, lines []string, spans []judgeSpan) []chunk.File {
+	if len(lines) == 0 {
 		return nil
 	}
-	lines := splitLines(content)
 	type win struct{ a, b int }
 	var ws []win
 	for _, s := range spans {
-		lo := max(s[0], 1)
-		hi := min(max(s[1], lo), lo+MaxSpan)
+		lo := max(s.line, 1)
+		hi := min(max(s.end, lo), lo+MaxSpan)
 		if lo > len(lines) {
 			continue
 		}
-		ws = append(ws, win{max(lo-n, 1), min(hi+n, len(lines))})
+		ws = append(ws, win{max(lo-s.n, 1), min(hi+s.n, len(lines))})
 	}
 	slices.SortFunc(ws, func(x, y win) int { return x.a - y.a })
 	var merged []win

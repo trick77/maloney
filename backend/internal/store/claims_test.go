@@ -305,3 +305,60 @@ func TestPurgeScans(t *testing.T) {
 		t.Errorf("calls of a = %d, want all 4: the ledger stays", n)
 	}
 }
+
+// Unclaim drops the claims on the given server and purges the data in one
+// transaction: a purge that fails leaves the claim standing, and a claim on
+// another server stays.
+func TestUnclaim(t *testing.T) {
+	db := openTestDB(t)
+	c := NewClaims(db)
+	mustAdd(t, c, "a", srvA, repos("PAY", "r1", "r2"))
+	mustAdd(t, c, "a", srvB, repos("PAY", "r1"))
+	for range 2 {
+		if _, err := db.Exec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+			VALUES ('a', 'PAY', 'r1', 'm', 'c', 'completed')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM scans`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// The trigger fires per deleted row, so the purge has a notice to delete.
+	if _, err := db.Exec(`INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id)
+		VALUES ('a', 'PAY', 'r1', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER fail_purge BEFORE DELETE ON notices BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	target := []onboarding.Target{{Project: "PAY", Repo: "r1"}}
+	if _, _, err := c.Unclaim(t.Context(), "a", srvA, []config.ProjectScope{repos("PAY", "r1")}, target); err == nil {
+		t.Fatal("a failing purge was swallowed")
+	}
+	if got, _ := c.ClaimsOn(t.Context(), "a", srvA); !reflect.DeepEqual(got, []config.ProjectScope{repos("PAY", "r1", "r2")}) || scans() != 2 {
+		t.Fatalf("after a failed Unclaim: claims %+v, scans %d; want both untouched", got, scans())
+	}
+	if _, err := db.Exec(`DROP TRIGGER fail_purge`); err != nil {
+		t.Fatal(err)
+	}
+
+	dropped, purged, err := c.Unclaim(t.Context(), "a", srvA, []config.ProjectScope{repos("pay", "R1")}, target)
+	if err != nil || !slices.Equal(dropped, []string{"PAY/r1"}) || !slices.Equal(purged, []int{2}) {
+		t.Fatalf("Unclaim = %v, %v, %v", dropped, purged, err)
+	}
+	if got, _ := c.ClaimsOn(t.Context(), "a", srvA); !reflect.DeepEqual(got, []config.ProjectScope{repos("PAY", "r2")}) {
+		t.Errorf("claims on A = %+v", got)
+	}
+	if got, _ := c.ClaimsOn(t.Context(), "a", srvB); !reflect.DeepEqual(got, []config.ProjectScope{repos("PAY", "r1")}) {
+		t.Errorf("claims on B = %+v, want the other server's claim kept", got)
+	}
+	if scans() != 0 {
+		t.Errorf("scans left = %d", scans())
+	}
+}

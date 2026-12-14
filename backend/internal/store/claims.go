@@ -145,32 +145,73 @@ func addRepo(ctx context.Context, tx *sql.Tx, team, server, project, repo, by st
 // compare without case. Returns what was dropped in the stored spelling,
 // never nil.
 func (c *Claims) RemoveClaims(ctx context.Context, teamSlug string, scopes []config.ProjectScope) ([]string, error) {
-	dropped := []string{}
+	var dropped []string
 	err := inTx(ctx, c.DB, func(tx *sql.Tx) error {
-		for _, s := range scopes {
-			repos := s.Repos
-			if repos == nil {
-				repos = []string{""}
-			}
-			for _, r := range repos {
-				rows, err := tx.QueryContext(ctx, `
-					DELETE FROM claims
-					WHERE team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ? COLLATE NOCASE)
-					RETURNING project_key, repo_slug`, teamSlug, s.Key, r, r)
-				if err != nil {
-					return fmt.Errorf("remove claims: %w", err)
-				}
-				keys, err := targetKeys(rows)
-				if err != nil {
-					return err
-				}
-				dropped = append(dropped, keys...)
+		var err error
+		dropped, err = removeClaims(ctx, tx, teamSlug, "", scopes)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dropped, nil
+}
+
+// Unclaim gives targets up in one transaction: it drops the team's claims
+// on server named in drop (as RemoveClaims, but on that server only; a claim
+// on another server is inert and stays), then purges the team's scan data
+// on each of purge (as PurgeScans). Claim and data go in one commit: a
+// purge before the drop left a window in which the runner still found the
+// target held and could start a scan nothing purged afterwards. Returns what
+// was dropped, never nil, and the scans deleted per purge target, in purge's
+// order.
+func (c *Claims) Unclaim(ctx context.Context, teamSlug, server string, drop []config.ProjectScope,
+	purge []onboarding.Target) ([]string, []int, error) {
+	var dropped []string
+	purged := make([]int, len(purge))
+	err := inTx(ctx, c.DB, func(tx *sql.Tx) error {
+		var err error
+		if dropped, err = removeClaims(ctx, tx, teamSlug, server, drop); err != nil {
+			return err
+		}
+		for i, t := range purge {
+			if purged[i], err = purgeScans(ctx, tx, teamSlug, t.Project, t.Repo); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	return dropped, purged, nil
+}
+
+// removeClaims drops the team's claims named in scopes, on server or, for
+// server "", on any. Returns what was dropped in the stored spelling, never
+// nil.
+func removeClaims(ctx context.Context, tx *sql.Tx, teamSlug, server string, scopes []config.ProjectScope) ([]string, error) {
+	dropped := []string{}
+	for _, s := range scopes {
+		repos := s.Repos
+		if repos == nil {
+			repos = []string{""}
+		}
+		for _, r := range repos {
+			rows, err := tx.QueryContext(ctx, `
+				DELETE FROM claims
+				WHERE team_slug = ? AND (? = '' OR server = ?)
+				  AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ? COLLATE NOCASE)
+				RETURNING project_key, repo_slug`, teamSlug, server, server, s.Key, r, r)
+			if err != nil {
+				return nil, fmt.Errorf("remove claims: %w", err)
+			}
+			keys, err := targetKeys(rows)
+			if err != nil {
+				return nil, err
+			}
+			dropped = append(dropped, keys...)
+		}
 	}
 	return dropped, nil
 }
@@ -298,23 +339,31 @@ func targetArgs(team, project, repo string) []any { return []any{team, project, 
 func (c *Claims) PurgeScans(ctx context.Context, teamSlug, projectKey, repoSlug string) (int, error) {
 	var n int
 	err := inTx(ctx, c.DB, func(tx *sql.Tx) error {
-		for i, stmt := range purgeStatements {
-			res, err := tx.ExecContext(ctx, stmt, targetArgs(teamSlug, projectKey, repoSlug)...)
-			if err != nil {
-				return fmt.Errorf("purge %s: %w", purgeTables[i], err)
-			}
-			if i == 0 {
-				k, err := res.RowsAffected()
-				if err != nil {
-					return err
-				}
-				n = int(k)
-			}
-		}
-		return nil
+		var err error
+		n, err = purgeScans(ctx, tx, teamSlug, projectKey, repoSlug)
+		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	return n, nil
+}
+
+// purgeScans is PurgeScans inside tx.
+func purgeScans(ctx context.Context, tx *sql.Tx, teamSlug, projectKey, repoSlug string) (int, error) {
+	var n int
+	for i, stmt := range purgeStatements {
+		res, err := tx.ExecContext(ctx, stmt, targetArgs(teamSlug, projectKey, repoSlug)...)
+		if err != nil {
+			return 0, fmt.Errorf("purge %s: %w", purgeTables[i], err)
+		}
+		if i == 0 {
+			k, err := res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			n = int(k)
+		}
 	}
 	return n, nil
 }

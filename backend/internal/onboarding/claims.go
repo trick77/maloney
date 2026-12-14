@@ -371,42 +371,43 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 
 	out := &RemoveResult{Unclaimed: []string{}}
 	// Purging runs for every hook result, the failed ones included: the claim
-	// is given up either way, so the data goes with it.
+	// is given up either way, so the data goes with it. The claims are
+	// dropped and the data purged in one transaction, the drop first: the
+	// runner never finds a purged target still held.
+	purge := make([]Target, len(hookResults))
 	for i := range hookResults {
-		t := hookResults[i].Target
-		var n int
-		if req.Opts.DryRun {
-			if n, err = req.Claims.CountScans(ctx, req.Team.Slug, t.Project, t.Repo); err != nil {
-				return nil, err
-			}
-			hookResults[i].Detail += fmt.Sprintf("; dry-run: would purge %d scan(s)", n)
-		} else {
-			if n, err = req.Claims.PurgeScans(ctx, req.Team.Slug, t.Project, t.Repo); err != nil {
-				return nil, err
-			}
-			hookResults[i].Detail += fmt.Sprintf("; purged %d scan(s)", n)
-		}
-		out.PurgedScans += n
+		purge[i] = hookResults[i].Target
 	}
-	results = append(results, hookResults...)
-
-	if len(proven) > 0 && !req.Opts.DryRun {
+	counts := make([]int, len(purge))
+	if req.Opts.DryRun {
+		for i, t := range purge {
+			if counts[i], err = req.Claims.CountScans(ctx, req.Team.Slug, t.Project, t.Repo); err != nil {
+				return nil, err
+			}
+		}
+	} else if len(proven) > 0 {
 		drop := make([]config.ProjectScope, 0, len(proven))
 		for _, t := range proven {
-			if t.Repo == "" {
-				drop = append(drop, config.ProjectScope{Key: t.Project})
-			} else {
-				drop = append(drop, config.ProjectScope{Key: t.Project, Repos: []string{t.Repo}})
-			}
+			drop = append(drop, scopeOf(t))
 		}
-		unclaimed, err := req.Claims.RemoveClaims(ctx, req.Team.Slug, drop)
+		unclaimed, purged, err := req.Claims.Unclaim(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, drop, purge)
 		if err != nil {
 			return nil, err
 		}
 		if unclaimed != nil {
 			out.Unclaimed = unclaimed
 		}
+		copy(counts, purged)
 	}
+	for i, n := range counts {
+		if req.Opts.DryRun {
+			hookResults[i].Detail += fmt.Sprintf("; dry-run: would purge %d scan(s)", n)
+		} else {
+			hookResults[i].Detail += fmt.Sprintf("; purged %d scan(s)", n)
+		}
+		out.PurgedScans += n
+	}
+	results = append(results, hookResults...)
 	log.InfoContext(ctx, "onboard", "by", req.Caller, "action", string(ActionRemove),
 		"unclaimed", strings.Join(out.Unclaimed, ","), "purged_scans", out.PurgedScans, "dry_run", req.Opts.DryRun)
 
@@ -425,6 +426,14 @@ func heldByYAML(team *config.Team, t Target) bool {
 		return claimKind(team, t.Project) != "none"
 	}
 	return owns(team, t.Project, t.Repo)
+}
+
+// scopeOf is the target as a claim scope.
+func scopeOf(t Target) config.ProjectScope {
+	if t.Repo == "" {
+		return config.ProjectScope{Key: t.Project}
+	}
+	return config.ProjectScope{Key: t.Project, Repos: []string{t.Repo}}
 }
 
 func yamlHeld(key string) *NoClaim {

@@ -109,6 +109,41 @@ func (r *Reporter) Report(ctx context.Context, team *config.Team, scanID int64) 
 	return Report(ctx, r.deps, team, scanID)
 }
 
+// Settle is the package Settle on r's deps.
+func (r *Reporter) Settle(ctx context.Context, team *config.Team, project, repo string) (bool, error) {
+	return Settle(ctx, r.deps, team, project, repo)
+}
+
+// Settle checks the repo's live report PR against Bitbucket, as Report does
+// before it posts, and closes the row when the PR was declined, merged or is
+// gone (the webhook may have missed it). live reports whether the repo still
+// has a live PR; false when it had none. On an error the row is left as it
+// is.
+func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string) (live bool, err error) {
+	p, err := store.LivePR(ctx, d.DB, team.Slug, project, repo)
+	if err != nil || p == nil {
+		return false, err
+	}
+	bb, err := d.Bitbucket(team)
+	if err != nil {
+		return true, fmt.Errorf("settle PR of %s/%s: %w", project, repo, err)
+	}
+	log := d.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	clock := d.Clock
+	if clock == nil {
+		clock = SystemClock{}
+	}
+	r := &run{db: d.DB, bb: bb, clock: clock, team: team,
+		log: log.With("team", team.Slug, "project", project, "repo", repo)}
+	if p, err = r.settle(ctx, p); err != nil {
+		return true, err
+	}
+	return p != nil, nil
+}
+
 // Report posts the scan's unreported critical findings (store.
 // UnreportedCritical) into the repo's report PR, opening one when the repo
 // has none live. Nothing to post opens nothing. Safe to call again at any

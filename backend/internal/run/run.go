@@ -63,6 +63,14 @@ type Reporter interface {
 	Report(ctx context.Context, team *config.Team, scanID int64) error
 }
 
+// Settler is a Reporter that can settle a repo's live report PR against
+// Bitbucket (*report.Reporter is one): its row closed when the PR was
+// declined, merged or is gone; live reports whether one is left. A Reporter
+// that is no Settler leaves the row to the webhook and the next report.
+type Settler interface {
+	Settle(ctx context.Context, team *config.Team, project, repo string) (live bool, err error)
+}
+
 // Deps is what a Runner works with.
 type Deps struct {
 	DB *sql.DB

@@ -382,8 +382,14 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	if pr, err := store.LivePR(ctx, db, w.team.Slug, project, slug); err != nil {
 		return err
 	} else if pr != nil {
-		w.skip(ctx, project, slug, "live_pr")
-		return nil
+		live, err := w.settlePR(ctx, project, slug)
+		if err != nil {
+			return err
+		}
+		if live {
+			w.skip(ctx, project, slug, "live_pr")
+			return nil
+		}
 	}
 
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: project, Slug: slug}
@@ -423,6 +429,26 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
 		"files", len(sr.plan.Files))
 	return w.work(ctx, sr)
+}
+
+// settlePR asks the Reporter whether the repo's live report PR is still
+// live on Bitbucket: only the webhook and a report close the row otherwise,
+// and a missed close event would skip the repo for good. A Bitbucket error
+// keeps it live for today (logged); only a shutdown is returned.
+func (w *dayWork) settlePR(ctx context.Context, project, slug string) (bool, error) {
+	settler, ok := w.r.d.Reporter.(Settler)
+	if !ok {
+		return true, nil
+	}
+	live, err := settler.Settle(ctx, w.team, project, slug)
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if err != nil {
+		w.r.log.WarnContext(ctx, "report_pr_unsettled", "project", project, "repo", slug, logging.Err(err))
+		return true, nil
+	}
+	return live, nil
 }
 
 // defaultHead is the repo's default branch, as a bare name, and its head;

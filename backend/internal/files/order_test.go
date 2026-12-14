@@ -114,15 +114,13 @@ public class UserRepository {
 		"src/main/java/com/acme/util/Shell.java",
 		"pom.xml",
 		"src/main/resources/application.yaml",
-		"src/test/java/com/acme/user/UserControllerTest.java",
 	},
 	imports: map[string][]string{
 		"src/main/java/com/acme/user/UserController.java":      {"src/main/java/com/acme/user/service/UserService.java"},
 		"src/main/java/com/acme/user/service/UserService.java": {"src/main/java/com/acme/user/repo/UserRepository.java", "src/main/java/com/acme/util/Strings.java"},
-		"src/test/java/com/acme/user/UserControllerTest.java":  {"src/main/java/com/acme/user/UserController.java"},
 	},
 	entries: []string{"src/main/java/com/acme/user/UserController.java"},
-	skipped: map[string]string{"README.md": ReasonDocs},
+	skipped: map[string]string{"README.md": ReasonDocs, "src/test/java/com/acme/user/UserControllerTest.java": ReasonTest},
 	ecos:    map[string]Ecosystem{"src/main/java/com/acme/util/Shell.java": Java, "pom.xml": Other},
 }
 
@@ -176,16 +174,17 @@ func Find(id string) { db.Query(fmt.Sprintf("SELECT * FROM users WHERE id = '%s'
 		"internal/store/store.go",
 		"internal/hash/hash.go",
 		"go.mod",
-		"internal/handler/handler_test.go",
-		"internal/store/store_test.go",
 	},
 	imports: map[string][]string{
 		"cmd/server/main.go":          {"internal/handler/handler.go"},
 		"internal/handler/handler.go": {"internal/store/store.go"},
 	},
 	entries: []string{"cmd/server/main.go", "internal/handler/handler.go"},
-	skipped: map[string]string{"go.sum": ReasonLockfile, "vendor/golang.org/x/y/y.go": ReasonBuildDir},
-	ecos:    map[string]Ecosystem{"internal/store/store.go": Go, "go.mod": Other},
+	skipped: map[string]string{
+		"go.sum": ReasonLockfile, "vendor/golang.org/x/y/y.go": ReasonBuildDir,
+		"internal/handler/handler_test.go": ReasonTest, "internal/store/store_test.go": ReasonTest,
+	},
+	ecos: map[string]Ecosystem{"internal/store/store.go": Go, "go.mod": Other},
 }
 
 var tsjsFixture = fixture{
@@ -261,21 +260,19 @@ app.get('/export', (req, res) => {
 		"package.json",
 		"src/app.module.ts",
 		"src/main.ts",
-		"src/users/users.controller.spec.ts",
 		"src/users/users.module.ts",
 		"tsconfig.json",
 	},
 	imports: map[string][]string{
-		"src/main.ts":                        {"src/app.module.ts"},
-		"src/app.module.ts":                  {"src/users/users.module.ts"},
-		"src/users/users.module.ts":          {"src/users/users.controller.ts", "src/users/users.service.ts"},
-		"src/users/users.controller.ts":      {"src/users/users.service.ts"},
-		"src/users/users.service.ts":         {"src/users/users.repository.ts"},
-		"src/users/users.controller.spec.ts": {"src/users/users.controller.ts"},
-		"src/legacy/app.js":                  {"src/legacy/db/index.js"},
+		"src/main.ts":                   {"src/app.module.ts"},
+		"src/app.module.ts":             {"src/users/users.module.ts"},
+		"src/users/users.module.ts":     {"src/users/users.controller.ts", "src/users/users.service.ts"},
+		"src/users/users.controller.ts": {"src/users/users.service.ts"},
+		"src/users/users.service.ts":    {"src/users/users.repository.ts"},
+		"src/legacy/app.js":             {"src/legacy/db/index.js"},
 	},
 	entries: []string{"src/legacy/app.js", "src/users/users.controller.ts"},
-	skipped: map[string]string{},
+	skipped: map[string]string{"src/users/users.controller.spec.ts": ReasonTest},
 	ecos: map[string]Ecosystem{
 		"src/users/users.module.ts": TSJS, "src/users/users.service.ts": TSJS, "src/legacy/app.js": TSJS,
 	},
@@ -312,6 +309,8 @@ export class UserComponent {
 `,
 		"src/app/user/user.component.html": "<h1>{{ user.name }}</h1>\n<div [innerHTML]=\"user.bio\"></div>\n",
 		"src/app/user/user.component.css":  "h1 { color: red; }\n",
+		"src/app/user/user.component.spec.ts": "import { TestBed } from '@angular/core/testing';\nimport { UserComponent } from './user.component';\n\n" +
+			"describe('UserComponent', () => { beforeEach(() => TestBed.configureTestingModule({ imports: [UserComponent] })); });\n",
 		"src/app/services/user.service.ts": "import { Injectable } from '@angular/core';\nimport { HttpClient } from '@angular/common/http';\n\n@Injectable({ providedIn: 'root' })\nexport class UserService {\n  constructor(private http: HttpClient) {}\n  get(id: string) { return this.http.get(`/api/users/${id}`); }\n}\n",
 		"src/app/shared/safe-html.pipe.ts": `import { Pipe, PipeTransform } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
@@ -341,7 +340,7 @@ export class SafeHtmlPipe implements PipeTransform {
 		"src/app/user/user.component.ts": {"src/app/services/user.service.ts", "src/app/user/user.component.html"},
 	},
 	entries: []string{"src/app/app.routes.ts", "src/app/user/user.component.ts", "src/main.ts"},
-	skipped: map[string]string{"src/app/user/user.component.css": ReasonUnknown},
+	skipped: map[string]string{"src/app/user/user.component.css": ReasonUnknown, "src/app/user/user.component.spec.ts": ReasonTest},
 	ecos: map[string]Ecosystem{
 		"src/app/user/user.component.html": Angular, "src/app/services/user.service.ts": Angular,
 		"src/app/shared/safe-html.pipe.ts": Angular, "src/environments/environment.ts": TSJS,
@@ -368,11 +367,12 @@ export default function Profile() {
   return <Bio html={fetchUser(id).bio} />;
 }
 `,
-		"src/components/Bio.tsx":   "export default function Bio({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
-		"src/components/Raw.jsx":   "export const Raw = ({ s }) => {\n  document.getElementById('x').innerHTML = s;\n  return null;\n};\n",
-		"src/api/client.ts":        "export async function fetchUser(id: string) {\n  return fetch(`/api/users/${id}`).then(r => r.json());\n}\n",
-		"src/App.test.tsx":         "import { render } from '@testing-library/react';\nimport Profile from './pages/Profile';\n\ntest('renders', () => render(<Profile />));\n",
-		"dist/assets/index-abc.js": "var a=1;",
+		"src/components/Bio.tsx":          "export default function Bio({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
+		"src/components/Raw.jsx":          "export const Raw = ({ s }) => {\n  document.getElementById('x').innerHTML = s;\n  return null;\n};\n",
+		"src/api/client.ts":               "export async function fetchUser(id: string) {\n  return fetch(`/api/users/${id}`).then(r => r.json());\n}\n",
+		"src/App.test.tsx":                "import { render } from '@testing-library/react';\nimport Profile from './pages/Profile';\n\ntest('renders', () => render(<Profile />));\n",
+		"src/components/__tests__/Bio.js": "import Bio from '../Bio';\n\nit('renders raw html', () => { document.body.innerHTML = '<script>x</script>'; });\n",
+		"dist/assets/index-abc.js":        "var a=1;",
 	},
 	order: []string{
 		"src/components/Bio.tsx",
@@ -381,17 +381,17 @@ export default function Profile() {
 		"src/api/client.ts",
 		"src/components/Raw.jsx",
 		"package.json",
-		"src/App.test.tsx",
 		"vite.config.ts",
 	},
 	imports: map[string][]string{
 		"src/main.tsx":          {"src/pages/Profile.tsx"},
 		"src/pages/Profile.tsx": {"src/api/client.ts", "src/components/Bio.tsx"},
-		"src/App.test.tsx":      {"src/pages/Profile.tsx"},
 	},
 	entries: []string{"src/components/Bio.tsx", "src/main.tsx", "src/pages/Profile.tsx"},
-	skipped: map[string]string{"dist/assets/index-abc.js": ReasonBuildDir},
-	ecos:    map[string]Ecosystem{"src/main.tsx": React, "src/api/client.ts": TSJS, "src/components/Raw.jsx": React},
+	skipped: map[string]string{
+		"dist/assets/index-abc.js": ReasonBuildDir, "src/App.test.tsx": ReasonTest, "src/components/__tests__/Bio.js": ReasonTest,
+	},
+	ecos: map[string]Ecosystem{"src/main.tsx": React, "src/api/client.ts": TSJS, "src/components/Raw.jsx": React},
 }
 
 var pythonFixture = fixture{
@@ -418,6 +418,7 @@ def list_users():
 		"proj/urls.py":             "from django.urls import path\nfrom . import views\n\nurlpatterns = [path(\"\", views.index)]\n",
 		"proj/views.py":            "from django.http import HttpResponse\n\n\ndef index(request):\n    return HttpResponse(\"ok\")\n",
 		"tests/test_routes.py":     "from app.routes import list_users\n\n\ndef test_list():\n    pass\n",
+		"tests/conftest.py":        "import pytest\n\n\n@pytest.fixture\ndef password():\n    return \"hunter2\"\n",
 	},
 	order: []string{
 		"app/routes.py",
@@ -429,18 +430,19 @@ def list_users():
 		"proj/settings.py",
 		"app/__init__.py",
 		"requirements.txt",
-		"tests/test_routes.py",
 	},
 	imports: map[string][]string{
 		"app/__init__.py":       {"app/routes.py"},
 		"app/routes.py":         {"app/services/users.py"},
 		"app/services/users.py": {"app/db.py"},
 		"proj/urls.py":          {"proj/views.py"},
-		"tests/test_routes.py":  {"app/routes.py"},
 	},
 	entries: []string{"app/routes.py", "proj/urls.py", "proj/views.py"},
-	skipped: map[string]string{"README.rst": ReasonDocs, "app/services/__init__.py": ReasonEmpty},
-	ecos:    map[string]Ecosystem{"proj/settings.py": Python, "requirements.txt": Other},
+	skipped: map[string]string{
+		"README.rst": ReasonDocs, "app/services/__init__.py": ReasonEmpty,
+		"tests/test_routes.py": ReasonTest, "tests/conftest.py": ReasonTest,
+	},
+	ecos: map[string]Ecosystem{"proj/settings.py": Python, "requirements.txt": Other},
 }
 
 var fixtures = []fixture{javaFixture, goFixture, tsjsFixture, angularFixture, reactFixture, pythonFixture}

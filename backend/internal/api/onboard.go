@@ -79,6 +79,11 @@ type OnboardDeps struct {
 	// (config.Config's two fields).
 	Teams    []*config.Team
 	Disabled map[string]string
+	// Holders are the teams whose teams.yaml projects no other team can
+	// claim: every team the boot check (app's checkClaims) reads, so those
+	// whose model client could not be built too. nil is Teams. A team here
+	// but not in Teams is never served itself.
+	Holders []*config.Team
 	// PublicURL is how Bitbucket reaches this instance; "" answers 503.
 	PublicURL string
 	Bitbucket BitbucketFactory
@@ -290,12 +295,19 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// lookup is the enabled team by slug and every other enabled team, or nil.
+// lookup is the enabled team by slug, or nil, and every other holder.
 func (d OnboardDeps) lookup(slug string) (team *config.Team, others []*config.Team) {
 	for _, t := range d.Teams {
 		if t.Slug == slug {
 			team = t
-		} else {
+		}
+	}
+	holders := d.Holders
+	if holders == nil {
+		holders = d.Teams
+	}
+	for _, t := range holders {
+		if t.Slug != slug {
 			others = append(others, t)
 		}
 	}

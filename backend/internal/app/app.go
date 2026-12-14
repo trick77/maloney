@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +118,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		return nil, err
 	}
 	claims := store.NewClaims(db)
-	if err := checkClaims(ctx, claims, cfg.Teams); err != nil {
+	if err := checkClaims(ctx, claims, cfg.Teams, log); err != nil {
 		return nil, err
 	}
 	served, models := buildModels(cfg, opt.Lookup, log)
@@ -228,10 +229,25 @@ func (a *App) Serve(ctx context.Context, srv *http.Server) error {
 // holds on the claim's server: both teams would scan it. A claim is refused
 // when made against teams.yaml, so this is teams.yaml changed since, and as
 // for two blocks claiming one repo the file is at fault.
-func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team) error {
+//
+// Claims a team made on another server than its current bitbucket.url are
+// inert; each such team is logged once, claims_inert, with the count per
+// server host (never the full url).
+func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team, log *slog.Logger) error {
 	all, err := claims.All(ctx)
 	if err != nil {
 		return err
+	}
+	inert := onboarding.InertClaims(all, teams)
+	for _, t := range teams {
+		for _, srv := range slices.Sorted(maps.Keys(inert[t.Slug])) {
+			host := "invalid url"
+			if u, err := url.Parse(srv); err == nil && u.Host != "" {
+				host = u.Host
+			}
+			log.Warn("claims_inert", "team", t.Slug, "count", inert[t.Slug][srv], "server", host,
+				"reason", "claimed on another Bitbucket server than the team's bitbucket.url")
+		}
 	}
 	overlaps := onboarding.YAMLOverlaps(all, teams)
 	if len(overlaps) == 0 {

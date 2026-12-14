@@ -58,9 +58,9 @@ func (r *Request) log() *slog.Logger {
 }
 
 // Effective is team as it holds targets right now: its teams.yaml projects
-// united with its claims. A copy; team is not mutated.
+// united with its claims on its current server. A copy; team is not mutated.
 func Effective(ctx context.Context, st ClaimStore, team *config.Team) (*config.Team, error) {
-	claims, err := st.ListClaims(ctx, team.Slug)
+	claims, err := st.ClaimsOn(ctx, team.Slug, team.Bitbucket.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}
@@ -96,7 +96,7 @@ func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectSc
 			return nil, c
 		}
 	}
-	claims, err := req.Claims.ListClaims(ctx, req.Team.Slug)
+	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}
@@ -229,34 +229,49 @@ func (o ClaimOverlap) String() string {
 }
 
 // YAMLOverlaps lists, in claims' order, every claim that another team's
-// teams.yaml block holds on the server the claim was made on, or on the
-// claiming team's current server: ListClaims is not scoped by server, so a
-// claim made before the team's bitbucket.url changed still counts for it
-// there. A claim is refused when made against teams.yaml; an overlap here
-// means teams.yaml changed afterwards. teams are the enabled teams.
+// teams.yaml block holds on the server the claim was made on. A claim counts
+// only on that server (ClaimsOn): one left behind when the team's
+// bitbucket.url changed is inert and overlaps nothing on the new server. A
+// claim is refused when made against teams.yaml; an overlap here means
+// teams.yaml changed afterwards. teams are the enabled teams.
 func YAMLOverlaps(claims []StoredClaim, teams []*config.Team) []ClaimOverlap {
 	var out []ClaimOverlap
 	for _, c := range claims {
 		var others []*config.Team
-		servers := []string{c.Server}
 		for _, t := range teams {
-			switch {
-			case t.Slug != c.Team:
+			if t.Slug != c.Team {
 				others = append(others, t)
-			case t.Bitbucket.BaseURL != c.Server:
-				servers = append(servers, t.Bitbucket.BaseURL)
 			}
 		}
 		scope := config.ProjectScope{Key: c.Project}
 		if c.Repo != "" {
 			scope.Repos = []string{c.Repo}
 		}
-		for _, srv := range servers {
-			if hit := yamlHolder(others, srv, scope); hit != nil {
-				out = append(out, ClaimOverlap{Claim: c, OtherTeam: hit.OtherTeam})
-				break
-			}
+		if hit := yamlHolder(others, c.Server, scope); hit != nil {
+			out = append(out, ClaimOverlap{Claim: c, OtherTeam: hit.OtherTeam})
 		}
+	}
+	return out
+}
+
+// InertClaims counts, per enabled team, its stored claims made on a server
+// other than its current bitbucket.url, by that server: they count nowhere
+// until the url points there again. Teams without any are left out.
+func InertClaims(claims []StoredClaim, teams []*config.Team) map[string]map[string]int {
+	current := map[string]string{}
+	for _, t := range teams {
+		current[t.Slug] = t.Bitbucket.BaseURL
+	}
+	out := map[string]map[string]int{}
+	for _, c := range claims {
+		srv, ok := current[c.Team]
+		if !ok || srv == c.Server {
+			continue
+		}
+		if out[c.Team] == nil {
+			out[c.Team] = map[string]int{}
+		}
+		out[c.Team][c.Server]++
 	}
 	return out
 }
@@ -280,7 +295,7 @@ type RemoveResult struct {
 // target up needs the same proof as taking it: admin on it.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
-	claims, err := req.Claims.ListClaims(ctx, req.Team.Slug)
+	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}

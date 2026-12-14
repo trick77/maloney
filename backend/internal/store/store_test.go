@@ -1,0 +1,167 @@
+package store
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	"github.com/trick77/ship/kit/schemadoc"
+)
+
+// openTestDB opens a real SQLite file in t.TempDir() and migrates it. A real
+// file rather than :memory:, so WAL, busy_timeout and foreign_keys behave as
+// in production.
+func openTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	return db
+}
+
+// TestSchemaDoc keeps docs/schema.md in step with the migrations and the
+// model.go row types.
+func TestSchemaDoc(t *testing.T) {
+	db := openTestDB(t)
+	s, err := schemadoc.Describe(t.Context(), db, schemadoc.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := schemadoc.Entities(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := schemadoc.Render(s, es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemadoc.Golden(t, doc, filepath.Join("..", "..", "..", "docs", "schema.md"))
+}
+
+// A second Migrate is every start after the first: nothing re-runs.
+func TestMigrateTwice(t *testing.T) {
+	db := openTestDB(t)
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("schema_migrations = %d rows, want 1", n)
+	}
+}
+
+func TestOpenFailsOnUnwritablePath(t *testing.T) {
+	if _, err := Open(filepath.Join(t.TempDir(), "missing", "dir", "test.db")); err == nil {
+		t.Error("Open in a missing directory succeeded")
+	}
+}
+
+func TestMigrateNamesTheFailingMigration(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE scans (wrong INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	err = Migrate(t.Context(), db)
+	if err == nil {
+		t.Fatal("Migrate against a conflicting table succeeded")
+	}
+	var n int
+	if qerr := db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n); qerr != nil {
+		t.Fatal(qerr)
+	}
+	if n != 0 {
+		t.Errorf("a failed migration was recorded (%d rows)", n)
+	}
+	var days int
+	if qerr := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'days'`).Scan(&days); qerr != nil {
+		t.Fatal(qerr)
+	}
+	if days != 0 {
+		t.Error("a failed migration left a table behind")
+	}
+}
+
+// The constraints the scan relies on: the CHECK sets as model.go spells
+// them, the JSON array columns, the unique indexes.
+func TestSchemaConstraints(t *testing.T) {
+	db := openTestDB(t)
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustFail := func(what, q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err == nil {
+			t.Errorf("%s: accepted, want refused", what)
+		}
+	}
+
+	mustExec(`INSERT INTO scans (id, team_slug, project_key, repo_slug, branch, commit_id, status, profile)
+		VALUES (1, 'a', 'P', 'r', 'master', 'abc', 'running', '{"frameworks":["spring"]}')`)
+	mustFail("second running scan of a team",
+		`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+		 VALUES ('a', 'P', 'r2', 'master', 'def', 'running')`)
+	mustExec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+		VALUES ('a', 'P', 'r2', 'master', 'def', 'completed')`)
+
+	mustExec(`INSERT INTO days (team_slug, day, scan_id) VALUES ('a', '2026-12-14', 1)`)
+	mustFail("day not YYYY-MM-DD", `INSERT INTO days (team_slug, day) VALUES ('a', '14.12.2026')`)
+	mustFail("second row for a team and day", `INSERT INTO days (team_slug, day) VALUES ('a', '2026-12-14')`)
+
+	for _, kind := range []string{CallProfile, CallScan, CallJudge} {
+		mustExec(`INSERT INTO calls (team_slug, project_key, repo_slug, scan_id, day, kind, outcome)
+			VALUES ('a', 'P', 'r', 1, '2026-12-14', ?, 'ok')`, kind)
+	}
+	mustFail("unknown call kind", `INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome)
+		VALUES ('a', 'P', 'r', '2026-12-14', 'agent', 'ok')`)
+	mustFail("warnings not an array", `INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome, warnings)
+		VALUES ('a', 'P', 'r', '2026-12-14', 'scan', 'ok', '"x"')`)
+
+	mustExec(`INSERT INTO prs (id, team_slug, project_key, repo_slug, branch, commit_id, state)
+		VALUES (1, 'a', 'P', 'r', 'maloney/security-scan-2026-12-14', 'abc', 'opening')`)
+	mustFail("second live PR in a repo",
+		`INSERT INTO prs (team_slug, project_key, repo_slug, branch, commit_id, state)
+		 VALUES ('a', 'P', 'r', 'maloney/x', 'abc', 'open')`)
+	mustExec(`INSERT INTO prs (team_slug, project_key, repo_slug, branch, commit_id, state)
+		VALUES ('b', 'P', 'r', 'maloney/x', 'abc', 'open')`)
+
+	insertFinding := `INSERT INTO findings (id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
+		category, headline, explanation, attack, evidence, fingerprint, status)
+		VALUES (?, 1, 'a', 'P', 'r', '2026-12-14', 'a.go', 1, 2, 'injection', 'h', 'e', 'x', ?, 'fp', ?)`
+	for i, status := range []string{FindingDroppedValidation, FindingRepeat, FindingUnjudged,
+		FindingJudgedDropped, FindingNotCritical, FindingCritical, FindingMuted} {
+		mustExec(insertFinding, i+1, `["db.Query(q)"]`, status)
+	}
+	mustFail("unknown finding status", insertFinding, 100, `[]`, "maybe")
+	mustFail("evidence not an array", insertFinding, 101, `{}`, FindingCritical)
+	mustFail("has_secret not 0/1",
+		`UPDATE findings SET has_secret = 2 WHERE id = 1`)
+
+	mustExec(`INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
+		comment_id, muted_by) VALUES ('a', 'P', 'r', 'a.go', '["h1","h2"]', 6, 1, 10, 'alice')`)
+	mustFail("second mute of one finding",
+		`INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
+		 comment_id, muted_by) VALUES ('a', 'P', 'r', 'a.go', '["h1"]', 6, 1, 11, 'bob')`)
+	mustFail("evidence_hashes not an array",
+		`INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
+		 comment_id, muted_by) VALUES ('a', 'P', 'r', 'a.go', 'h1', 5, 1, 12, 'bob')`)
+
+	mustExec(`INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id)
+		VALUES ('a', 'P', 'r', 1, 10)`)
+	mustFail("second notice in a thread", `INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id)
+		VALUES ('a', 'P', 'r', 1, 10)`)
+}

@@ -1,0 +1,194 @@
+-- The daily per-team security scan: a team's repos are scanned in chunks
+-- against a per-day call budget, a judge rates the findings, critical ones
+-- are reported in a PR with one comment per finding.
+--
+-- Every table is STRICT. Timestamps are RFC 3339 UTC text, a scan day is
+-- 'YYYY-MM-DD' in the process's local time, lists are JSON arrays of strings,
+-- booleans are 0/1. The *_id columns that name another row carry no foreign
+-- key: insert order stays free and no row's delete is blocked by another.
+
+-- One row per team and scan day: the row IS the daily limit. claimed_at by
+-- the first scheduler tick of the day; calls_used counts model calls taken
+-- against the day's budget; finished_at set once. scan_id is the scan worked
+-- on last that day.
+CREATE TABLE days (
+    team_slug   TEXT NOT NULL,
+    day         TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    claimed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    finished_at TEXT,
+    calls_used  INTEGER NOT NULL DEFAULT 0 CHECK (calls_used >= 0),
+    outcome     TEXT,
+    scan_id     INTEGER,
+    PRIMARY KEY (team_slug, day)
+) STRICT;
+
+-- One scan of one repo at one commit, worked through over days in chunks.
+-- next_path/next_line is where the next chunk starts. profile is the
+-- repository profile a model call produced at the scan's start (frameworks,
+-- how auth is enforced, central sanitizers), JSON; NULL until then. It is
+-- context for every scan and judge prompt of this scan, never evidence.
+CREATE TABLE scans (
+    id              INTEGER PRIMARY KEY,
+    team_slug       TEXT NOT NULL,
+    project_key     TEXT NOT NULL,
+    repo_slug       TEXT NOT NULL,
+    branch          TEXT NOT NULL,
+    commit_id       TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'abandoned')),
+    end_reason      TEXT,
+    profile         TEXT,
+    next_path       TEXT NOT NULL DEFAULT '',
+    next_line       INTEGER NOT NULL DEFAULT 0,
+    files_total     INTEGER NOT NULL DEFAULT 0,
+    files_scanned   INTEGER NOT NULL DEFAULT 0,
+    files_skipped   INTEGER NOT NULL DEFAULT 0,
+    -- Failures in a row at the cursor (a clone, a read, a model call); an
+    -- advanced cursor resets it.
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    started_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    finished_at     TEXT
+) STRICT;
+
+-- At most one running scan per team.
+CREATE UNIQUE INDEX scans_running_idx ON scans (team_slug) WHERE status = 'running';
+-- The last scan per repo of a team (rotation, unchanged-head skip).
+CREATE INDEX scans_repo_idx ON scans (team_slug, project_key, repo_slug, started_at);
+
+-- One row per model call: the repository profile, a scan chunk, a judge
+-- round. The only ledger of the scan's cost. profile here is the llmwire
+-- profile id the call ran on, not the repository profile.
+CREATE TABLE calls (
+    id                        INTEGER PRIMARY KEY,
+    team_slug                 TEXT NOT NULL,
+    project_key               TEXT NOT NULL,
+    repo_slug                 TEXT NOT NULL,
+    scan_id                   INTEGER,
+    day                       TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    kind                      TEXT NOT NULL CHECK (kind IN ('profile', 'scan', 'judge')),
+    outcome                   TEXT NOT NULL,
+    profile                   TEXT,
+    model                     TEXT,
+    deployment                TEXT,
+    reasoning_sent            TEXT,
+    finish_reason             TEXT,
+    call_id                   TEXT,
+    litellm_version           TEXT,
+    input_tokens              INTEGER,
+    input_uncached_tokens     INTEGER,
+    cache_read_tokens         INTEGER,
+    cache_write_tokens        INTEGER,
+    output_tokens             INTEGER,
+    reasoning_tokens          INTEGER,
+    -- Cost in nano-USD; NULL is unpriced, never zero.
+    cost_nano_usd             INTEGER,
+    cost_input_nano_usd       INTEGER,
+    cost_cache_read_nano_usd  INTEGER,
+    cost_cache_write_nano_usd INTEGER,
+    cost_output_nano_usd      INTEGER,
+    cost_reasoning_nano_usd   INTEGER,
+    cost_tool_usage_nano_usd  INTEGER,
+    key_spend_nano_usd        INTEGER,
+    headers_ms                INTEGER,
+    total_ms                  INTEGER,
+    warnings                  TEXT NOT NULL DEFAULT '[]' CHECK (json_type(warnings) = 'array'),
+    created_at                TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+CREATE INDEX calls_team_idx ON calls (team_slug, created_at);
+CREATE INDEX calls_created_idx ON calls (created_at);
+
+-- The PR a scan reports its critical findings in. pr_id is NULL while
+-- opening (the row is written before Bitbucket is asked).
+CREATE TABLE prs (
+    id          INTEGER PRIMARY KEY,
+    team_slug   TEXT NOT NULL,
+    project_key TEXT NOT NULL,
+    repo_slug   TEXT NOT NULL,
+    branch      TEXT NOT NULL,
+    commit_id   TEXT NOT NULL,
+    pr_id       INTEGER,
+    state       TEXT NOT NULL CHECK (state IN ('opening', 'open', 'declined', 'merged', 'deleted')),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    closed_at   TEXT
+) STRICT;
+
+-- One live report PR per repo. team_slug is part of the key: two teams may
+-- sit on different Bitbucket servers with the same project and repo names.
+CREATE UNIQUE INDEX prs_live_idx ON prs (team_slug, project_key, repo_slug) WHERE state IN ('opening', 'open');
+CREATE INDEX prs_pr_idx ON prs (team_slug, project_key, repo_slug, pr_id);
+
+-- Every finding a scan chunk returned, kept whatever became of it.
+-- status: dropped_validation (blunt validation refused it), repeat (same
+-- finding as an earlier judged one, whose verdict it inherits via
+-- repeat_of), unjudged (waits for the judge), judged_dropped, not_critical,
+-- critical, muted (matches a mute). evidence holds the quoted lines;
+-- scan_pr_id/comment_id/reported_at are set once it is reported.
+CREATE TABLE findings (
+    id           INTEGER PRIMARY KEY,
+    scan_id      INTEGER NOT NULL,
+    team_slug    TEXT NOT NULL,
+    project_key  TEXT NOT NULL,
+    repo_slug    TEXT NOT NULL,
+    day          TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    file         TEXT NOT NULL,
+    line         INTEGER NOT NULL,
+    end_line     INTEGER NOT NULL,
+    category     TEXT NOT NULL,
+    headline     TEXT NOT NULL,
+    explanation  TEXT NOT NULL,
+    attack       TEXT NOT NULL,
+    evidence     TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'),
+    fingerprint  TEXT NOT NULL,
+    has_secret   INTEGER NOT NULL DEFAULT 0 CHECK (has_secret IN (0, 1)),
+    status       TEXT NOT NULL CHECK (status IN
+        ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted')),
+    drop_reason  TEXT,
+    judge_reason TEXT,
+    proof        TEXT NOT NULL DEFAULT '[]' CHECK (json_type(proof) = 'array'),
+    repeat_of    INTEGER,
+    scan_pr_id   INTEGER,
+    comment_id   INTEGER,
+    reported_at  TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+CREATE INDEX findings_repo_file_idx ON findings (team_slug, project_key, repo_slug, file);
+CREATE INDEX findings_fingerprint_idx ON findings (project_key, repo_slug, fingerprint);
+CREATE INDEX findings_scan_idx ON findings (scan_id);
+CREATE INDEX findings_team_idx ON findings (team_slug, created_at);
+
+-- A finding someone in the report PR marked a false positive, by replying
+-- the fixed phrase under its comment. A mute matches a later finding in the
+-- same repo and file that shares at least one evidence line hash
+-- (evidence_hashes, a JSON array). finding_id is the finding answered;
+-- pr_id/comment_id the Bitbucket PR and comment; muted_by the replier's
+-- Bitbucket user slug.
+CREATE TABLE mutes (
+    id              INTEGER PRIMARY KEY,
+    team_slug       TEXT NOT NULL,
+    project_key     TEXT NOT NULL,
+    repo_slug       TEXT NOT NULL,
+    file            TEXT NOT NULL,
+    evidence_hashes TEXT NOT NULL CHECK (json_type(evidence_hashes) = 'array'),
+    finding_id      INTEGER NOT NULL,
+    pr_id           INTEGER NOT NULL,
+    comment_id      INTEGER NOT NULL,
+    muted_by        TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+-- A finding's comment is muted once.
+CREATE UNIQUE INDEX mutes_finding_idx ON mutes (finding_id);
+CREATE INDEX mutes_repo_file_idx ON mutes (team_slug, project_key, repo_slug, file);
+
+-- One notice per comment thread on a report PR: the bot answers there once.
+CREATE TABLE notices (
+    team_slug       TEXT NOT NULL,
+    project_key     TEXT NOT NULL,
+    repo_slug       TEXT NOT NULL,
+    pr_id           INTEGER NOT NULL,
+    root_comment_id INTEGER NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (team_slug, project_key, repo_slug, pr_id, root_comment_id)
+) STRICT;

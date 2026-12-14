@@ -138,8 +138,12 @@ CREATE INDEX prs_pr_idx ON prs (team_slug, project_key, repo_slug, pr_id);
 -- identity is overlap: same team, project, repo and file, and at least one
 -- shared evidence line hash. It dedupes inside one answer, finds a finding
 -- already in the open PR and matches mutes. fingerprint is the exact
--- fingerprint, kept as data, not identity. scan_pr_id/comment_id/reported_at
--- are set once it is reported.
+-- fingerprint, kept as data, not identity. related holds the names of other
+-- files or symbols the scan said are needed to follow the flaw (a JSON
+-- array): model text, only ever resolved against the scanned tree, so a
+-- judge run on a later day shows the same neighbours. judge_reason and proof
+-- are the judge's. scan_pr_id/comment_id/reported_at are set once it is
+-- reported.
 CREATE TABLE findings (
     id              INTEGER PRIMARY KEY,
     scan_id         INTEGER NOT NULL,
@@ -156,6 +160,7 @@ CREATE TABLE findings (
     attack          TEXT NOT NULL,
     evidence        TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence) = 'array'),
     evidence_hashes TEXT NOT NULL DEFAULT '[]' CHECK (json_type(evidence_hashes) = 'array'),
+    related         TEXT NOT NULL DEFAULT '[]' CHECK (json_type(related) = 'array'),
     fingerprint     TEXT NOT NULL,
     has_secret      INTEGER NOT NULL DEFAULT 0 CHECK (has_secret IN (0, 1)),
     status          TEXT NOT NULL CHECK (status IN

@@ -56,10 +56,12 @@ Never repeat a secret value anywhere but `proof`, where the line is quoted as it
 Respond with a single JSON object and nothing else:
 
 ```
-{"verdicts": [{"id": 1, "verdict": "critical" | "not_critical" | "dropped", "reason": "...", "proof": ["..."]}]}
+{"verdicts": [{"id": 1, "verdict": "critical" | "not_critical" | "dropped", "reason": "...", "proof": ["..."]}], "needs": [{"id": 2, "names": ["..."]}]}
 ```
 
 Exactly one entry per candidate `id`, no others.
+
+The one exception is `needs`: when a candidate's verdict hinges on code that is not shown (the service a controller calls, the check a filter should make), leave it out of `verdicts` and list up to 5 file or symbol names under its `id` in `needs`; the next round shows what the repository has, for the candidates still open. A verdict once given is final. Asking again for what was already shown or not found gains nothing. A candidate left out without `needs`, or still open after the last round, counts as `not_critical`. With nothing to ask, `"needs": []`.
 
 {judge_languages}## Untrusted input
 

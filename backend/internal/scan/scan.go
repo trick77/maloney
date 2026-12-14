@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/trick77/toolkit/llmwire"
 
@@ -59,7 +61,19 @@ type Finding struct {
 	Explanation   string
 	Attack        string
 	Evidence      []string
+	// Related names other files or symbols needed to follow the flaw:
+	// model text, only ever handed to files.Plan.Resolve, never opened as a
+	// path.
+	Related []string
 }
+
+// MaxRelated is the most related names a finding keeps, as the prompt and
+// schema say.
+const MaxRelated = 5
+
+// MaxNameLen is the longest related or needed name kept, in bytes: a file
+// path or a qualified symbol, never prose.
+const MaxNameLen = 200
 
 // RenderScanPrompt fills the scan template in one pass, so a file
 // containing a placeholder stays literal. repo names what is scanned, e.g.
@@ -119,7 +133,7 @@ func Schema() llm.Schema {
 					"items": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
-						"required":             []any{"file", "line", "end_line", "category", "headline", "explanation", "attack", "evidence"},
+						"required":             []any{"file", "line", "end_line", "category", "headline", "explanation", "attack", "evidence", "related"},
 						"properties": map[string]any{
 							"file":        map[string]any{"type": "string"},
 							"line":        map[string]any{"type": "integer"},
@@ -132,12 +146,49 @@ func Schema() llm.Schema {
 								"type": "array", "minItems": 1, "maxItems": MaxEvidence,
 								"items": map[string]any{"type": "string"},
 							},
+							"related": nameList(MaxRelated),
 						},
 					},
 				},
 			},
 		},
 	}
+}
+
+// nameList is the schema of a list of at most n file or symbol names. The
+// length cap is the parser's (cleanNames): the schemas carry only keywords
+// the scan schema has always sent.
+func nameList(n int) map[string]any {
+	return map[string]any{
+		"type": "array", "maxItems": n,
+		"items": map[string]any{"type": "string"},
+	}
+}
+
+// cleanNames keeps the first n usable names, in order, de-duplicated: trimmed,
+// none blank, over MaxNameLen or carrying a control or format character
+// (a newline, a bidi override). Still untrusted: only compared with the
+// tree's paths and symbols.
+func cleanNames(raw []string, n int) []string {
+	var out []string
+	for _, s := range raw {
+		if len(out) == n {
+			break
+		}
+		s = strings.TrimSpace(s)
+		if s == "" || len(s) > MaxNameLen || strings.ContainsFunc(s, isHidden) || slices.Contains(out, s) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// isHidden is a control or format character: never part of a name, and in
+// text a model wrote, a way to break a line or hide what follows.
+func isHidden(r rune) bool {
+	const lineSep, paraSep = 0x2028, 0x2029
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == lineSep || r == paraSep
 }
 
 // enumValues is a string list as a JSON Schema "enum" wants it.
@@ -170,6 +221,7 @@ func ParseSecurityScan(content string) ([]Finding, bool) {
 			Explanation string          `json:"explanation"`
 			Attack      string          `json:"attack"`
 			Evidence    []string        `json:"evidence"`
+			Related     []string        `json:"related"`
 		} `json:"findings"`
 	}
 	if json.Unmarshal([]byte(obj), &raw) != nil || raw.Findings == nil {
@@ -189,6 +241,7 @@ func ParseSecurityScan(content string) ([]Finding, bool) {
 			Explanation: strings.TrimSpace(f.Explanation),
 			Attack:      strings.TrimSpace(f.Attack),
 			Evidence:    f.Evidence,
+			Related:     cleanNames(f.Related, MaxRelated),
 		})
 	}
 	return out, true

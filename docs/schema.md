@@ -103,6 +103,7 @@ Go types:
 | `attack` | TEXT | no |  |  |
 | `evidence` | TEXT | no | `'[]'` |  |
 | `evidence_hashes` | TEXT | no | `'[]'` |  |
+| `related` | TEXT | no | `'[]'` |  |
 | `fingerprint` | TEXT | no |  |  |
 | `has_secret` | INTEGER | no | `0` |  |
 | `status` | TEXT | no |  |  |
@@ -126,6 +127,7 @@ Checks:
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
 - `CHECK (json_type(evidence) = 'array')`
 - `CHECK (json_type(evidence_hashes) = 'array')`
+- `CHECK (json_type(related) = 'array')`
 - `CHECK (has_secret IN (0, 1))`
 - `CHECK (status IN ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted'))`
 - `CHECK (json_type(proof) = 'array')`
@@ -305,6 +307,7 @@ erDiagram
         TEXT attack
         TEXT evidence
         TEXT evidence_hashes
+        TEXT related
         TEXT fingerprint
         INTEGER has_secret
         TEXT status

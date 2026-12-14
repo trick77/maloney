@@ -140,17 +140,21 @@ type Finding struct {
 	Attack         string
 	Evidence       []string
 	EvidenceHashes []string
-	Fingerprint    string
-	HasSecret      bool
-	Status         string
-	DropReason     *string
-	JudgeReason    *string
-	Proof          []string
-	RepeatOf       *int64
-	ScanPRID       *int64
-	CommentID      *int64
-	ReportedAt     *time.Time
-	CreatedAt      time.Time
+	// Related are the names the scan gave of other files or symbols needed
+	// to follow the flaw, for the judge to resolve: model text, never a path
+	// to open.
+	Related     []string
+	Fingerprint string
+	HasSecret   bool
+	Status      string
+	DropReason  *string
+	JudgeReason *string
+	Proof       []string
+	RepeatOf    *int64
+	ScanPRID    *int64
+	CommentID   *int64
+	ReportedAt  *time.Time
+	CreatedAt   time.Time
 }
 
 // PR is the PR a scan reports its critical findings in. PRID is nil while

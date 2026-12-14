@@ -31,8 +31,18 @@ var SecurityScan string
 //go:embed security_judge.txt
 var SecurityJudge string
 
-// Placeholders of the security scan and judge templates.
+// SecurityProfile describes a repository from a few of its files (build,
+// security configuration, entry points, README) for the scan and judge
+// prompts of one scan: context, never a finding. {profile_files} is the last
+// placeholder.
+//
+//go:embed security_profile.txt
+var SecurityProfile string
+
+// Placeholders of the security scan, judge and profile templates.
 const (
+	ProfileRepo     = "{profile_repo}"
+	ProfileFiles    = "{profile_files}"
 	ScanRepo        = "{scan_repo}"
 	ScanProfile     = "{scan_profile}"
 	ScanLanguages   = "{scan_languages}"

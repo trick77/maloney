@@ -44,6 +44,7 @@ func FindingOf(site FindingSite, f scan.Finding, status string) Finding {
 		Attack:         f.Attack,
 		Evidence:       f.Evidence,
 		EvidenceHashes: scan.EvidenceHashes(f),
+		Related:        f.Related,
 		Fingerprint:    scan.Fingerprint(site.Project, site.Repo, f),
 		HasSecret:      scan.HasSecret(f),
 		Status:         status,
@@ -124,6 +125,10 @@ func insertFinding(ctx context.Context, q Querier, f Finding) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	related, err := jsonList(f.Related)
+	if err != nil {
+		return 0, err
+	}
 	proof, err := jsonList(f.Proof)
 	if err != nil {
 		return 0, err
@@ -135,11 +140,11 @@ func insertFinding(ctx context.Context, q Querier, f Finding) (int64, error) {
 	}
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO findings (scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
-		       category, headline, explanation, attack, evidence, evidence_hashes, fingerprint, has_secret, status,
+		       category, headline, explanation, attack, evidence, evidence_hashes, related, fingerprint, has_secret, status,
 		       drop_reason, judge_reason, proof, repeat_of, scan_pr_id, comment_id, reported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ScanID, f.TeamSlug, f.Project, f.Repo, f.Day, f.File, f.Line, f.EndLine,
-		f.Category, f.Headline, f.Explanation, f.Attack, evidence, hashes, f.Fingerprint, f.HasSecret, f.Status,
+		f.Category, f.Headline, f.Explanation, f.Attack, evidence, hashes, related, f.Fingerprint, f.HasSecret, f.Status,
 		f.DropReason, f.JudgeReason, proof, f.RepeatOf, f.ScanPRID, f.CommentID, reported)
 	if err != nil {
 		return 0, fmt.Errorf("insert finding: %w", err)
@@ -157,7 +162,7 @@ const timeFormat = "2006-01-02T15:04:05Z"
 func FileFindings(ctx context.Context, q Querier, team, project, repo, file string) ([]Finding, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
-		       category, headline, explanation, attack, evidence, evidence_hashes, fingerprint, has_secret, status,
+		       category, headline, explanation, attack, evidence, evidence_hashes, related, fingerprint, has_secret, status,
 		       drop_reason, judge_reason, proof, repeat_of, scan_pr_id, comment_id, reported_at, created_at
 		FROM findings
 		WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND file = ?
@@ -169,10 +174,10 @@ func FileFindings(ctx context.Context, q Querier, team, project, repo, file stri
 	var out []Finding
 	for rows.Next() {
 		var f Finding
-		var evidence, hashes, proof, created string
+		var evidence, hashes, related, proof, created string
 		var reported *string
 		if err := rows.Scan(&f.ID, &f.ScanID, &f.TeamSlug, &f.Project, &f.Repo, &f.Day, &f.File, &f.Line, &f.EndLine,
-			&f.Category, &f.Headline, &f.Explanation, &f.Attack, &evidence, &hashes, &f.Fingerprint, &f.HasSecret,
+			&f.Category, &f.Headline, &f.Explanation, &f.Attack, &evidence, &hashes, &related, &f.Fingerprint, &f.HasSecret,
 			&f.Status, &f.DropReason, &f.JudgeReason, &proof, &f.RepeatOf, &f.ScanPRID, &f.CommentID,
 			&reported, &created); err != nil {
 			return nil, fmt.Errorf("scan finding: %w", err)
@@ -181,6 +186,9 @@ func FileFindings(ctx context.Context, q Querier, team, project, repo, file stri
 			return nil, err
 		}
 		if f.EvidenceHashes, err = parseList("evidence_hashes", hashes); err != nil {
+			return nil, err
+		}
+		if f.Related, err = parseList("related", related); err != nil {
 			return nil, err
 		}
 		if f.Proof, err = parseList("proof", proof); err != nil {

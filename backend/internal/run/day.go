@@ -201,7 +201,8 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 	if err != nil {
 		return err
 	}
-	if err := w.resume(ctx, s); err != nil {
+	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
+	if err := w.vanished(ctx, s.ID, repo, w.resume(ctx, s)); err != nil {
 		return err
 	}
 	after, err := store.RunningScan(ctx, db, w.team.Slug)
@@ -294,6 +295,51 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 	return out, nil
 }
 
+// stillHeld reports whether the team holds the repo right now, by its
+// teams.yaml projects and its current claims: the day's listing is made
+// once, and a claim removed since (POST /onboard remove) must not be
+// scanned. As in listRepos, a repo named explicitly is held; one of a whole
+// project only when no exclusion matches it. The two lists are read apart,
+// not united (onboarding.Effective): the union folds an explicit name into
+// its whole project and loses it.
+func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, error) {
+	claims, err := store.NewClaims(w.r.d.DB).ListClaims(ctx, w.team.Slug)
+	if err != nil {
+		return false, err
+	}
+	k, whole := keyOf(project, repo), false
+	for _, list := range [][]config.ProjectScope{w.team.Projects, claims} {
+		for _, s := range list {
+			if !strings.EqualFold(s.Key, project) {
+				continue
+			}
+			whole = whole || s.Repos == nil
+			for _, r := range s.Repos {
+				if keyOf(s.Key, r) == k {
+					return true, nil
+				}
+			}
+		}
+	}
+	return whole && !w.team.Excluded(repo), nil
+}
+
+// vanished is err, or nil when the scan's row is gone meanwhile (its claim
+// was removed and its rows purged): the scan ended, its clone is removed and
+// the day goes on.
+func (w *dayWork) vanished(ctx context.Context, scanID int64, repo gitrepo.Repo, err error) error {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errModelFailed) {
+		return err
+	}
+	if s, gerr := store.GetScan(ctx, w.r.d.DB, scanID); gerr != nil || s != nil {
+		return err
+	}
+	w.worked = true
+	w.r.log.WarnContext(ctx, "scan_vanished", "project", repo.Project, "repo", repo.Slug, "scan", scanID, logging.Err(err))
+	w.removeClone(ctx, repo)
+	return nil
+}
+
 // resolve is an explicitly named repo in Bitbucket's spelling, which the
 // rotation compares with the stored scans; false when Bitbucket says it is
 // gone. On any other error the configured spelling stands and start tries
@@ -350,6 +396,12 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
 	db := r.d.DB
+	if held, err := w.stillHeld(ctx, c.ref.Project, c.ref.Repo); err != nil {
+		return err
+	} else if !held {
+		w.skip(ctx, c.ref.Project, c.ref.Repo, "not_held")
+		return nil
+	}
 	info := c.info
 	if info == nil {
 		got, err := w.bb.RepoInfo(ctx, c.ref.Project, c.ref.Repo)

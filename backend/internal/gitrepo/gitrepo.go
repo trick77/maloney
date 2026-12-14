@@ -59,7 +59,17 @@ type Client struct {
 // WithCAFile makes every git process that talks to a remote trust the PEM
 // bundle at path in place of git's own store: git ignores SSL_CERT_FILE and
 // reads GIT_SSL_CAINFO. "" leaves git's environment as it is.
+//
+// A relative path is made absolute against the process's working directory,
+// where the boot check opened it: git runs in root, and would resolve it
+// there. Should the working directory be unknowable, the path stays as given,
+// as New keeps root.
 func (c *Client) WithCAFile(path string) *Client {
+	if path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+	}
 	c.caFile = path
 	return c
 }
@@ -146,6 +156,13 @@ func checkBranch(b string) error {
 // is over once git is done. A fetch that fails for any other reason (ctx,
 // network) removes the directory too: a killed git leaves lock files behind,
 // and so does a crash of maloney mid-fetch, which the next failure clears.
+//
+// After each fetch the objects the old commit left behind are pruned before
+// the size is judged: gc is off for every command, and a clone would
+// otherwise grow by a pack per refetch until it is over the bound. A refetch
+// into an existing clone still holds the old packs while the new one
+// arrives; when it ends over the bound, the clone is removed and fetched once
+// from scratch, and only that result counts.
 func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch string) (string, error) {
 	dir, err := c.dir(r)
 	if err != nil {
@@ -174,46 +191,85 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch stri
 		return "", fmt.Errorf("fetch %s: %w", r, err)
 	}
 
+	_, statErr := os.Stat(filepath.Join(dir, "HEAD"))
+	err = c.fetchInto(ctx, r, dir, env, cloneURL, token, branch)
+	if statErr == nil && errors.Is(err, ErrTooLarge) {
+		// A refetch measures the old packs beside the new one; fetchInto
+		// removed the clone, so this one starts from init.
+		err = c.fetchInto(ctx, r, dir, env, cloneURL, token, branch)
+	}
+	if err != nil {
+		return "", err
+	}
+	return c.Head(ctx, r)
+}
+
+// fetchInto is one fetch into dir, from init when it holds no repository,
+// pruned and measured once git is done. Any failure removes dir.
+func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string, cloneURL, token, branch string) error {
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		// An empty --template: no sample hooks, nothing but the repository.
 		if _, err := c.run(ctx, "", nil, "", "init", "--quiet", "--bare", "--template=",
 			"--initial-branch="+strings.TrimPrefix(headRef, "refs/heads/"), dir); err != nil {
-			return "", fmt.Errorf("fetch %s: %w", r, err)
+			return fmt.Errorf("fetch %s: %w", r, err)
 		}
 	}
 
 	fctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stop := c.watch(fctx, dir, cancel)
-	_, err = c.run(fctx, dir, env, token, "fetch", "--quiet", "--depth=1", "--no-tags",
+	_, err := c.run(fctx, dir, env, token, "fetch", "--quiet", "--depth=1", "--no-tags",
 		"--no-recurse-submodules", "--no-write-fetch-head", cloneURL, "+refs/heads/"+branch+":"+headRef)
 	stop()
 	if err != nil {
 		// Whatever ended it, a fetch that failed may have left lock files
 		// that fail every later one: the next call starts from init.
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
-			return "", fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
+			return fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
 		}
 		if fctx.Err() == nil {
-			return "", fmt.Errorf("fetch %s: %w", r, err)
+			return fmt.Errorf("fetch %s: %w", r, err)
 		}
 		if errors.Is(context.Cause(fctx), ErrTooLarge) {
-			return "", fmt.Errorf("%s: %w", r, ErrTooLarge)
+			return fmt.Errorf("%s: %w", r, ErrTooLarge)
 		}
-		return "", fmt.Errorf("fetch %s: %w", r, ctx.Err())
+		return fmt.Errorf("fetch %s: %w", r, ctx.Err())
+	}
+
+	if err := c.prune(ctx, dir); err != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			return fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("fetch %s: %w", r, ctxErr)
+		}
+		return fmt.Errorf("fetch %s: %w", r, err)
 	}
 
 	size, err := dirSize(dir)
 	if err != nil {
-		return "", fmt.Errorf("fetch %s: measure: %w", r, err)
+		return fmt.Errorf("fetch %s: measure: %w", r, err)
 	}
 	if size > c.maxBytes {
 		if err := os.RemoveAll(dir); err != nil {
-			return "", fmt.Errorf("fetch %s: remove: %w", r, err)
+			return fmt.Errorf("fetch %s: remove: %w", r, err)
 		}
-		return "", fmt.Errorf("%s: %w", r, ErrTooLarge)
+		return fmt.Errorf("%s: %w", r, ErrTooLarge)
 	}
-	return c.Head(ctx, r)
+	return nil
+}
+
+// prune drops what headRef no longer reaches: the previous commit's objects
+// and its entry in the shallow file. A bare clone keeps no reflog by default;
+// it is expired anyway, as a reflog entry would keep the old commit alive.
+// gc repacks what is left into one pack and removes the old packs and loose
+// objects at once (--prune=now: no other process writes here).
+func (c *Client) prune(ctx context.Context, dir string) error {
+	if _, err := c.run(ctx, dir, nil, "", "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, dir, nil, "", "gc", "--quiet", "--prune=now")
+	return err
 }
 
 // watch measures dir every poll until stop is called, and cancels with

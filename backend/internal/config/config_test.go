@@ -1,0 +1,369 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mapLookup(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func TestLoadEnvDefaults(t *testing.T) {
+	c, err := LoadEnv(mapLookup(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Addr != ":8080" || c.DataDir != "/data" || c.TeamsPath != "teams.yaml" || c.LogLevel != "info" {
+		t.Errorf("defaults = %q %q %q %q", c.Addr, c.DataDir, c.TeamsPath, c.LogLevel)
+	}
+	want := Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, ChunkTokens: 150000, CloneMaxBytes: 2147483648}
+	if c.Scan != want {
+		t.Errorf("scan = %+v, want %+v", c.Scan, want)
+	}
+	if got := c.DBPath(); got != filepath.Join("/data", "maloney.db") {
+		t.Errorf("DBPath = %q", got)
+	}
+}
+
+func TestLoadEnvValues(t *testing.T) {
+	c, err := LoadEnv(mapLookup(map[string]string{
+		EnvAddr:            "127.0.0.1:9000",
+		EnvLogLevel:        "debug",
+		EnvDataDir:         "/srv/maloney",
+		EnvTeamsConfig:     "/etc/maloney/teams.yaml",
+		EnvScanDayStart:    "23:59",
+		EnvScanMaxCalls:    "10",
+		EnvScanChunkTokens: "50000",
+		EnvCloneMaxBytes:   "1048576",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Scan{DayStartHour: 23, DayStartMinute: 59, MaxCallsPerDay: 10, ChunkTokens: 50000, CloneMaxBytes: 1048576}
+	if c.Scan != want {
+		t.Errorf("scan = %+v, want %+v", c.Scan, want)
+	}
+	if c.Addr != "127.0.0.1:9000" || c.DataDir != "/srv/maloney" || c.TeamsPath != "/etc/maloney/teams.yaml" ||
+		c.LogLevel != "debug" {
+		t.Errorf("config = %+v", c)
+	}
+}
+
+// Every invalid value aborts and the error names the variable.
+func TestLoadEnvInvalid(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{EnvAddr, "8080"},
+		{EnvLogLevel, "loud"},
+		{EnvScanDayStart, "2:00"},
+		{EnvScanDayStart, "24:00"},
+		{EnvScanDayStart, "02:60"},
+		{EnvScanDayStart, "2am"},
+		{EnvScanDayStart, " "},
+		{EnvScanMaxCalls, "0"},
+		{EnvScanMaxCalls, "-1"},
+		{EnvScanMaxCalls, "three"},
+		{EnvScanChunkTokens, "0"},
+		{EnvScanChunkTokens, "1.5"},
+		{EnvCloneMaxBytes, "0"},
+		{EnvCloneMaxBytes, "2GiB"},
+	} {
+		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
+			_, err := LoadEnv(mapLookup(map[string]string{tc.name: tc.value}))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), tc.name) {
+				t.Errorf("error %q does not name %s", err, tc.name)
+			}
+		})
+	}
+}
+
+// All faults at once, not one per restart.
+func TestLoadEnvReportsEveryFault(t *testing.T) {
+	_, err := LoadEnv(mapLookup(map[string]string{EnvScanMaxCalls: "0", EnvScanDayStart: "x"}))
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, name := range []string{EnvScanMaxCalls, EnvScanDayStart} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("error %q does not name %s", err, name)
+		}
+	}
+}
+
+const validTeams = `
+teams:
+  - slug: payments
+    projects:
+      - key: PAY
+      - key: CORE
+        repos: [ledger, " billing "]
+    exclude_repos: ["*-infra"]
+    bitbucket:
+      url: https://bitbucket.example.com/
+      token_env: PAYMENTS_BB_TOKEN
+      username: maloney
+    webhook_secret_env: PAYMENTS_HOOK
+    model: mimo-v2.6-pro
+    language: en
+    security_scan: true
+  - slug: web
+    projects:
+      - key: WEB
+    bitbucket:
+      url: https://bitbucket.example.com
+      token_env: WEB_BB_TOKEN
+      username: web-bot
+    webhook_secret_env: WEB_HOOK
+    model: mimo-v2.6-pro
+`
+
+var validEnv = map[string]string{
+	"PAYMENTS_BB_TOKEN": "t1",
+	"PAYMENTS_HOOK":     "h1",
+	"WEB_BB_TOKEN":      "t2",
+	"WEB_HOOK":          "h2",
+}
+
+func writeTeams(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "teams.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad(t *testing.T) {
+	env := map[string]string{EnvTeamsConfig: writeTeams(t, validTeams)}
+	for k, v := range validEnv {
+		env[k] = v
+	}
+	c, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Teams) != 2 || len(c.Disabled) != 0 {
+		t.Fatalf("teams = %d, disabled = %v", len(c.Teams), c.Disabled)
+	}
+	p := c.Teams[0]
+	if p.Slug != "payments" || p.Model != "mimo-v2.6-pro" || p.Language != EN || !p.SecurityScan ||
+		p.WebhookSecret != "h1" {
+		t.Errorf("payments = %+v", p)
+	}
+	if p.Bitbucket != (Bitbucket{BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
+		t.Errorf("bitbucket = %+v", p.Bitbucket)
+	}
+	if len(p.Projects) != 2 || p.Projects[0].Key != "PAY" || p.Projects[0].Repos != nil ||
+		strings.Join(p.Projects[1].Repos, ",") != "ledger,billing" {
+		t.Errorf("projects = %+v", p.Projects)
+	}
+	if strings.Join(p.ExcludeRepos, ",") != "*-infra" {
+		t.Errorf("exclude_repos = %v", p.ExcludeRepos)
+	}
+	w := c.Teams[1]
+	if w.Language != DefaultLang || w.SecurityScan || w.ExcludeRepos == nil || len(w.ExcludeRepos) != 0 {
+		t.Errorf("web defaults = %+v", w)
+	}
+}
+
+func TestLoadStopsOnEnvFault(t *testing.T) {
+	if _, err := Load(mapLookup(map[string]string{EnvScanMaxCalls: "0"})); err == nil {
+		t.Error("accepted")
+	}
+}
+
+// File-level faults abort startup.
+func TestLoadTeamsFileErrors(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"not yaml", "teams: [", "not valid YAML"},
+		{"not a mapping", "- a", "top-level `teams:`"},
+		{"no teams key", "other: 1", "Extra inputs"},
+		{"teams missing", "{}", "top-level `teams:`"},
+		{"teams empty", "teams: []", "non-empty list"},
+		{"teams not a list", "teams: x", "non-empty list"},
+		{"item not a mapping", "teams: [x]", "teams[0] must be a mapping"},
+		{"duplicate slug", "teams:\n  - slug: a\n  - slug: a\n", "duplicate slug"},
+		{"overlap whole project", overlapTeams("", ""), "both claim project PAY"},
+		{"overlap project and repo", overlapTeams("", "[r1]"), "both claim project PAY"},
+		{"overlap repo", overlapTeams("[r1, r2]", "[r2]"), "both claim PAY/r2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := LoadTeams(writeTeams(t, tc.body), mapLookup(validEnv))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q, want %q", err, tc.want)
+			}
+			var fe *TeamsFileError
+			if !errors.As(err, &fe) {
+				t.Errorf("error is %T, want *TeamsFileError", err)
+			}
+		})
+	}
+}
+
+func overlapTeams(reposA, reposB string) string {
+	block := func(slug, repos string) string {
+		s := "  - slug: " + slug + "\n    projects:\n      - key: PAY\n"
+		if repos != "" {
+			s += "        repos: " + repos + "\n"
+		}
+		return s + "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
+			"    webhook_secret_env: WEB_HOOK\n    model: m\n"
+	}
+	return "teams:\n" + block("a", reposA) + block("b", reposB)
+}
+
+// The same project on two servers is no overlap; nor are disjoint repos.
+func TestLoadTeamsNoOverlap(t *testing.T) {
+	const rest = "    webhook_secret_env: WEB_HOOK\n    model: m\n"
+	const one = "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
+	const other = "    bitbucket: {url: https://other.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
+	body := "teams:\n" +
+		"  - slug: a\n    projects: [{key: PAY, repos: [r1]}]\n" + one + rest +
+		"  - slug: b\n    projects: [{key: PAY, repos: [r2]}]\n" + one + rest +
+		"  - slug: c\n    projects: [{key: PAY}]\n" + other + rest +
+		"  - slug: d\n    projects: [{key: CORE}]\n" + other + rest
+	teams, disabled, err := LoadTeams(writeTeams(t, body), mapLookup(validEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 4 || len(disabled) != 0 {
+		t.Errorf("teams = %d, disabled = %v", len(teams), disabled)
+	}
+}
+
+func TestLoadTeamsMissingFile(t *testing.T) {
+	_, _, err := LoadTeams(filepath.Join(t.TempDir(), "nope.yaml"), mapLookup(nil))
+	if err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), EnvTeamsConfig) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestLoadTeamsDirectory(t *testing.T) {
+	_, _, err := LoadTeams(t.TempDir(), mapLookup(nil))
+	if err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A bad block disables that team only; the other still loads.
+func TestLoadTeamsBlockErrors(t *testing.T) {
+	const good = `  - slug: good
+    projects: [{key: GOOD}]
+    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}
+    webhook_secret_env: WEB_HOOK
+    model: m
+`
+	base := map[string]string{
+		"slug":               "bad",
+		"projects":           "[{key: BAD}]",
+		"bitbucket":          "{url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}",
+		"webhook_secret_env": "WEB_HOOK",
+		"model":              "m",
+	}
+	for _, tc := range []struct {
+		name string
+		set  map[string]string // "" deletes the key
+		want string
+	}{
+		{"unknown key", map[string]string{"name": "Bad"}, "name: Extra inputs are not permitted"},
+		{"slug missing", map[string]string{"slug": ""}, "slug: Field required"},
+		{"slug format", map[string]string{"slug": "Bad_Team"}, "slug: Value error"},
+		{"slug not scalar", map[string]string{"slug": "[a]"}, "slug: Input should be a valid string"},
+		{"projects missing", map[string]string{"projects": ""}, "projects: Field required"},
+		{"projects not list", map[string]string{"projects": "BAD"}, "projects: Input should be a valid list"},
+		{"projects empty", map[string]string{"projects": "[]"}, "projects: Value error"},
+		{"project not mapping", map[string]string{"projects": "[BAD]"}, "projects.0: Input should be a valid dictionary"},
+		{"project key missing", map[string]string{"projects": "[{repos: [a]}]"}, "projects.0.key: Field required"},
+		{"project key blank", map[string]string{"projects": `[{key: " "}]`}, "projects.0.key: Value error"},
+		{"project unknown key", map[string]string{"projects": "[{key: BAD, repo: a}]"}, "projects.0.repo: Extra inputs"},
+		{"repos empty", map[string]string{"projects": "[{key: BAD, repos: []}]"}, "projects.0.repos: Value error"},
+		{"repos not list", map[string]string{"projects": "[{key: BAD, repos: a}]"}, "projects.0.repos: Input should be a valid list"},
+		{"repos blank entry", map[string]string{"projects": `[{key: BAD, repos: [""]}]`}, "projects.0.repos.0: Value error"},
+		{"exclude_repos not list", map[string]string{"exclude_repos": "x"}, "exclude_repos: Input should be a valid list"},
+		{"bitbucket missing", map[string]string{"bitbucket": ""}, "bitbucket: Field required"},
+		{"bitbucket not mapping", map[string]string{"bitbucket": "x"}, "bitbucket: Input should be a valid dictionary"},
+		{"bitbucket unknown key", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot, token: x}"}, "bitbucket.token: Extra inputs"},
+		{"bitbucket url missing", map[string]string{"bitbucket": "{token_env: WEB_BB_TOKEN, username: bot}"}, "bitbucket.url: Field required"},
+		{"bitbucket username blank", map[string]string{"bitbucket": `{url: https://b.example.com, token_env: WEB_BB_TOKEN, username: ""}`}, "bitbucket.username: Value error"},
+		{"bitbucket token_env missing", map[string]string{"bitbucket": "{url: https://b.example.com, username: bot}"}, "bitbucket.token_env: Field required"},
+		{"url scheme", map[string]string{"bitbucket": "{url: ftp://b.example.com, token_env: WEB_BB_TOKEN, username: bot}"}, "scheme must be http or https"},
+		{"url host", map[string]string{"bitbucket": "{url: 'https://', token_env: WEB_BB_TOKEN, username: bot}"}, "host required"},
+		{"url userinfo", map[string]string{"bitbucket": "{url: 'https://u:p@b.example.com', token_env: WEB_BB_TOKEN, username: bot}"}, "userinfo"},
+		{"url query", map[string]string{"bitbucket": "{url: 'https://b.example.com/?a=1', token_env: WEB_BB_TOKEN, username: bot}"}, "query"},
+		{"url unparseable", map[string]string{"bitbucket": "{url: 'https://b.example.com/%zz', token_env: WEB_BB_TOKEN, username: bot}"}, "not a URL"},
+		{"token unset", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: NOPE, username: bot}"}, "environment variable NOPE is not set"},
+		{"token empty", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: EMPTY, username: bot}"}, "environment variable EMPTY is empty"},
+		{"webhook secret missing", map[string]string{"webhook_secret_env": ""}, "webhook_secret_env: Field required"},
+		{"webhook secret unset", map[string]string{"webhook_secret_env": "NOPE"}, "webhook_secret_env: environment variable NOPE is not set"},
+		{"model missing", map[string]string{"model": ""}, "model: Field required"},
+		{"language", map[string]string{"language": "fr"}, "language: Input should be 'de' or 'en'"},
+		{"security_scan", map[string]string{"security_scan": "maybe"}, "security_scan: Input should be a valid boolean"},
+		{"duplicate key", map[string]string{"model: m\n    model": "m"}, "model: Duplicate key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := map[string]string{}
+			for k, v := range base {
+				kv[k] = v
+			}
+			for k, v := range tc.set {
+				if v == "" {
+					delete(kv, k)
+				} else {
+					kv[k] = v
+				}
+			}
+			var b strings.Builder
+			b.WriteString("teams:\n" + good)
+			first := true
+			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
+				"model", "language", "security_scan", "name", "model: m\n    model"} {
+				v, ok := kv[k]
+				if !ok {
+					continue
+				}
+				if first {
+					b.WriteString("  - ")
+					first = false
+				} else {
+					b.WriteString("    ")
+				}
+				b.WriteString(k + ": " + v + "\n")
+			}
+			env := map[string]string{"EMPTY": " "}
+			for k, v := range validEnv {
+				env[k] = v
+			}
+			teams, disabled, err := LoadTeams(writeTeams(t, b.String()), mapLookup(env))
+			if err != nil {
+				t.Fatalf("file error: %v", err)
+			}
+			if len(teams) != 1 || teams[0].Slug != "good" {
+				t.Errorf("enabled = %v, want only good", teams)
+			}
+			if len(disabled) != 1 {
+				t.Fatalf("disabled = %v", disabled)
+			}
+			for _, reason := range disabled {
+				if !strings.Contains(reason, tc.want) {
+					t.Errorf("reason %q, want %q", reason, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestOSLookup(t *testing.T) {
+	t.Setenv("MALONEY_TEST_VAR", "x")
+	if v, ok := OSLookup("MALONEY_TEST_VAR"); !ok || v != "x" {
+		t.Errorf("OSLookup = %q, %v", v, ok)
+	}
+}

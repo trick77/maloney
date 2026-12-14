@@ -1,0 +1,152 @@
+// Package config is the two-layer configuration: the instance environment
+// (BACKEND_*: where the process listens, where it keeps its state, the scan
+// budget) and teams.yaml (one block per team, secrets referenced by env var
+// name, never written into the file).
+//
+// An instance env fault aborts startup, every fault reported at once and
+// named by its variable. A file-level teams.yaml fault (missing, unparseable,
+// no teams, duplicate slug, two teams claiming the same repo) aborts too. A
+// fault inside one team's block disables that team only, reason logged with
+// team=<slug>; the instance still boots.
+package config
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	kitenv "github.com/trick77/ship/kit/env"
+	"github.com/trick77/ship/kit/logging"
+)
+
+// Env variable names: the whole instance surface.
+const (
+	EnvAddr              = "BACKEND_ADDR"
+	EnvLogLevel          = "BACKEND_LOG_LEVEL"
+	EnvDataDir           = "BACKEND_DATA_DIR"
+	EnvTeamsConfig       = "BACKEND_TEAMS_CONFIG"
+	EnvScanDayStart      = "BACKEND_SCAN_DAY_START"
+	EnvScanMaxCalls      = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
+	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
+	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
+	DefaultAddr          = ":8080"
+	DefaultDataDir       = "/data"
+	DefaultTeamsConfig   = "teams.yaml"
+	DefaultScanDayStart  = "02:00"
+	DefaultScanMaxCalls  = 3
+	DefaultChunkTokens   = 150000
+	DefaultCloneMaxBytes = 2 << 30 // 2 GiB
+)
+
+// DBFile is the SQLite file's name inside the data dir.
+const DBFile = "maloney.db"
+
+// Scan is the instance's daily per-team scan budget. Whether a team scans
+// at all is Team.SecurityScan.
+type Scan struct {
+	// DayStartHour and DayStartMinute are when the scan day begins, in the
+	// process's local time (TZ).
+	DayStartHour, DayStartMinute int
+	// MaxCallsPerDay is the model calls per team and scan day.
+	MaxCallsPerDay int
+	// ChunkTokens is the repository content per scan call.
+	ChunkTokens int
+	// CloneMaxBytes is the largest clone kept on disk; a repo over it is
+	// skipped with a fixed status.
+	CloneMaxBytes int64
+}
+
+// Config is the instance layer plus every resolved team.
+type Config struct {
+	Addr     string
+	LogLevel string
+	// DataDir holds the SQLite file and the clones.
+	DataDir   string
+	TeamsPath string
+	Scan      Scan
+	// Teams are the enabled teams in file order; Disabled the rest by slug,
+	// with the reason. A slug is in exactly one of the two.
+	Teams    []*Team
+	Disabled map[string]string
+}
+
+// DBPath is the SQLite file inside the data dir.
+func (c *Config) DBPath() string { return filepath.Join(c.DataDir, DBFile) }
+
+// dayStartRE is a strict 24h HH:MM: two digits each side.
+var dayStartRE = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+
+// positive is an int with a floor of 1: a zero budget or chunk would boot
+// clean and then never scan anything.
+func positive(r *kitenv.Reader, name string, def int) int {
+	v := r.Int(name, def)
+	if v < 1 {
+		r.Fail("%s: must be a positive integer, got %d", name, v)
+	}
+	return v
+}
+
+// setEmpty reports a variable set to blank. kit's reader takes blank as
+// unset (the default); for the scan day start blank is a typo, not a choice.
+func setEmpty(lookup func(string) (string, bool), name string) bool {
+	v, ok := lookup(name)
+	return ok && strings.TrimSpace(v) == ""
+}
+
+// LoadEnv reads the instance layer from lookup (os.LookupEnv in production).
+// Every fault is collected and reported at once.
+func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
+	r := kitenv.New(func(name string) string { v, _ := lookup(name); return v })
+	c := &Config{
+		Addr:      r.String(EnvAddr, DefaultAddr),
+		LogLevel:  r.String(EnvLogLevel, "info"),
+		DataDir:   r.String(EnvDataDir, DefaultDataDir),
+		TeamsPath: r.String(EnvTeamsConfig, DefaultTeamsConfig),
+		Scan: Scan{
+			MaxCallsPerDay: positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
+			ChunkTokens:    positive(r, EnvScanChunkTokens, DefaultChunkTokens),
+			CloneMaxBytes:  int64(positive(r, EnvCloneMaxBytes, DefaultCloneMaxBytes)),
+		},
+		Disabled: map[string]string{},
+	}
+	if _, _, err := net.SplitHostPort(c.Addr); err != nil {
+		r.Fail("%s: must be host:port or :port, got %q", EnvAddr, c.Addr)
+	}
+	if _, err := logging.ParseLevel(c.LogLevel); err != nil {
+		r.Fail("%s: %v", EnvLogLevel, err)
+	}
+	start := r.String(EnvScanDayStart, DefaultScanDayStart)
+	if setEmpty(lookup, EnvScanDayStart) {
+		start = ""
+	}
+	if m := dayStartRE.FindStringSubmatch(start); m == nil {
+		r.Fail("%s: must be HH:MM (24h), got %q", EnvScanDayStart, start)
+	} else {
+		c.Scan.DayStartHour, _ = strconv.Atoi(m[1])
+		c.Scan.DayStartMinute, _ = strconv.Atoi(m[2])
+	}
+	if err := r.Err(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.
+func Load(lookup func(string) (string, bool)) (*Config, error) {
+	c, err := LoadEnv(lookup)
+	if err != nil {
+		return nil, err
+	}
+	teams, disabled, err := LoadTeams(c.TeamsPath, lookup)
+	if err != nil {
+		return nil, err
+	}
+	c.Teams, c.Disabled = teams, disabled
+	return c, nil
+}
+
+// OSLookup is os.LookupEnv, the production lookup.
+func OSLookup(name string) (string, bool) { return os.LookupEnv(name) }

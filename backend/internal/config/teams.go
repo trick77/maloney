@@ -1,0 +1,499 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Lang is the language of the finding texts a team gets.
+type Lang string
+
+// The two languages maloney writes.
+const (
+	DE Lang = "de"
+	EN Lang = "en"
+)
+
+// DefaultLang is a team's language when its block names none.
+const DefaultLang = DE
+
+// TeamSlugRE is the slug format; the webhook path segment, the DB key and
+// the log field are all this string.
+var TeamSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// Bitbucket is the server and the account one team's scans run as.
+type Bitbucket struct {
+	// BaseURL has no trailing slash, no userinfo, no query.
+	BaseURL string
+	Token   string
+	// Username is the account's slug: the bot that opens the report PR and
+	// answers on it. Not a secret, so written into teams.yaml as is.
+	Username string
+}
+
+// ProjectScope is a Bitbucket project a team owns, optionally narrowed to
+// some repos (nil = the whole project).
+type ProjectScope struct {
+	Key   string
+	Repos []string
+}
+
+// Team is a fully resolved team: secrets read, defaults applied.
+type Team struct {
+	Slug     string
+	Projects []ProjectScope
+	// ExcludeRepos are repo slug globs carved out of a whole-project claim.
+	ExcludeRepos  []string
+	Bitbucket     Bitbucket
+	WebhookSecret string
+	// Model is an llmwire profile id.
+	Model    string
+	Language Lang
+	// SecurityScan is the daily scan switch, off unless the block sets it.
+	SecurityScan bool
+}
+
+// TeamsFileError means teams.yaml as a whole is unusable and startup aborts.
+type TeamsFileError struct{ Msg string }
+
+func (e *TeamsFileError) Error() string { return e.Msg }
+
+// TeamError means one team's block is unusable and that team is disabled.
+type TeamError struct{ Msg string }
+
+func (e *TeamError) Error() string { return e.Msg }
+
+func fileErrorf(format string, args ...any) error {
+	return &TeamsFileError{Msg: fmt.Sprintf(format, args...)}
+}
+
+func teamErrorf(format string, args ...any) error {
+	return &TeamError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// readTeamsFile parses teams.yaml into raw block nodes.
+func readTeamsFile(path string) ([]*yaml.Node, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: operator configuration, not request data
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fileErrorf("teams file %s not found: set %s to a teams.yaml", path, EnvTeamsConfig)
+		}
+		// e.g. a directory: a compose bind mount of a missing host file
+		// creates a directory in its place.
+		return nil, fileErrorf("teams file %s cannot be read: %v", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fileErrorf("teams file %s is not valid YAML: %v", path, err)
+	}
+	root := &doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil, fileErrorf("teams file %s must be a mapping with a top-level `teams:` list", path)
+	}
+	var e blockErrors
+	e.checkKeys(root, "", "teams")
+	if len(e.list) > 0 {
+		return nil, fileErrorf("teams file %s: %s", path, strings.Join(e.list, "; "))
+	}
+	teams := mappingGet(root, "teams")
+	if teams == nil {
+		return nil, fileErrorf("teams file %s must be a mapping with a top-level `teams:` list", path)
+	}
+	if teams.Kind != yaml.SequenceNode || len(teams.Content) == 0 {
+		return nil, fileErrorf("teams file %s: `teams:` must be a non-empty list", path)
+	}
+	for i, item := range teams.Content {
+		if item.Kind != yaml.MappingNode {
+			return nil, fileErrorf("teams file %s: teams[%d] must be a mapping", path, i)
+		}
+	}
+	return teams.Content, nil
+}
+
+func mappingGet(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// rawScalar is the block's value under key as written, "" when absent or not
+// a scalar. The slug is read this way so a team failing validation is still
+// logged under its own name.
+func rawScalar(block *yaml.Node, key string) string {
+	n := mappingGet(block, key)
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return n.Value
+}
+
+// LoadTeams resolves every team in the file: the enabled teams in file
+// order, and the disabled ones by slug with the reason. Every disabled team
+// is logged as `team_disabled team=<slug> reason=...` with the team bound.
+func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, error) {
+	blocks, err := readTeamsFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	counts := map[string]int{}
+	for _, b := range blocks {
+		if s := rawScalar(b, "slug"); s != "" {
+			counts[s]++
+		}
+	}
+	var dupes []string
+	for s, n := range counts {
+		if n > 1 {
+			dupes = append(dupes, s)
+		}
+	}
+	if len(dupes) > 0 {
+		sort.Strings(dupes)
+		return nil, nil, fileErrorf("teams file %s: duplicate slug(s) %v", path, dupes)
+	}
+
+	var enabled []*Team
+	disabled := map[string]string{}
+	var disabledOrder []string
+	for i, b := range blocks {
+		slug := rawScalar(b, "slug")
+		if slug == "" {
+			slug = fmt.Sprintf("teams[%d]", i)
+		}
+		team, err := ResolveTeam(b, lookup)
+		if err != nil {
+			disabled[slug] = err.Error()
+			disabledOrder = append(disabledOrder, slug)
+			continue
+		}
+		enabled = append(enabled, team)
+	}
+	if err := checkOverlap(enabled); err != nil {
+		return nil, nil, fileErrorf("teams file %s: %v", path, err)
+	}
+	for _, slug := range disabledOrder {
+		// Bound, not just in the message: the log pipeline extracts team.
+		slog.Error("team_disabled team="+slug+" reason="+disabled[slug], "team", slug)
+	}
+	return enabled, disabled, nil
+}
+
+// checkOverlap refuses two teams claiming the same repo on the same server:
+// both would scan it and open a report PR in it, and a mute answered in one
+// PR would not reach the other. The fault has no single owner, so it is the
+// file's.
+func checkOverlap(teams []*Team) error {
+	for i, a := range teams {
+		for _, b := range teams[i+1:] {
+			if a.Bitbucket.BaseURL != b.Bitbucket.BaseURL {
+				continue
+			}
+			for _, pa := range a.Projects {
+				for _, pb := range b.Projects {
+					if what := overlap(pa, pb); what != "" {
+						return fmt.Errorf("teams %s and %s both claim %s", a.Slug, b.Slug, what)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// overlap names what two scopes share, "" for nothing. Project keys compare
+// case-insensitively, as Bitbucket's do.
+func overlap(a, b ProjectScope) string {
+	if !strings.EqualFold(a.Key, b.Key) {
+		return ""
+	}
+	switch {
+	case a.Repos == nil || b.Repos == nil:
+		return "project " + a.Key
+	default:
+		for _, r := range a.Repos {
+			if slices.Contains(b.Repos, r) {
+				return a.Key + "/" + r
+			}
+		}
+	}
+	return ""
+}
+
+// --- block validation --------------------------------------------------------
+//
+// Strict: an unknown or duplicate key disables the team, so a knob in the
+// wrong place or a typo is loud rather than silently ignored.
+
+type teamBlock struct {
+	slug             string
+	projects         []ProjectScope
+	excludeRepos     []string
+	bitbucketURL     string
+	tokenEnv         string
+	username         string
+	webhookSecretEnv string
+	model            string
+	language         Lang
+	securityScan     bool
+}
+
+type blockErrors struct{ list []string }
+
+func (b *blockErrors) add(path, msg string) { b.list = append(b.list, path+": "+msg) }
+
+// checkKeys refuses unknown and duplicate keys under path. yaml.v3 keeps a
+// duplicate mapping key in the node tree without complaint; left alone, one
+// occurrence would silently win.
+func (b *blockErrors) checkKeys(m *yaml.Node, path string, allowed ...string) {
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i].Value
+		switch {
+		case seen[k]:
+			b.add(joinPath(path, k), "Duplicate key")
+		case !slices.Contains(allowed, k):
+			b.add(joinPath(path, k), "Extra inputs are not permitted")
+		}
+		seen[k] = true
+	}
+}
+
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+// scalar is the key's scalar value; a missing required key or a non-scalar
+// is an error.
+func (b *blockErrors) scalar(m *yaml.Node, path, key string, required bool) (string, bool) {
+	n := mappingGet(m, key)
+	if n == nil {
+		if required {
+			b.add(joinPath(path, key), "Field required")
+		}
+		return "", false
+	}
+	if n.Kind != yaml.ScalarNode {
+		b.add(joinPath(path, key), "Input should be a valid string")
+		return "", false
+	}
+	return n.Value, true
+}
+
+// nonEmpty is a required scalar that must not be blank, trimmed.
+func (b *blockErrors) nonEmpty(m *yaml.Node, path, key string) string {
+	v, ok := b.scalar(m, path, key, true)
+	if !ok {
+		return ""
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		b.add(joinPath(path, key), "Value error, must be non-empty")
+	}
+	return v
+}
+
+// stringList is the key's list of strings, nil when absent; blank entries
+// are an error, not dropped.
+func (b *blockErrors) stringList(m *yaml.Node, path, key string) []string {
+	n := mappingGet(m, key)
+	if n == nil {
+		return nil
+	}
+	var v []string
+	if n.Kind != yaml.SequenceNode || n.Decode(&v) != nil {
+		b.add(joinPath(path, key), "Input should be a valid list")
+		return nil
+	}
+	out := make([]string, 0, len(v))
+	for i, s := range v {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			b.add(fmt.Sprintf("%s.%d", joinPath(path, key), i), "Value error, must be non-empty")
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (b *blockErrors) mapping(m *yaml.Node, key string, required bool) *yaml.Node {
+	n := mappingGet(m, key)
+	if n == nil {
+		if required {
+			b.add(key, "Field required")
+		}
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		b.add(key, "Input should be a valid dictionary")
+		return nil
+	}
+	return n
+}
+
+func parseBlock(m *yaml.Node) (*teamBlock, error) {
+	var e blockErrors
+	tb := &teamBlock{language: DefaultLang}
+	e.checkKeys(m, "", "slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
+		"model", "language", "security_scan")
+
+	if slug, ok := e.scalar(m, "", "slug", true); ok {
+		if !TeamSlugRE.MatchString(slug) {
+			e.add("slug", fmt.Sprintf("Value error, slug '%s' must match %s", slug, TeamSlugRE.String()))
+		}
+		tb.slug = slug
+	}
+
+	tb.projects = e.projects(m)
+	tb.excludeRepos = e.stringList(m, "", "exclude_repos")
+
+	if bb := e.mapping(m, "bitbucket", true); bb != nil {
+		e.checkKeys(bb, "bitbucket", "url", "token_env", "username")
+		tb.bitbucketURL = e.nonEmpty(bb, "bitbucket", "url")
+		tb.tokenEnv = e.nonEmpty(bb, "bitbucket", "token_env")
+		tb.username = e.nonEmpty(bb, "bitbucket", "username")
+	}
+	tb.webhookSecretEnv = e.nonEmpty(m, "", "webhook_secret_env")
+	tb.model = e.nonEmpty(m, "", "model")
+
+	if v, ok := e.scalar(m, "", "language", false); ok {
+		switch l := Lang(strings.ToLower(strings.TrimSpace(v))); l {
+		case DE, EN:
+			tb.language = l
+		default:
+			e.add("language", "Input should be 'de' or 'en'")
+		}
+	}
+	if n := mappingGet(m, "security_scan"); n != nil {
+		if n.Kind != yaml.ScalarNode || n.Decode(&tb.securityScan) != nil {
+			e.add("security_scan", "Input should be a valid boolean")
+		}
+	}
+
+	if len(e.list) > 0 {
+		return nil, &TeamError{Msg: strings.Join(e.list, "; ")}
+	}
+	return tb, nil
+}
+
+// projects parses the required, non-empty projects list: a team that claims
+// nothing would scan nothing.
+func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
+	pn := mappingGet(m, "projects")
+	if pn == nil {
+		b.add("projects", "Field required")
+		return nil
+	}
+	if pn.Kind != yaml.SequenceNode {
+		b.add("projects", "Input should be a valid list")
+		return nil
+	}
+	if len(pn.Content) == 0 {
+		b.add("projects", "Value error, must list at least one project")
+		return nil
+	}
+	out := []ProjectScope{}
+	for i, item := range pn.Content {
+		path := fmt.Sprintf("projects.%d", i)
+		if item.Kind != yaml.MappingNode {
+			b.add(path, "Input should be a valid dictionary")
+			continue
+		}
+		b.checkKeys(item, path, "key", "repos")
+		scope := ProjectScope{Key: b.nonEmpty(item, path, "key")}
+		if repos := b.stringList(item, path, "repos"); repos != nil {
+			if len(repos) == 0 {
+				b.add(path+".repos", "Value error, repos must list at least one slug when present")
+			}
+			scope.Repos = repos
+		}
+		out = append(out, scope)
+	}
+	return out
+}
+
+// baseURL validates the Bitbucket base URL: http(s), a host, nothing that
+// would carry a credential or change the path the API is joined onto.
+func baseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", teamErrorf("bitbucket.url: not a URL")
+	}
+	switch {
+	case u.Scheme != "https" && u.Scheme != "http":
+		return "", teamErrorf("bitbucket.url: scheme must be http or https")
+	case u.Host == "":
+		return "", teamErrorf("bitbucket.url: host required")
+	case u.User != nil:
+		return "", teamErrorf("bitbucket.url: must not carry userinfo")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
+		return "", teamErrorf("bitbucket.url: must not carry a query or fragment")
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// secretFromEnv resolves a *_env reference. Unset or blank is refused: an
+// empty token or webhook secret is a misconfiguration, never a value.
+func secretFromEnv(field, variable string, lookup func(string) (string, bool)) (string, error) {
+	value, ok := lookup(variable)
+	if !ok {
+		return "", teamErrorf("%s: environment variable %s is not set", field, variable)
+	}
+	if strings.TrimSpace(value) == "" {
+		return "", teamErrorf("%s: environment variable %s is empty", field, variable)
+	}
+	return value, nil
+}
+
+// ResolveTeam turns one raw block into a Team with its secrets read. Any
+// fault is a TeamError; the caller disables the team and goes on.
+func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, error) {
+	tb, err := parseBlock(block)
+	if err != nil {
+		return nil, err
+	}
+	base, err := baseURL(tb.bitbucketURL)
+	if err != nil {
+		return nil, err
+	}
+	token, err := secretFromEnv("bitbucket.token_env", tb.tokenEnv, lookup)
+	if err != nil {
+		return nil, err
+	}
+	webhookSecret, err := secretFromEnv("webhook_secret_env", tb.webhookSecretEnv, lookup)
+	if err != nil {
+		return nil, err
+	}
+	exclude := tb.excludeRepos
+	if exclude == nil {
+		exclude = []string{}
+	}
+	return &Team{
+		Slug:          tb.slug,
+		Projects:      tb.projects,
+		ExcludeRepos:  exclude,
+		Bitbucket:     Bitbucket{BaseURL: base, Token: token, Username: tb.username},
+		WebhookSecret: webhookSecret,
+		Model:         tb.model,
+		Language:      tb.language,
+		SecurityScan:  tb.securityScan,
+	}, nil
+}

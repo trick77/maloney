@@ -162,6 +162,10 @@ type quotedLine struct {
 // blank lines and the model's own notes: an annotation (isAnnotation) that
 // matches nothing, an elision between quoted lines or a note like "// close
 // is missing here". It is not code, so it proves nothing either way.
+//
+// A line that is nothing but a copied gutter or diff marker (`+`, `-`,
+// `   12  `) and matches nothing as written is left out the same way: it
+// quotes no code.
 func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 	var out []quotedLine
 	for _, e := range evidence {
@@ -169,7 +173,7 @@ func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 			continue
 		}
 		form, h, found := matchEvidence(e, fa)
-		if !found && isAnnotation(e) {
+		if !found && (isAnnotation(e) || markerOnly(e)) {
 			continue
 		}
 		out = append(out, quotedLine{text: e, form: form, hash: h, found: found})
@@ -182,7 +186,9 @@ func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 // whitespace. The quote as given is tried first, then with a copied gutter
 // or a leading diff marker taken off (code can itself start with `+`, `-`
 // or a digit, so a stripped form is only a fallback), then with a comment
-// marker put back on, and last unwrapped from a string literal.
+// marker put back on, and last unwrapped from a string literal. A form that
+// is blank once normalised is never tried: its hash is every blank line's,
+// so a lone `+` or a bare gutter would match any file with an empty line.
 func matchEvidence(quote string, fa FileIndex) (string, uint64, bool) {
 	candidates := evidenceForms(quote)
 	// Last, the quote wrapped as a string literal, `"// Deliver …"`: two doc
@@ -195,6 +201,9 @@ func matchEvidence(quote string, fa FileIndex) (string, uint64, bool) {
 		candidates = append(candidates, strippedForms(inner)...)
 	}
 	for _, c := range candidates {
+		if normalize(c) == "" {
+			continue
+		}
 		h := hashLine(c)
 		if len(linesWithHash(h, fa.Shown)) > 0 {
 			return c, h, true
@@ -228,6 +237,12 @@ func strippedForms(quote string) []string {
 		candidates = append(candidates, t[1:])
 	}
 	return candidates
+}
+
+// markerOnly reports a quote that strippedForms leaves blank: a copied gutter
+// or diff marker with no code behind it.
+func markerOnly(quote string) bool {
+	return slices.ContainsFunc(strippedForms(quote)[1:], func(f string) bool { return normalize(f) == "" })
 }
 
 // unwrapQuoted takes a quote out of the double quotes the model wrapped it

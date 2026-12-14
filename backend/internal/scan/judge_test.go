@@ -69,6 +69,19 @@ func TestCheckVerdictsProofInAnyFile(t *testing.T) {
 	}
 }
 
+// A proof of bare diff markers or gutters quotes no line, though stripped it
+// would hash like a blank one: the critical verdict is lowered.
+func TestCheckVerdictsMarkerOnlyProof(t *testing.T) {
+	for _, proof := range [][]string{{"-"}, {"+", "    2  "}} {
+		got := CheckVerdicts([]Candidate{{ID: 1}}, []JudgeVerdict{
+			{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: proof},
+		}, scanIdx())
+		if got[0].Verdict != VerdictNotCritical || got[0].Reason != ReasonProofNotFound {
+			t.Errorf("proof %q: got %+v, want not_critical/%s", proof, got[0], ReasonProofNotFound)
+		}
+	}
+}
+
 func TestJudgePaths(t *testing.T) {
 	c := func(id int, file string) Candidate { return Candidate{ID: id, Finding: Finding{File: file}} }
 	paths, in, left := judgePaths([]Candidate{c(1, "a"), c(2, "b"), c(3, "a"), c(4, "c"), c(5, "b")}, 2)

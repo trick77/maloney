@@ -2,6 +2,7 @@ package scan
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,6 +68,11 @@ func TestValidateScanFindingsDrops(t *testing.T) {
 		"only notes":         {injection(5, "// the bug is here", "..."), DropNoEvidence},
 		"over five lines":    {injection(5, sqlLine, "}", "package app", "}", "}", "}"), DropNoEvidence},
 		"evidence not found": {injection(5, sqlLine, "os.Exit(1)"), DropEvidenceNotFound},
+		// A bare diff marker or gutter quotes no code, though stripped it
+		// would hash like the blank lines 2 and 7.
+		"only a minus":  {injection(5, "-"), DropNoEvidence},
+		"only a plus":   {injection(5, "+ "), DropNoEvidence},
+		"only a gutter": {injection(5, "    2  "), DropNoEvidence},
 		// The quote is real but in another file: the scan has no
 		// cross-file evidence.
 		"evidence in another file": {injection(5, "password: hunter2hunter2"), DropEvidenceNotFound},
@@ -124,6 +130,22 @@ func TestValidateScanFindingsKeeps(t *testing.T) {
 		}
 		if got := v.Kept[0].Evidence; len(got) != 1 || strings.TrimSpace(got[0]) != sqlLine {
 			t.Errorf("evidence = %q, want the matched line alone", got)
+		}
+	})
+
+	// A bare marker beside a real line is left out like a note: the finding
+	// stands on the real line alone.
+	t.Run("real line and a bare marker", func(t *testing.T) {
+		v := ValidateScanFindings([]Finding{injection(5, sqlLine, "-", "    7  ")}, scanIdx())
+		if len(v.Kept) != 1 {
+			t.Fatalf("got %+v", v)
+		}
+		k := v.Kept[0]
+		if len(k.Evidence) != 1 || strings.TrimSpace(k.Evidence[0]) != sqlLine {
+			t.Errorf("evidence = %q, want the real line alone", k.Evidence)
+		}
+		if got, want := EvidenceHashes(k), EvidenceHashes(injection(5, sqlLine)); len(got) == 0 || !slices.Equal(got, want) {
+			t.Errorf("EvidenceHashes = %v, want %v", got, want)
 		}
 	})
 
@@ -206,6 +228,16 @@ func TestMatcherForms(t *testing.T) {
 	q := quotedLines([]string{"", "\texec(cmd)", "// close is missing here", "nowhere()"}, fa)
 	if len(q) != 2 || !q[0].found || q[1].found || q[1].text != "nowhere()" {
 		t.Errorf("quoted = %+v", q)
+	}
+	// Blank once stripped: no match, though the file has blank lines.
+	blanks := scanIdx()["app.go"]
+	for _, quote := range []string{"-", "+", " + ", "    2  ", "   7 +", `"-"`} {
+		if _, _, found := matchEvidence(quote, blanks); found {
+			t.Errorf("%q matched a blank line", quote)
+		}
+	}
+	if _, _, found := matchEvidence("}", blanks); !found {
+		t.Error("a real line no longer matches")
 	}
 	if s, ok := unwrapQuoted(`"bad \q escape"`); !ok || s != `bad \q escape` {
 		t.Errorf("unwrap = %q, %v", s, ok)

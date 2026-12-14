@@ -180,7 +180,7 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.PublicURL == "" {
 		httpx.WriteError(w, http.StatusServiceUnavailable,
-			config.EnvPublicURL+" is not set on this instance; onboarding is disabled")
+			config.EnvPublicFQDN+" is not set on this instance; onboarding is disabled")
 		return
 	}
 

@@ -221,7 +221,7 @@ func TestOnboardStatusCodes(t *testing.T) {
 		{name: "auth before public URL", auth: "Bearer wrong", token: "t", body: `{}`, publicURL: "-",
 			want: http.StatusUnauthorized},
 		{name: "public URL unset", token: "t", body: `{}`, publicURL: "-", want: http.StatusServiceUnavailable,
-			msg: "BACKEND_PUBLIC_URL is not set on this instance; onboarding is disabled"},
+			msg: "BACKEND_PUBLIC_FQDN is not set on this instance; onboarding is disabled"},
 		{name: "no caller token", body: `{}`, want: http.StatusUnauthorized,
 			msg: "X-Bitbucket-Token: <your Bitbucket HTTP access token with project admin> required"},
 		{name: "empty body", token: "t", body: ``, want: http.StatusBadRequest,

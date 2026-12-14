@@ -165,6 +165,29 @@ func TestClaimOverlapAbortsBoot(t *testing.T) {
 	}
 }
 
+// A claim left on a team's old Bitbucket server is inert: the boot logs it
+// once per team with the count and the old server's host, and does not
+// abort although another team's teams.yaml holds the same key on the new
+// server.
+func TestInertClaimsLoggedAtBoot(t *testing.T) {
+	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"), team("beta", "mimo-v2.6-pro", config.ProjectScope{Key: "PAY"}))
+	a := newApp(t, cfg, &logBuf{})
+	if _, err := store.NewClaims(a.DB).AddClaims(t.Context(), "alpha", "https://old.example.invalid",
+		[]config.ProjectScope{{Key: "PAY"}, {Key: "CORE", Repos: []string{"api"}}}, "team:alpha"); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Close()
+
+	var logs logBuf
+	newApp(t, cfg, &logs)
+	got := logs.String()
+	if strings.Count(got, "claims_inert") != 1 || !strings.Contains(got, "team=alpha") ||
+		!strings.Contains(got, "count=2") || !strings.Contains(got, "server=old.example.invalid") ||
+		strings.Contains(got, "https://old") {
+		t.Errorf("log = %s", got)
+	}
+}
+
 // A team disabled for its model still holds its teams.yaml projects: another
 // team's claim on them is refused, as the boot check would refuse it at the
 // next start. The disabled team itself stays unservable.

@@ -324,7 +324,7 @@ func (f *fakeStore) RemoveClaims(_ context.Context, teamSlug string, scopes []co
 	return out, nil
 }
 
-func (f *fakeStore) ListClaims(_ context.Context, teamSlug string) ([]config.ProjectScope, error) {
+func (f *fakeStore) ClaimsOn(_ context.Context, teamSlug, srv string) ([]config.ProjectScope, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listErr != nil {
@@ -332,7 +332,7 @@ func (f *fakeStore) ListClaims(_ context.Context, teamSlug string) ([]config.Pro
 	}
 	var scopes []config.ProjectScope
 	for _, row := range f.rows {
-		if row.team != teamSlug {
+		if row.team != teamSlug || row.server != srv {
 			continue
 		}
 		s := config.ProjectScope{Key: row.project}

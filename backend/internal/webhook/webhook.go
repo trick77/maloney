@@ -75,7 +75,7 @@ func Clients(log *slog.Logger) ClientFactory {
 
 // ClaimLister is the store's view of a team's claims (store.Claims).
 type ClaimLister interface {
-	ListClaims(ctx context.Context, teamSlug string) ([]config.ProjectScope, error)
+	ClaimsOn(ctx context.Context, teamSlug, server string) ([]config.ProjectScope, error)
 }
 
 // Deps is what Handler needs.
@@ -384,11 +384,11 @@ func (d Deps) lookup(slug string) *config.Team {
 }
 
 // holds reports whether the team holds the repo through teams.yaml or a
-// claim. Project keys and repo slugs compare without case, as Bitbucket's do;
-// exclude_repos is not applied: a report PR opened before a pattern was set
-// must still be recorded closed.
+// claim on its current server. Project keys and repo slugs compare without
+// case, as Bitbucket's do; exclude_repos is not applied: a report PR opened
+// before a pattern was set must still be recorded closed.
 func (d Deps) holds(ctx context.Context, team *config.Team, project, repo string) (bool, error) {
-	claims, err := d.Claims.ListClaims(ctx, team.Slug)
+	claims, err := d.Claims.ClaimsOn(ctx, team.Slug, team.Bitbucket.BaseURL)
 	if err != nil {
 		return false, fmt.Errorf("list claims: %w", err)
 	}

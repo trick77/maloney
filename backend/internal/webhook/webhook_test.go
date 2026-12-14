@@ -457,6 +457,17 @@ func TestWrongTeamRepo(t *testing.T) {
 	}
 }
 
+// A claim the team made on another Bitbucket server holds nothing on its
+// current one: the same key there is another project.
+func TestClaimOnAnotherServerHoldsNothing(t *testing.T) {
+	h := newHarness(t, nil)
+	if _, err := store.NewClaims(h.db).AddClaims(t.Context(), testSlug, "https://old.test",
+		[]config.ProjectScope{{Key: "OLD"}}, "team:"+testSlug); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, h.signed(t, payloadJSON(EventMerged, "OLD", "svc", "")), 200, ignore("repository not held by this team"))
+}
+
 // The project key compares without case for ownership; the store is asked
 // with the payload's spelling, Bitbucket's own.
 func TestProjectKeyCase(t *testing.T) {

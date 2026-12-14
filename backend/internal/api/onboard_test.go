@@ -120,7 +120,8 @@ func (m *memClaims) RemoveClaims(_ context.Context, team string, scopes []config
 	return out, nil
 }
 
-func (m *memClaims) ListClaims(_ context.Context, team string) ([]config.ProjectScope, error) {
+// ClaimsOn ignores the server: every team here is on testServer.
+func (m *memClaims) ClaimsOn(_ context.Context, team, _ string) ([]config.ProjectScope, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.listErr != nil {

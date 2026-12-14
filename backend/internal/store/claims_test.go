@@ -158,6 +158,27 @@ func TestListClaimsOrder(t *testing.T) {
 	}
 }
 
+// ClaimsOn returns only the claims made on the given server: one made on the
+// team's old server is inert on its new one.
+func TestClaimsOnOneServer(t *testing.T) {
+	c := NewClaims(openTestDB(t))
+	mustAdd(t, c, "a", srvA, whole("CORE"), repos("PAY", "r1"))
+	mustAdd(t, c, "a", srvB, whole("WEB"), repos("PAY", "r2"))
+	mustAdd(t, c, "z", srvB, whole("Z"))
+	for srv, want := range map[string][]config.ProjectScope{
+		srvA: {whole("CORE"), repos("PAY", "r1")},
+		srvB: {whole("WEB"), repos("PAY", "r2")},
+	} {
+		got, err := c.ClaimsOn(t.Context(), "a", srv)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ClaimsOn(%s) = %+v, %v; want %+v", srv, got, err, want)
+		}
+	}
+	if got, err := c.ClaimsOn(t.Context(), "a", "https://bitbucket-c.test"); err != nil || got != nil {
+		t.Errorf("no claims there = %+v, %v", got, err)
+	}
+}
+
 func TestRemoveClaims(t *testing.T) {
 	c := NewClaims(openTestDB(t))
 	mustAdd(t, c, "a", srvA, repos("PAY", "r1", "r2", "r3"), whole("CORE"))

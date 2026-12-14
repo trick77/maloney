@@ -189,11 +189,27 @@ func targetKeys(rows *sql.Rows) ([]string, error) {
 	return out, rows.Err()
 }
 
-// ListClaims returns the team's claims on any server: whole projects first,
-// then repo claims grouped per project, both in first-claimed order.
+// ClaimsOn returns the team's claims on server, the team's current
+// bitbucket.url: whole projects first, then repo claims grouped per project,
+// both in first-claimed order. A claim made on another server is inert: a
+// project key is unique per server only, so after the team's url changed the
+// same key names another project there, one the team never proved admin on.
+func (c *Claims) ClaimsOn(ctx context.Context, teamSlug, server string) ([]config.ProjectScope, error) {
+	return c.list(ctx, `SELECT project_key, repo_slug FROM claims WHERE team_slug = ? AND server = ? ORDER BY id`,
+		teamSlug, server)
+}
+
+// ListClaims returns the team's claims on any server, as ClaimsOn orders
+// them. It ignores the server the claim was proven on: callers that act on
+// the claims go through ClaimsOn with the team's current url.
 func (c *Claims) ListClaims(ctx context.Context, teamSlug string) ([]config.ProjectScope, error) {
-	rows, err := c.DB.QueryContext(ctx, `
-		SELECT project_key, repo_slug FROM claims WHERE team_slug = ? ORDER BY id`, teamSlug)
+	return c.list(ctx, `SELECT project_key, repo_slug FROM claims WHERE team_slug = ? ORDER BY id`, teamSlug)
+}
+
+// list reads (project_key, repo_slug) rows in claim order as ClaimsOn
+// returns them.
+func (c *Claims) list(ctx context.Context, query string, args ...any) ([]config.ProjectScope, error) {
+	rows, err := c.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}

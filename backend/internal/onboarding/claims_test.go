@@ -3,6 +3,7 @@ package onboarding
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -549,8 +550,8 @@ func TestRemoveAndUnclaimStoreFailures(t *testing.T) {
 }
 
 // A stored claim that another team's teams.yaml block holds on the claim's
-// server, or on the claiming team's current one, is reported; the team's
-// own block, a third team's server or a disjoint repo is not.
+// server is reported; the team's own block, a third team's server, a
+// disjoint repo or a claim left on the team's old server is not.
 func TestYAMLOverlaps(t *testing.T) {
 	own := newTeam(whole("OWN"))
 	other := newTeam(whole("PAY"), repos("CORE", "a"))
@@ -566,18 +567,56 @@ func TestYAMLOverlaps(t *testing.T) {
 		{Team: team, Server: "https://old.test", Project: "PAY"},
 	}
 	got := YAMLOverlaps(claims, []*config.Team{own, other, moved})
-	want := []ClaimOverlap{{Claim: claims[1], OtherTeam: "other"}, {Claim: claims[3], OtherTeam: "other"},
-		{Claim: claims[5], OtherTeam: "other"}}
+	want := []ClaimOverlap{{Claim: claims[1], OtherTeam: "other"}, {Claim: claims[3], OtherTeam: "other"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("overlaps = %+v, want %+v", got, want)
 	}
 	if s := got[0].String(); s != "team platform claims pay/r1 on https://bitbucket.test, held by team other in teams.yaml" {
 		t.Errorf("String() = %q", s)
 	}
-	// The team's url changed since it claimed: the claim counts on the new
-	// server, so it overlaps there.
+	// The team's url changed since it claimed: the claim is inert on the new
+	// server, so it overlaps nothing there.
 	stale := []StoredClaim{{Team: team, Server: "https://old.test", Project: "PAY"}}
-	if got := YAMLOverlaps(stale, []*config.Team{own, other}); len(got) != 1 || got[0].OtherTeam != "other" {
+	if got := YAMLOverlaps(stale, []*config.Team{own, other}); len(got) != 0 {
 		t.Errorf("stale-server claim = %+v", got)
+	}
+}
+
+// InertClaims counts, per team, the claims made on another server than its
+// current url, by server; a disabled team's claims (not in teams) and a
+// team's claims on its own server are not counted.
+func TestInertClaims(t *testing.T) {
+	moved := newTeam()
+	claims := []StoredClaim{
+		{Team: team, Server: server, Project: "A"},
+		{Team: team, Server: "https://old.test", Project: "B"},
+		{Team: team, Server: "https://old.test", Project: "C", Repo: "r"},
+		{Team: team, Server: "https://older.test", Project: "D"},
+		{Team: "gone", Server: "https://old.test", Project: "E"},
+	}
+	got := InertClaims(claims, []*config.Team{moved})
+	want := map[string]map[string]int{team: {"https://old.test": 2, "https://older.test": 1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("inert = %v, want %v", got, want)
+	}
+}
+
+// Claims made on another server are not the team's on its current one:
+// Effective, the claim flow's view and the remove flow all leave them out.
+func TestClaimsCountOnlyOnTheTeamsServer(t *testing.T) {
+	st := (&fakeStore{}).claimed(team, "PROJ", "a")
+	st.rows = append(st.rows, claimRow{team, "https://old.test", "CORE", "", "seed"})
+	eff, err := Effective(context.Background(), st, newTeam())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := TargetsFor(eff, nil); !slices.Equal(got, []Target{{Project: "PROJ", Repo: "a"}}) {
+		t.Errorf("targets = %v, want only the claim on the current server", got)
+	}
+	_, err = RemoveAndUnclaim(context.Background(), request(removeAdmin(), botReading(), st, newTeam(), Options{}),
+		[]config.ProjectScope{whole("CORE")})
+	var nc *NoClaim
+	if !errors.As(err, &nc) || nc.Error() != "no claim on CORE" {
+		t.Errorf("remove of an inert claim = %v, want no claim", err)
 	}
 }

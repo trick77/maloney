@@ -72,9 +72,10 @@ type ClaimStore interface {
 	// scope drops the project claim and the team's repo claims on it.
 	// Returns what was dropped.
 	RemoveClaims(ctx context.Context, teamSlug string, scopes []config.ProjectScope) ([]string, error)
-	// ListClaims returns the team's claims: whole projects first, repo claims
-	// grouped per project, both in first-claimed order.
-	ListClaims(ctx context.Context, teamSlug string) ([]config.ProjectScope, error)
+	// ClaimsOn returns the team's claims on server (its current
+	// bitbucket.url): whole projects first, repo claims grouped per project,
+	// both in first-claimed order. Claims made on another server are inert.
+	ClaimsOn(ctx context.Context, teamSlug, server string) ([]config.ProjectScope, error)
 	// PurgeScans deletes the team's scan data on the target (repoSlug "" =
 	// the whole project): its rows in scans, findings, mutes, prs and
 	// notices. calls stays: it is the cost ledger. The team guard keeps a

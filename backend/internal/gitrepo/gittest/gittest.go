@@ -5,6 +5,7 @@ package gittest
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cgi" //nolint:gosec // G504: test fixture serving git http-backend on loopback; httpoxy is fixed since Go 1.6.3
@@ -42,7 +43,17 @@ func Bin(t testing.TB) string {
 // Git runs a fixture command in dir and returns its trimmed stdout.
 func Git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...) //nolint:gosec // test fixture: argv without a shell, from the test itself
+	out, err := Run("git", dir, nil, nil, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Run is Git without a test: git (bin) in dir with stdin and env added to
+// the fixture identity, its trimmed stdout, or an error carrying stderr.
+func Run(bin, dir string, stdin []byte, env []string, args ...string) (string, error) {
+	cmd := exec.Command(bin, args...) //nolint:gosec // fixture: argv without a shell, from the caller itself
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
@@ -50,13 +61,28 @@ func Git(t testing.TB, dir string, args ...string) string {
 		"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0",
 		"GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false")
+	cmd.Env = append(cmd.Env, env...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, stderr.String())
+		return "", fmt.Errorf("git %v: %w: %s", args, err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Backend is git http-backend serving every repository under root, with
+// the handler mounted at prefix ("" or "/scm"): <prefix>/<dir>/<repo>.git.
+func Backend(bin, root, prefix string) http.Handler {
+	return &cgi.Handler{
+		Path: bin,
+		Root: prefix,
+		Args: []string{"http-backend"},
+		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull},
+	}
 }
 
 // Remote is a bare repository served by git http-backend, edited through a
@@ -95,11 +121,7 @@ func Serve(t testing.TB, opt Options) *Remote {
 	Git(t, root, "init", "-q", "--bare", "-b", "main", r.Bare)
 	Git(t, root, "init", "-q", "-b", "main", r.Work)
 
-	backend := &cgi.Handler{
-		Path: bin,
-		Args: []string{"http-backend"},
-		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull},
-	}
+	backend := Backend(bin, root, "")
 	serve := opt.Serve
 	if serve == nil {
 		serve = httptest.NewServer

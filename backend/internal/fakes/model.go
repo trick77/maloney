@@ -1,0 +1,164 @@
+package fakes
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/trick77/maloney/internal/scan"
+)
+
+var (
+	fileHead = regexp.MustCompile(`^## File: (.+)$`)
+	numbered = regexp.MustCompile(`^\s*(\d+)  (.*)$`)
+	// flawLine is what the fake model calls an SQL injection: a query
+	// string concatenated with a value.
+	flawLine = regexp.MustCompile(`"SELECT [^"]*'"\s*\+`)
+)
+
+// chat is an OpenAI-compatible /chat/completions, streaming or not. It
+// answers by response_format.json_schema.name: a fixed repo profile, a scan
+// reporting every flawLine of the shown files, a judge rating every
+// candidate critical with its evidence as proof.
+func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		writeError(w, http.StatusUnauthorized, "missing key")
+		return
+	}
+	var req struct {
+		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+		ResponseFormat struct {
+			JSONSchema struct {
+				Name string `json:"name"`
+			} `json:"json_schema"`
+		} `json:"response_format"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	var user strings.Builder
+	for _, m := range req.Messages {
+		if m.Role == "user" {
+			user.WriteString(text(m.Content))
+			user.WriteString("\n")
+		}
+	}
+	reply, err := answer(req.ResponseFormat.JSONSchema.Name, user.String())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	usage := map[string]any{"prompt_tokens": len(user.String()) / 4, "completion_tokens": len(reply) / 4,
+		"total_tokens": (len(user.String()) + len(reply)) / 4}
+	if !req.Stream {
+		writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "object": "chat.completion",
+			"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
+				"message": map[string]any{"role": "assistant", "content": reply}}},
+			"usage": usage})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	frame := func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+	frame(map[string]any{"model": req.Model, "choices": []any{map[string]any{"index": 0,
+		"delta": map[string]any{"role": "assistant", "content": reply}}}})
+	frame(map[string]any{"model": req.Model, "choices": []any{map[string]any{"index": 0,
+		"delta": map[string]any{}, "finish_reason": "stop"}}, "usage": usage})
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+// text is a message's content: a string, or the text of its parts.
+func text(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(raw, &parts)
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(p.Text)
+	}
+	return b.String()
+}
+
+func answer(schema, prompt string) (string, error) {
+	var v any
+	switch schema {
+	case scan.ProfileSchemaName:
+		v = map[string]any{"frameworks": []string{"net/http"},
+			"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": "all"},
+			"validation": []string{}, "data_stores": []string{"sql"}, "notes": "demo service"}
+	case scan.SchemaName:
+		v = map[string]any{"findings": findings(prompt)}
+	case scan.JudgeSchemaName:
+		v = map[string]any{"verdicts": verdicts(prompt), "needs": []any{}}
+	default:
+		return "", fmt.Errorf("unknown response schema %q", schema)
+	}
+	b, err := json.Marshal(v)
+	return string(b), err
+}
+
+// findings reports every flawLine of the files the scan prompt shows,
+// quoting the line as rendered.
+func findings(prompt string) []any {
+	out := []any{}
+	file := ""
+	for _, line := range strings.Split(prompt, "\n") {
+		if g := fileHead.FindStringSubmatch(line); g != nil {
+			file = g[1]
+			continue
+		}
+		g := numbered.FindStringSubmatch(line)
+		if g == nil || file == "" || !flawLine.MatchString(g[2]) {
+			continue
+		}
+		n, _ := strconv.Atoi(g[1])
+		out = append(out, map[string]any{
+			"file": file, "line": n, "end_line": n, "category": "injection",
+			"headline":    "SQL-Abfrage aus Benutzereingabe zusammengesetzt",
+			"explanation": "Der Parameter name wird ungeprueft in die SQL-Abfrage eingefuegt.",
+			"attack":      "GET /customers?name=x' OR '1'='1 liefert alle Kunden.",
+			"evidence":    []string{g[2]}, "related": []string{},
+		})
+	}
+	return out
+}
+
+// verdicts rates every candidate line of the judge prompt critical, its
+// evidence as proof.
+func verdicts(prompt string) []any {
+	out := []any{}
+	for _, line := range strings.Split(prompt, "\n") {
+		if !strings.HasPrefix(line, `{"id":`) {
+			continue
+		}
+		var c struct {
+			ID       int      `json:"id"`
+			Evidence []string `json:"evidence"`
+		}
+		if json.Unmarshal([]byte(line), &c) != nil {
+			continue
+		}
+		out = append(out, map[string]any{"id": c.ID, "verdict": scan.VerdictCritical, "reason": scan.VerdictCritical,
+			"proof": c.Evidence})
+	}
+	return out
+}

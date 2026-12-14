@@ -13,7 +13,9 @@ teams:
       token_env: PAYMENTS_BITBUCKET_TOKEN
       username: maloney             # the account the scans run as and the report PR comes from
     webhook_secret_env: PAYMENTS_WEBHOOK_SECRET
-    model: mimo-v2.6-pro            # llmwire profile id
+    model: mimo-v2.6-pro            # llmwire profile id; its client is built at boot, and a model the environment
+                                    # cannot serve (not in LLMWIRE_LITELLM_MODELS for a team key, no key at all)
+                                    # disables the team like any other fault in its block
     api_key_env: PAYMENTS_LLM_KEY   # the team's own key on the LLM gateway (its LiteLLM virtual key, so cost lands
                                     # on the team); the model must be in LLMWIRE_LITELLM_MODELS. Without it llmwire's
                                     # environment supplies the key (LLMWIRE_LITELLM_API_KEY or a vendor's key)

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +12,6 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/maloney/internal/config"
-	"github.com/trick77/maloney/internal/store"
 )
 
 const teamsYAML = `teams:
@@ -90,31 +87,6 @@ func TestServeConfigError(t *testing.T) {
 	err := serve(t.Context(), lookup(map[string]string{config.EnvScanMaxCalls: "0"}))
 	if err == nil || !strings.Contains(err.Error(), config.EnvScanMaxCalls) {
 		t.Errorf("serve = %v", err)
-	}
-}
-
-func TestHandlerReadiness(t *testing.T) {
-	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := handler(db)
-	probe := func(path string) int {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		r.RemoteAddr = "127.0.0.1:1234"
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w.Code
-	}
-	if c := probe("/readyz"); c != http.StatusOK {
-		t.Errorf("/readyz = %d, want 200", c)
-	}
-	if c := probe("/healthz"); c != http.StatusOK {
-		t.Errorf("/healthz = %d, want 200", c)
-	}
-	_ = db.Close()
-	if c := probe("/readyz"); c != http.StatusServiceUnavailable {
-		t.Errorf("/readyz with the store closed = %d, want 503", c)
 	}
 }
 

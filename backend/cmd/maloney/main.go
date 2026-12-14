@@ -11,14 +11,10 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
-	"time"
 	_ "time/tzdata" // TZ loads whatever zoneinfo the image ships, or none
 
 	"github.com/trick77/ship/kit/env"
@@ -27,14 +23,11 @@ import (
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
 
+	"github.com/trick77/maloney/internal/app"
 	"github.com/trick77/maloney/internal/config"
-	"github.com/trick77/maloney/internal/store"
 )
 
 const usage = "usage: maloney [serve|version|-healthcheck]"
-
-// shutdownTimeout bounds the drain of in-flight requests after SIGTERM.
-const shutdownTimeout = 15 * time.Second
 
 func main() {
 	os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))
@@ -76,8 +69,8 @@ func healthcheck(getenv func(string) string) int {
 	return httpx.Healthcheck(httpx.LocalURL(addr, "/readyz"))
 }
 
-// serve loads the configuration, opens and migrates the store and serves the
-// probes until ctx ends.
+// serve loads the configuration, builds the service (app.New) and serves it
+// with the daily scan until ctx ends.
 func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 	// Info until the config says otherwise: a config fault must be legible.
 	if _, err := logging.Setup(logging.Options{}); err != nil {
@@ -96,33 +89,12 @@ func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 		slog.Info("team_ready", "team", t.Slug, "security_scan", t.SecurityScan)
 	}
 
-	// 0750: the directory holds the database and, later, the clones.
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
-		return err
-	}
-	db, err := store.Open(cfg.DBPath())
+	a, err := app.New(ctx, cfg, app.Options{Lookup: lookup})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
-	if err := store.Migrate(ctx, db); err != nil {
-		return err
-	}
+	defer func() { _ = a.Close() }()
 
-	srv := httpx.NewServer(cfg.Addr, handler(db))
 	slog.Info("listening", "addr", cfg.Addr)
-	err = httpx.Serve(ctx, srv, shutdownTimeout)
-	if errors.Is(err, context.DeadlineExceeded) {
-		slog.Warn("shutdown deadline passed, open connections cut")
-		return nil
-	}
-	return err
-}
-
-// handler is the service's mux: kit's probes, readiness pinging the store.
-func handler(db *sql.DB) http.Handler {
-	mux := http.NewServeMux()
-	httpx.Health(mux, nil, httpx.Check{Name: "db", Run: db.PingContext})
-	log := slog.Default()
-	return httpx.Chain(mux, httpx.Recover(log), httpx.AccessLog(log, httpx.AccessLogOptions{}))
+	return a.Serve(ctx, httpx.NewServer(cfg.Addr, a.Handler))
 }

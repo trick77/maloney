@@ -28,6 +28,8 @@ services:
     environment:
       TZ: ${TIMEZONE:-UTC}
       TMPDIR: /tmp
+      # Inside the container; the healthcheck reads the same variable, so a
+      # change here needs only the port mapping below to follow.
       BACKEND_ADDR: ":8080"
       BACKEND_LOG_LEVEL: "${BACKEND_LOG_LEVEL:-info}"
       BACKEND_TEAMS_CONFIG: /config/teams.yaml

@@ -182,11 +182,15 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 }
 
 // endOf is the day's outcome for an error from a scan's work: a failed
-// model call (errModelFailed) ends the day as store.DayModelFailed; any
-// other error is returned and fails it.
+// model call (errModelFailed) ends the day as store.DayModelFailed, a
+// Bitbucket failure on the running scan (errBitbucketFailed) as
+// store.DayBitbucketFailed; any other error is returned and fails it.
 func endOf(err error) (string, error) {
-	if errors.Is(err, errModelFailed) {
+	switch {
+	case errors.Is(err, errModelFailed):
 		return store.DayModelFailed, nil
+	case errors.Is(err, errBitbucketFailed):
+		return store.DayBitbucketFailed, nil
 	}
 	return "", err
 }
@@ -328,7 +332,7 @@ func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, er
 // was removed and its rows purged): the scan ended, its clone is removed and
 // the day goes on.
 func (w *dayWork) vanished(ctx context.Context, scanID int64, repo gitrepo.Repo, err error) error {
-	if err == nil || ctx.Err() != nil || errors.Is(err, errModelFailed) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errModelFailed) || errors.Is(err, errBitbucketFailed) {
 		return err
 	}
 	if s, gerr := store.GetScan(ctx, w.r.d.DB, scanID); gerr != nil || s != nil {

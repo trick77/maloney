@@ -1,0 +1,66 @@
+# One maloney service. Bitbucket must reach it for the webhook (put it behind
+# your reverse proxy); the scans themselves are outbound only.
+#
+#   cp teams.example.yaml teams.yaml       # one block per team
+#   mkdir -p data && sudo chown -R 65532:65532 data
+#   docker compose up -d
+services:
+  maloney:
+    image: ghcr.io/trick77/maloney:latest
+    build:
+      context: .
+      dockerfile: backend/Containerfile
+    restart: unless-stopped
+
+    # Non-root, no capabilities, no writable rootfs: the process writes only
+    # under /data (SQLite, clones) and /tmp.
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      # SQLite needs a writable TMPDIR for its temp store; the rootfs is
+      # read-only.
+      - /tmp:size=64m
+
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+      TMPDIR: /tmp
+      BACKEND_ADDR: ":8080"
+      BACKEND_LOG_LEVEL: "${BACKEND_LOG_LEVEL:-info}"
+      BACKEND_TEAMS_CONFIG: /config/teams.yaml
+      # Empty fallbacks: config.Load treats unset and blank alike and applies
+      # its own default, so this file restates no value.
+      BACKEND_DATA_DIR: "${BACKEND_DATA_DIR:-}"
+      BACKEND_SCAN_MAX_CALLS_PER_DAY: "${BACKEND_SCAN_MAX_CALLS_PER_DAY:-}"
+      BACKEND_SCAN_CHUNK_TOKENS: "${BACKEND_SCAN_CHUNK_TOKENS:-}"
+      BACKEND_CLONE_MAX_BYTES: "${BACKEND_CLONE_MAX_BYTES:-}"
+      # Not with an empty fallback: a blank scan day start fails the boot.
+      BACKEND_SCAN_DAY_START: "${BACKEND_SCAN_DAY_START:-02:00}"
+      # Every team's secrets, by the names its teams.yaml block gives. Listed
+      # one by one, no `env_file:`: that would hand the whole .env to every
+      # service in this file.
+      PAYMENTS_BITBUCKET_TOKEN: "${PAYMENTS_BITBUCKET_TOKEN:?}"
+      PAYMENTS_WEBHOOK_SECRET: "${PAYMENTS_WEBHOOK_SECRET:?}"
+
+    healthcheck:
+      # The binary probes itself: distroless has no shell, curl or wget. Must
+      # stay the exec form; CMD-SHELL needs a /bin/sh this image lacks.
+      test: ["CMD", "/usr/local/bin/maloney", "-healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 15s
+      start_interval: 5s
+      retries: 3
+
+    volumes:
+      # ./data must exist and be owned by 65532 before the first start: Docker
+      # creates a missing bind mount source as root, which this user cannot
+      # write.
+      - ./data:/data
+      - ./teams.yaml:/config/teams.yaml:ro
+
+    ports:
+      - "127.0.0.1:8080:8080"

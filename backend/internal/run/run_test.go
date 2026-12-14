@@ -244,6 +244,85 @@ func TestLivePRSkipped(t *testing.T) {
 	if n := len(e.scans("t1")); n != 1 {
 		t.Errorf("scans = %d, want no new scan while the PR is live", n)
 	}
+	if n := e.reporter.settleCalls(); n != 1 {
+		t.Errorf("settle calls = %d, want the live PR checked once", n)
+	}
+}
+
+// A live PR row whose PR Bitbucket has declined (the close event was missed)
+// is closed before the repo is passed over: the repo is scanned again.
+func TestStaleLivePRSettled(t *testing.T) {
+	e := newEnv(t, 10)
+	r := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	if _, err := store.InsertPR(t.Context(), e.db, store.NewPR{TeamSlug: "t1", Project: "PRJ", Repo: "a",
+		Branch: "maloney/security-scan-" + day1, CommitID: r.head}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.reporter.prClosed = func(string, string) (string, error) { return store.PRDeclined, nil }
+	e.commit(r, "f02.go", vulnFile("f02"))
+
+	e.runDay(e.runner(), tm, day2)
+	if s := e.lastScan("t1", "PRJ", "a"); len(e.scans("t1")) != 2 || s.Status != store.ScanCompleted || s.CommitID != r.head {
+		t.Errorf("scans = %+v, want a second scan at the new head", e.scans("t1"))
+	}
+	if p, err := store.LivePR(t.Context(), e.db, "t1", "PRJ", "a"); err != nil || p != nil {
+		t.Errorf("live PR = %+v, %v; want the row closed", p, err)
+	}
+}
+
+// Bitbucket failing on the check keeps the repo skipped for the day, and the
+// day does not fail.
+func TestLivePRSettleErrorSkips(t *testing.T) {
+	e := newEnv(t, 10)
+	r := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	if _, err := store.InsertPR(t.Context(), e.db, store.NewPR{TeamSlug: "t1", Project: "PRJ", Repo: "a",
+		Branch: "maloney/security-scan-" + day1, CommitID: r.head}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.reporter.prClosed = func(string, string) (string, error) { return "", serverError("pull-requests") }
+	e.commit(r, "f02.go", vulnFile("f02"))
+
+	e.runDay(e.runner(), tm, day2)
+	if n := e.reporter.settleCalls(); n != 1 {
+		t.Fatalf("settle calls = %d, want the check made", n)
+	}
+	if n := len(e.scans("t1")); n != 1 {
+		t.Errorf("scans = %d, want no new scan", n)
+	}
+	if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
+		t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
+	}
+}
+
+// A Reporter that cannot settle leaves the live PR as it is: skipped.
+func TestLivePRSkippedWithoutSettler(t *testing.T) {
+	e := newEnv(t, 10)
+	r := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	run := e.runner()
+	run.d.Reporter = plainReporter{e.reporter}
+	e.runDay(run, tm, day1)
+	if _, err := store.InsertPR(t.Context(), e.db, store.NewPR{TeamSlug: "t1", Project: "PRJ", Repo: "a",
+		Branch: "maloney/security-scan-" + day1, CommitID: r.head}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.reporter.prClosed = func(string, string) (string, error) { return store.PRDeclined, nil }
+	e.commit(r, "f02.go", vulnFile("f02"))
+	e.runDay(run, tm, day2)
+	if n := len(e.scans("t1")); n != 1 || e.reporter.settleCalls() != 0 {
+		t.Errorf("scans = %d, settles = %d; want the repo skipped unasked", n, e.reporter.settleCalls())
+	}
+}
+
+// plainReporter is a Reporter and no Settler.
+type plainReporter struct{ f *fakeReporter }
+
+func (p plainReporter) Report(ctx context.Context, tm *config.Team, scanID int64) error {
+	return p.f.Report(ctx, tm, scanID)
 }
 
 // *-infra repos of a whole project are carved out; one named explicitly, in

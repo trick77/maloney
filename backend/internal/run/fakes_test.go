@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -491,6 +492,37 @@ type fakeReporter struct {
 	db      *sql.DB
 	reports map[int64]int
 	err     error
+	// prClosed, when set, is the state a repo's live PR row is closed with on
+	// Settle (store.PRDeclined, …; "" keeps it live) or the error Bitbucket
+	// answered; nil keeps every live PR live.
+	prClosed func(project, repo string) (string, error)
+	settles  int
+}
+
+var _ Settler = (*report.Reporter)(nil)
+
+func (f *fakeReporter) Settle(ctx context.Context, tm *config.Team, project, repo string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settles++
+	p, err := store.LivePR(ctx, f.db, tm.Slug, project, repo)
+	if err != nil || p == nil {
+		return false, err
+	}
+	if f.prClosed == nil {
+		return true, nil
+	}
+	state, err := f.prClosed(project, repo)
+	if err != nil || state == "" {
+		return true, err
+	}
+	return false, store.SetPRState(ctx, f.db, p.ID, state, time.Unix(0, 0))
+}
+
+func (f *fakeReporter) settleCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settles
 }
 
 func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64) error {

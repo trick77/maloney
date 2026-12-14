@@ -489,6 +489,81 @@ func TestJudgeReaderBroken(t *testing.T) {
 	}
 }
 
+// A read error while judging counts as a failure at the cursor: the
+// MaxFailures-th day in a row abandons the scan, frees the team's slot and
+// removes the clone.
+func TestJudgeReadErrorCounted(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	readErr := errors.New("read neighbour f01.go: object missing")
+	for i, day := range []string{day1, day2, day3} {
+		r := e.runner()
+		r.judge = func(context.Context, scan.JudgeDeps, scan.JudgeRequest) scan.JudgeRun {
+			return scan.JudgeRun{Err: readErr}
+		}
+		err := r.RunDay(waittest.Context(t), tm, day)
+		s := e.lastScan("t1", "PRJ", "a")
+		if i < MaxFailures-1 {
+			if !errors.Is(err, readErr) {
+				t.Fatalf("RunDay(%s) = %v, want the read error", day, err)
+			}
+			if s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
+				t.Fatalf("scan after %s = %+v, want running with %d failures", day, s, i+1)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("RunDay(%s) = %v", day, err)
+		}
+		if s.Status != store.ScanAbandoned || s.EndReason == nil || *s.EndReason != store.EndTooManyFailures {
+			t.Errorf("scan after %s = %+v, want abandoned too_many_failures", day, s)
+		}
+	}
+	if e.hasClone("t1", "PRJ", "a") {
+		t.Error("abandoned scan's clone is still on disk")
+	}
+}
+
+// A resume that changes nothing (no call, no cursor move) counts as a
+// failure at the cursor, so it cannot hold the team's slot for good.
+func TestNoProgressCounted(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanRunning || s.NextIndex != 1 {
+		t.Fatalf("scan after day 1 = %+v, want running at index 1", s)
+	}
+	for i, day := range []string{day2, day3, "2026-12-17"} {
+		r := e.runner()
+		// The budget is gone by the time resume reaches the scan's work.
+		e.bb.setFail(func(method, _, _ string) error {
+			if method == "RepoInfo" {
+				r.d.Scan.MaxCallsPerDay = 0
+			}
+			return nil
+		})
+		err := r.RunDay(waittest.Context(t), tm, day)
+		s := e.lastScan("t1", "PRJ", "a")
+		if i < MaxFailures-1 {
+			if err == nil {
+				t.Fatalf("RunDay(%s) = nil, want the no-progress error", day)
+			}
+			if s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
+				t.Fatalf("scan after %s = %+v, want running with %d failures", day, s, i+1)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("RunDay(%s) = %v", day, err)
+		}
+		if s.Status != store.ScanAbandoned || s.EndReason == nil || *s.EndReason != store.EndTooManyFailures {
+			t.Errorf("scan after %s = %+v, want abandoned too_many_failures", day, s)
+		}
+	}
+}
+
 // A judge call failing at the scan's end ends the day as a model failure
 // with the scan running; the MaxFailures-th day in a row completes it with
 // the finding left unjudged.

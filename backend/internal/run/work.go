@@ -178,7 +178,8 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			return err
 		}
 		if left == 0 {
-			return w.judgeAll(ctx, sr, false)
+			_, err := w.judgeAll(ctx, sr, false)
+			return err
 		}
 		ch, err := chunk.Build(ctx, paths, cur, r.d.Scan.ChunkTokens, cost, chunk.SourceReader(sr.tree), 0)
 		if ctx.Err() != nil {
@@ -435,7 +436,7 @@ func (w *dayWork) marks(ctx context.Context, s *store.Scan, kept []scan.Finding)
 // it and deletes its clone.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
 	r, s := w.r, sr.scan
-	if err := w.judgeAll(ctx, sr, true); err != nil {
+	if ended, err := w.judgeAll(ctx, sr, true); err != nil || ended {
 		return err
 	}
 	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, "", r.now()); err != nil {
@@ -507,13 +508,16 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // files beyond the judge's file cap get their turn, until every file was in
 // front once without progress. A failed call ends the judging of the day;
 // at the scan's end (final) it is a failure at the cursor (judgeFailure). A
-// broken reader stops the day: the next start opens a fresh tree.
-func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
+// read error (a broken reader, a neighbour that cannot be read) is a failure
+// at the cursor too (gitFailure): before the MaxFailures-th it stops the day
+// and the next start opens a fresh tree; the MaxFailures-th abandons the scan,
+// and ended reports that.
+func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended bool, err error) {
 	r, s := w.r, sr.scan
 	db := r.d.DB
 	rows, err := store.ScanFindings(ctx, db, s.ID, store.FindingUnjudged)
 	if err != nil || len(rows) == 0 {
-		return err
+		return false, err
 	}
 	cands, rowOf := store.CandidatesOf(rows)
 	deps := scan.JudgeDeps{Asker: w.asker, Plan: sr.plan, Read: chunk.SourceReader(sr.tree), Count: r.count}
@@ -526,14 +530,18 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
 			Ecosystems: sr.plan.Ecosystems(candidateFiles(pending)), Budget: r.d.Scan.ChunkTokens})
 		if len(run.Calls) > 0 {
 			if err := store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		if run.Err != nil {
-			return fmt.Errorf("judge scan %d: %w", s.ID, run.Err)
+			sr.close()
+			if err := w.gitFailure(ctx, s, sr.repo, "judge_read", fmt.Errorf("judge scan %d: %w", s.ID, run.Err)); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
 		left := unjudged(pending, run)
 		if n := len(run.Calls); n > 0 && run.Calls[n-1].Outcome != llm.OutcomeOK {
@@ -541,16 +549,16 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
 			r.log.WarnContext(ctx, "judge_call_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 				"outcome", last.Outcome.String(), "unjudged", len(left), logging.Err(last.Err))
 			if !final {
-				return nil
+				return false, nil
 			}
-			return w.judgeFailure(ctx, s, len(left), last.Outcome, last.Err)
+			return false, w.judgeFailure(ctx, s, len(left), last.Outcome, last.Err)
 		}
 		if len(run.Calls) == 0 || len(left) >= len(pending) {
 			stalls++
 			if stalls >= len(candidateFiles(pending)) {
 				r.log.WarnContext(ctx, "judge_left_unfit", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 					"unjudged", len(pending))
-				return nil
+				return false, nil
 			}
 			pending = rotateFirstFile(pending)
 			continue
@@ -558,7 +566,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
 		stalls = 0
 		pending = left
 	}
-	return nil
+	return false, nil
 }
 
 // judgeFailure records a failed judge call at the scan's end as a failure at

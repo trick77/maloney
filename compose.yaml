@@ -44,6 +44,13 @@ services:
       # service in this file.
       PAYMENTS_BITBUCKET_TOKEN: "${PAYMENTS_BITBUCKET_TOKEN:?}"
       PAYMENTS_WEBHOOK_SECRET: "${PAYMENTS_WEBHOOK_SECRET:?}"
+      PAYMENTS_LLM_KEY: "${PAYMENTS_LLM_KEY:?}"
+      # The LLM gateway, read by llmwire: its URL, the profiles it serves
+      # (<profile id>[=<name on the gateway>], comma-separated) and the shared
+      # key, used only by a team without api_key_env.
+      LLMWIRE_LITELLM_BASE_URL: "${LLMWIRE_LITELLM_BASE_URL:?}"
+      LLMWIRE_LITELLM_MODELS: "${LLMWIRE_LITELLM_MODELS:?}"
+      LLMWIRE_LITELLM_API_KEY: "${LLMWIRE_LITELLM_API_KEY:-}"
 
     healthcheck:
       # The binary probes itself: the image has no curl or wget, and kit

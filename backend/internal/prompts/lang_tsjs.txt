@@ -1,0 +1,7 @@
+### TypeScript and JavaScript on the server (Express, Nest, Fastify, Koa)
+
+- Untrusted input: `req.params`, `req.query`, `req.body`, `req.headers`, `req.cookies`; Nest `@Param`, `@Query`, `@Body`, `@Headers`; message and socket payloads.
+- Injection sinks: `child_process` `exec`/`execSync` with input in the command string; `eval`, `new Function`, `vm.runInContext` on input; ORM raw queries built by concatenation or template literals (`sequelize.query`, `knex.raw`, `prisma.$queryRawUnsafe`, TypeORM `query`).
+- Safe, not a finding: `execFile`/`spawn` with a fixed binary and an argument array, parameterized raw queries (`$queryRaw` tagged template, replacements, bindings), ORM query builders.
+- Prototype pollution: a recursive merge, `Object.assign` or a path setter (`_.set`, `_.merge`) fed by a request body without blocking `__proto__`, `constructor` and `prototype`.
+- Tokens: `jwt.decode` used where `jwt.verify` is needed, `verify` accepting the `none` algorithm or with no `algorithms` list, a hardcoded signing secret.

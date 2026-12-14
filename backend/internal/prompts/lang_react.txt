@@ -1,0 +1,7 @@
+### React
+
+- React escapes every value rendered in JSX, attributes included. A value shown that way is not XSS.
+- A finding needs one of these with untrusted data: `dangerouslySetInnerHTML` without sanitizing (DOMPurify or an equivalent shown in the code); an `href`, `src` or `action` fed by input that can carry a `javascript:` URL, with no check of the scheme; `ref.current.innerHTML` or `outerHTML`, `document.write`, `eval` or `new Function` on input.
+- Hiding a route or a button in the client is not an authorization check: that belongs to the server, so a missing client check is not `auth_bypass`.
+- Next.js server code (API routes, route handlers, server actions, `getServerSideProps`) is server code: read it with the server rules, its `req` and form data as untrusted input.
+- Values in client bundles (`NEXT_PUBLIC_*`, `REACT_APP_*`, `VITE_*`) ship to every browser; a real credential there is `hardcoded_secret`, a public key meant for browsers is not.

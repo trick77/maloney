@@ -1,0 +1,7 @@
+### Go
+
+- Untrusted input: `*http.Request` data (`URL.Query()`, `FormValue`, `PathValue`, headers, cookies, the body), gin `c.Param`/`c.Query`/`c.Bind*`, echo `c.Param`/`c.QueryParam`/`c.Bind`.
+- Injection sinks: `database/sql` queries built with `fmt.Sprintf` or `+`; `os/exec` with input in the command or in a `sh -c` string; `text/template` rendering input into HTML.
+- Safe, not a finding: placeholders (`?`, `$1`) with arguments, `exec.Command` with a fixed binary and input only as separate arguments, `html/template` (it escapes by context).
+- Paths: `filepath.Join` or `os.Open` with input and no check that the cleaned result stays under the base directory; `filepath.Clean` alone is no such check.
+- Crypto: `InsecureSkipVerify: true` outside tests; `math/rand` for tokens, session ids, keys or passwords (`crypto/rand` is the safe one); MD5 or SHA-1 for passwords.

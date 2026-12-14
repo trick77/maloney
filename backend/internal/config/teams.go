@@ -11,7 +11,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/trick77/toolkit/llmwire"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/trick77/maloney/internal/llm"
 )
 
 // Lang is the language of the finding texts a team gets.
@@ -25,6 +28,10 @@ const (
 
 // DefaultLang is a team's language when its block names none.
 const DefaultLang = DE
+
+// DefaultReasoningEffort is a team's reasoning level when its block names
+// none.
+const DefaultReasoningEffort = "high"
 
 // TeamSlugRE is the slug format; the webhook path segment, the DB key and
 // the log field are all this string.
@@ -56,8 +63,15 @@ type Team struct {
 	Bitbucket     Bitbucket
 	WebhookSecret string
 	// Model is an llmwire profile id.
-	Model    string
-	Language Lang
+	Model string
+	// APIKey is the team's own key on the LLM gateway, read from the
+	// variable api_key_env names; "" when the block names none, and then
+	// llmwire's own environment resolution supplies the key. A secret: never
+	// logged.
+	APIKey string
+	// ReasoningEffort is the reasoning level every model call asks for.
+	ReasoningEffort string
+	Language        Lang
 	// SecurityScan is the daily scan switch, off unless the block sets it.
 	SecurityScan bool
 }
@@ -248,6 +262,8 @@ type teamBlock struct {
 	username         string
 	webhookSecretEnv string
 	model            string
+	apiKeyEnv        string
+	reasoningEffort  string
 	language         Lang
 	securityScan     bool
 }
@@ -351,9 +367,9 @@ func (b *blockErrors) mapping(m *yaml.Node, key string, required bool) *yaml.Nod
 
 func parseBlock(m *yaml.Node) (*teamBlock, error) {
 	var e blockErrors
-	tb := &teamBlock{language: DefaultLang}
+	tb := &teamBlock{language: DefaultLang, reasoningEffort: DefaultReasoningEffort}
 	e.checkKeys(m, "", "slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
-		"model", "language", "security_scan")
+		"model", "api_key_env", "reasoning_effort", "language", "security_scan")
 
 	if slug, ok := e.scalar(m, "", "slug", true); ok {
 		if !TeamSlugRE.MatchString(slug) {
@@ -373,6 +389,12 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 	}
 	tb.webhookSecretEnv = e.nonEmpty(m, "", "webhook_secret_env")
 	tb.model = e.nonEmpty(m, "", "model")
+	if mappingGet(m, "api_key_env") != nil {
+		tb.apiKeyEnv = e.nonEmpty(m, "", "api_key_env")
+	}
+	if mappingGet(m, "reasoning_effort") != nil {
+		tb.reasoningEffort = strings.ToLower(e.nonEmpty(m, "", "reasoning_effort"))
+	}
 
 	if v, ok := e.scalar(m, "", "language", false); ok {
 		switch l := Lang(strings.ToLower(strings.TrimSpace(v))); l {
@@ -482,18 +504,32 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 	if err != nil {
 		return nil, err
 	}
+	// The profile and the level are checked against llmwire's registry, no
+	// network. Whether the model is routed through the gateway is the
+	// environment's, read when the client is built (llm.New).
+	if _, err := llm.CheckProfile(llmwire.Default(), tb.model, tb.reasoningEffort); err != nil {
+		return nil, teamErrorf("model: %v", err)
+	}
+	var apiKey string
+	if tb.apiKeyEnv != "" {
+		if apiKey, err = secretFromEnv("api_key_env", tb.apiKeyEnv, lookup); err != nil {
+			return nil, err
+		}
+	}
 	exclude := tb.excludeRepos
 	if exclude == nil {
 		exclude = []string{}
 	}
 	return &Team{
-		Slug:          tb.slug,
-		Projects:      tb.projects,
-		ExcludeRepos:  exclude,
-		Bitbucket:     Bitbucket{BaseURL: base, Token: token, Username: tb.username},
-		WebhookSecret: webhookSecret,
-		Model:         tb.model,
-		Language:      tb.language,
-		SecurityScan:  tb.securityScan,
+		Slug:            tb.slug,
+		Projects:        tb.projects,
+		ExcludeRepos:    exclude,
+		Bitbucket:       Bitbucket{BaseURL: base, Token: token, Username: tb.username},
+		WebhookSecret:   webhookSecret,
+		Model:           tb.model,
+		APIKey:          apiKey,
+		ReasoningEffort: tb.reasoningEffort,
+		Language:        tb.language,
+		SecurityScan:    tb.securityScan,
 	}, nil
 }

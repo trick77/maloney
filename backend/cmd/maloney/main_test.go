@@ -22,7 +22,7 @@ const teamsYAML = `teams:
     projects: [{key: PAY}]
     bitbucket: {url: https://bitbucket.example.com, token_env: BB_TOKEN, username: maloney}
     webhook_secret_env: HOOK_SECRET
-    model: m
+    model: mimo-v2.6-pro
 `
 
 func freeAddr(t *testing.T) string {

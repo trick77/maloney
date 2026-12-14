@@ -180,18 +180,74 @@ func PRFindings(ctx context.Context, q Querier, prRowID int64) ([]Finding, error
 	return queryFindings(ctx, q, findingSelect+` WHERE f.scan_pr_id = ? ORDER BY f.id`, prRowID)
 }
 
-// FindingByComment is the finding posted as comment commentID in the repo's
-// PR Bitbucket knows as bitbucketPRID, nil when that comment holds none of
-// ours (the webhook's lookup of a reply's parent).
-func FindingByComment(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, commentID int64) (*Finding, error) {
-	fs, err := queryFindings(ctx, q, findingSelect+`
+// FindingsByComment are the findings comment commentID stands for in the
+// repo's PR Bitbucket knows as bitbucketPRID, oldest first, none when that
+// comment holds none of ours (the webhook's lookup of a reply's parent).
+// More than one when the report linked a finding overlapping a posted one to
+// that comment instead of posting it again.
+func FindingsByComment(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, commentID int64) ([]Finding, error) {
+	return queryFindings(ctx, q, findingSelect+`
 		JOIN prs p ON p.id = f.scan_pr_id
 		WHERE p.team_slug = ? AND p.project_key = ? AND p.repo_slug = ? AND p.pr_id = ? AND f.comment_id = ?
-		ORDER BY f.id DESC LIMIT 1`, team, project, repo, bitbucketPRID, commentID)
-	if err != nil || len(fs) == 0 {
+		ORDER BY f.id`, team, project, repo, bitbucketPRID, commentID)
+}
+
+// InsertMutes mutes every finding in findingIDs as InsertMute does, all in
+// one transaction: a reply under a comment silences every finding the
+// comment stands for, each with a mute on its own evidence hashes. Returns
+// the findings newly muted, in findingIDs' order; a redelivery returns none.
+// ErrNotFound, and nothing written, when one is missing.
+func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) ([]int64, error) {
+	created := []int64{}
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		created = created[:0]
+		for _, id := range findingIDs {
+			ok, err := insertMute(ctx, tx, id, bitbucketPRID, replyID, mutedBy, now)
+			if err != nil {
+				return err
+			}
+			if ok {
+				created = append(created, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return &fs[0], nil
+	return created, nil
+}
+
+// insertMute writes the finding's mutes row and sets it muted, true when it
+// was not muted before. ErrNotFound for a missing finding.
+func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
+		       comment_id, muted_by, created_at)
+		SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?
+		FROM findings WHERE id = ?
+		ON CONFLICT (finding_id) DO NOTHING`, bitbucketPRID, replyID, mutedBy, formatTime(now), findingID)
+	if err != nil {
+		return false, fmt.Errorf("insert mute: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM findings WHERE id = ?`, findingID).Scan(&exists); err != nil {
+			return false, fmt.Errorf("check finding: %w", err)
+		}
+		if exists == 0 {
+			return false, fmt.Errorf("mute finding %d: %w", findingID, ErrNotFound)
+		}
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE id = ?`, FindingMuted, findingID); err != nil {
+		return false, fmt.Errorf("mute finding %d: %w", findingID, err)
+	}
+	return true, nil
 }
 
 // InsertMute mutes the finding, in one transaction: a mutes row carrying
@@ -203,22 +259,8 @@ func FindingByComment(ctx context.Context, q Querier, team, project, repo string
 func InsertMute(ctx context.Context, db *sql.DB, findingID int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) (Mute, bool, error) {
 	var created bool
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
-			       comment_id, muted_by, created_at)
-			SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?
-			FROM findings WHERE id = ?
-			ON CONFLICT (finding_id) DO NOTHING`, bitbucketPRID, replyID, mutedBy, formatTime(now), findingID)
-		if err != nil {
-			return fmt.Errorf("insert mute: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if created = n == 1; created {
-			_, err = tx.ExecContext(ctx, `UPDATE findings SET status = ? WHERE id = ?`, FindingMuted, findingID)
-		}
+		var err error
+		created, err = insertMute(ctx, tx, findingID, bitbucketPRID, replyID, mutedBy, now)
 		return err
 	})
 	if err != nil {

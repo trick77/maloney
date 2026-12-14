@@ -529,6 +529,55 @@ func TestMute(t *testing.T) {
 	}
 }
 
+// A finding the report linked to an existing comment (it overlaps the one
+// posted there) is muted by the same reply, each with a mute on its own
+// evidence hashes; the thread still gets one confirmation.
+func TestMuteCoversEveryFindingBehindTheComment(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	ids, err := store.InsertFindings(ctx, h.db, []store.Finding{{
+		ScanID: 2, TeamSlug: testSlug, Project: "PLAT", Repo: "svc", Day: "2026-12-15",
+		File: "api/orders.go", Line: 4, EndLine: 4, Category: "injection", Headline: "h", Explanation: "e",
+		Attack: "a", Evidence: []string{"q := r.URL.Query()"}, EvidenceHashes: []string{"h3"},
+		Related: []string{}, Proof: []string{}, Fingerprint: "fp2", Status: store.FindingCritical,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := ids[0]
+	if err := store.MarkReported(ctx, h.db, linked, h.prRow, findingComment, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
+	for _, id := range []int64{h.finding, linked} {
+		if s := h.status(t, id); s != store.FindingMuted {
+			t.Errorf("finding %d status = %s, want muted", id, s)
+		}
+	}
+	ms, err := store.RepoMutes(ctx, h.db, testSlug, "PLAT", "svc")
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("mutes = %+v, %v", ms, err)
+	}
+	byFinding := map[int64][]string{}
+	for _, m := range ms {
+		byFinding[m.FindingID] = m.EvidenceHashes
+	}
+	// h1 is only the first finding's: muting the newest alone would leave a
+	// later finding quoting h1 unmuted.
+	if !reflect.DeepEqual(byFinding[h.finding], []string{"h1"}) || !reflect.DeepEqual(byFinding[linked], []string{"h3"}) {
+		t.Errorf("mute hashes = %v", byFinding)
+	}
+	if got := h.bb.got(); len(got) != 1 {
+		t.Errorf("replies = %+v, want one confirmation", got)
+	}
+	// A redelivery mutes nothing twice and posts nothing.
+	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
+	if n := h.count(t, "mutes"); n != 2 || len(h.bb.got()) != 1 {
+		t.Errorf("after redelivery: mutes = %d, replies = %d", n, len(h.bb.got()))
+	}
+}
+
 func TestMuteConfirmationInEnglish(t *testing.T) {
 	h := newHarness(t, func(tm *config.Team) { tm.Language = config.EN })
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))

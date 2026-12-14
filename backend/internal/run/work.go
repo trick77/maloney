@@ -57,6 +57,11 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	if !w.held[keyOf(s.Project, s.Repo)] && !w.unlisted[strings.ToUpper(s.Project)] {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
+	if held, err := w.stillHeld(ctx, s.Project, s.Repo); err != nil {
+		return err
+	} else if !held {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
+	}
 	info, err := w.bb.RepoInfo(ctx, s.Project, s.Repo)
 	if bitbucket.Status(err) == http.StatusNotFound {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
@@ -136,8 +141,14 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 // work scans the running scan from its cursor while calls remain: the
 // profile first, then chunk by chunk. At the last chunk it completes the
 // scan; when the calls run out first, it judges what was found so far and
-// leaves the scan running.
+// leaves the scan running. A scan whose row vanished meanwhile ended
+// (vanished).
 func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
+	id, repo := sr.scan.ID, sr.repo
+	return w.vanished(ctx, id, repo, w.scanWork(ctx, sr))
+}
+
+func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	defer sr.close()
 	r, s := w.r, sr.scan
 	db := r.d.DB
@@ -224,6 +235,11 @@ func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day},
 			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
 		}, r.now()); err != nil {
+			if left, gerr := store.GetScan(ctx, db, s.ID); gerr == nil && left == nil {
+				// The scan's rows were purged: the rollback took the paid
+				// call's row with it, and the ledger keeps every call.
+				_, _ = store.InsertCall(ctx, db, call)
+			}
 			return err
 		}
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,

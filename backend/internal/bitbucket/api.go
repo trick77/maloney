@@ -12,6 +12,7 @@ import (
 	"net/url"
 	pathpkg "path"
 	"strconv"
+	"strings"
 )
 
 // pageLimit is the page size for every paged collection.
@@ -23,18 +24,35 @@ const pageLimit = 100
 // adding a file, and the default-reviewers plugin's path, query and
 // plain-array answer. The tests pin these.
 
+// Paths handed to do and url are escaped already: every key, slug and file
+// path segment goes through seg, so a `/` or `?` in one stays inside its
+// segment. `.` and `..` survive escaping; the callers' validation keeps them
+// out (config.ValidProjectKey, config.ValidRepoSlug).
+
+// seg escapes one path segment.
+func seg(s string) string { return url.PathEscape(s) }
+
+// segs escapes a slash-separated path segment by segment, slashes kept.
+func segs(p string) string {
+	parts := strings.Split(p, "/")
+	for i, s := range parts {
+		parts[i] = seg(s)
+	}
+	return strings.Join(parts, "/")
+}
+
 // prPath is the base path of one pull request.
 func prPath(project, repo string, prID int) string {
-	return fmt.Sprintf("%s/projects/%s/repos/%s/pull-requests/%d", apiBase, project, repo, prID)
+	return fmt.Sprintf("%s/pull-requests/%d", targetPath(project, repo), prID)
 }
 
 // targetPath addresses a project (repo == "") or one repo inside it.
 func targetPath(project, repo string) string {
-	base := apiBase + "/projects/" + project
+	base := apiBase + "/projects/" + seg(project)
 	if repo == "" {
 		return base
 	}
-	return base + "/repos/" + repo
+	return base + "/repos/" + seg(repo)
 }
 
 func shortSHA(s string) string {
@@ -223,7 +241,7 @@ func (c *Client) CreateBranch(ctx context.Context, project, repo, name, startPoi
 
 // DeleteBranch deletes branch name (branch-utils, not the core API).
 func (c *Client) DeleteBranch(ctx context.Context, project, repo, name string) error {
-	path := "/rest/branch-utils/1.0/projects/" + project + "/repos/" + repo + "/branches"
+	path := "/rest/branch-utils/1.0/projects/" + seg(project) + "/repos/" + seg(repo) + "/branches"
 	body := map[string]any{"name": "refs/heads/" + name, "dryRun": false}
 	if err := c.do(ctx, http.MethodDelete, path, nil, body, nil); err != nil {
 		return err
@@ -264,7 +282,7 @@ func (c *Client) EditFile(ctx context.Context, project, repo, branch, path, sour
 	if err := form.Close(); err != nil {
 		return "", err
 	}
-	apiPath := fmt.Sprintf("%s/projects/%s/repos/%s/browse/%s", apiBase, project, repo, path)
+	apiPath := targetPath(project, repo) + "/browse/" + segs(path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.url(apiPath, nil), &body)
 	if err != nil {
 		return "", err
@@ -301,7 +319,7 @@ func (c *Client) EditFile(ctx context.Context, project, repo, branch, path, sour
 // add to a PR from fromBranch to toBranch within the repo (repoID on both
 // sides). Inactive users are left out: Bitbucket refuses them as reviewers.
 func (c *Client) DefaultReviewers(ctx context.Context, project, repo string, repoID int, fromBranch, toBranch string) ([]string, error) {
-	path := "/rest/default-reviewers/1.0/projects/" + project + "/repos/" + repo + "/reviewers"
+	path := "/rest/default-reviewers/1.0/projects/" + seg(project) + "/repos/" + seg(repo) + "/reviewers"
 	id := strconv.Itoa(repoID)
 	query := url.Values{
 		"sourceRepoId": {id},

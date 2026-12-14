@@ -213,7 +213,12 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 	if body.Projects != nil {
 		var err error
 		if scopes, err = scopesOf(*body.Projects); err != nil {
-			httpx.WriteError(w, http.StatusUnprocessableEntity, err.Error())
+			code := http.StatusUnprocessableEntity
+			var fe *formatError
+			if errors.As(err, &fe) {
+				code = http.StatusBadRequest
+			}
+			httpx.WriteError(w, code, err.Error())
 			return
 		}
 	}
@@ -332,23 +337,38 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, into any) bool {
 	return true
 }
 
+// formatError is a project key or repo slug that is no Bitbucket name: a
+// 400, naming the field and not the value.
+type formatError struct{ msg string }
+
+func (e *formatError) Error() string { return e.msg }
+
 // scopesOf applies the project-scope rules to the JSON path: the key is
 // trimmed and required, each repo is trimmed, blanks are dropped, and a
-// present-but-empty repos list is refused.
+// present-but-empty repos list is refused. Keys and slugs must be Bitbucket
+// names (config.ValidProjectKey, config.ValidRepoSlug): they become URL path
+// segments and claims.
 func scopesOf(in []projectScopeView) ([]config.ProjectScope, error) {
 	out := make([]config.ProjectScope, 0, len(in))
-	for _, p := range in {
+	for i, p := range in {
 		key := strings.TrimSpace(p.Key)
 		if key == "" {
 			return nil, errors.New("projects[].key must not be empty")
 		}
+		if !config.ValidProjectKey(key) {
+			return nil, &formatError{fmt.Sprintf("projects[%d].key: %s", i, config.ProjectKeyFormat)}
+		}
 		scope := config.ProjectScope{Key: key}
 		if p.Repos != nil {
 			repos := []string{}
-			for _, repo := range p.Repos {
-				if repo = strings.TrimSpace(repo); repo != "" {
-					repos = append(repos, repo)
+			for j, repo := range p.Repos {
+				if repo = strings.TrimSpace(repo); repo == "" {
+					continue
 				}
+				if !config.ValidRepoSlug(repo) {
+					return nil, &formatError{fmt.Sprintf("projects[%d].repos[%d]: %s", i, j, config.RepoSlugFormat)}
+				}
+				repos = append(repos, repo)
 			}
 			if len(repos) == 0 {
 				return nil, errors.New("projects[].repos must not be empty when given")

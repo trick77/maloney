@@ -127,44 +127,45 @@ func New(team string, cfg config.Bitbucket, log *slog.Logger) (*Client, error) {
 // of its comments.
 func (c *Client) BotUsername() string { return c.botUsername }
 
+// repoPage is the escaped path of a repo's web pages.
+func repoPage(project, repo string) string {
+	return "/projects/" + seg(project) + "/repos/" + seg(repo)
+}
+
 // CommentURL is the comment's place in the PR overview, for a link a human
-// follows from another comment. Built like the API paths (url.URL escapes
-// the path), so a key or slug that needs escaping links where it calls.
+// follows from another comment. Built like the API paths (each segment
+// escaped), so a key or slug that needs escaping links where it calls.
 func (c *Client) CommentURL(project, repo string, prID, commentID int) string {
-	u := *c.base
-	u.Path = c.base.Path + fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, prID)
+	u := withPath(*c.base, fmt.Sprintf("%s/pull-requests/%d/overview", repoPage(project, repo), prID))
 	u.RawQuery = url.Values{"commentId": {strconv.Itoa(commentID)}}.Encode()
 	return u.String()
 }
 
 // PRURL is a pull request's overview page on the Bitbucket at baseURL,
-// built like the client's links (url.URL escapes each segment), without a
-// client or a token; "" when baseURL is no absolute URL. Userinfo, query
-// and fragment of baseURL are dropped.
+// built like the client's links (each segment escaped), without a client or
+// a token; "" when baseURL is no absolute URL. Userinfo, query and fragment
+// of baseURL are dropped.
 func PRURL(baseURL, project, repo string, id int) string {
 	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
-	u.Path += fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
-	u.RawPath = ""
-	return u.String()
+	link := withPath(*u, fmt.Sprintf("%s/pull-requests/%d/overview", repoPage(project, repo), id))
+	return link.String()
 }
 
 // CommitURL is one commit's page in its repository.
 func (c *Client) CommitURL(project, repo, commit string) string {
-	u := *c.base
-	u.Path = c.base.Path + fmt.Sprintf("/projects/%s/repos/%s/commits/%s", project, repo, commit)
+	u := withPath(*c.base, repoPage(project, repo)+"/commits/"+seg(commit))
 	return u.String()
 }
 
 // BrowseURL is a file's page at commit at, scrolled to line when line > 0,
-// for a permalink a human follows. url.URL escapes each path segment (a
-// space, a '#', a '?') and keeps the slashes.
+// for a permalink a human follows. Each path segment is escaped (a space, a
+// '#', a '?'), the slashes kept.
 func (c *Client) BrowseURL(project, repo, path, at string, line int) string {
-	u := *c.base
-	u.Path = c.base.Path + fmt.Sprintf("/projects/%s/repos/%s/browse/%s", project, repo, strings.TrimPrefix(path, "/"))
+	u := withPath(*c.base, repoPage(project, repo)+"/browse/"+segs(strings.TrimPrefix(path, "/")))
 	u.RawQuery = url.Values{"at": {at}}.Encode()
 	if line > 0 {
 		u.Fragment = strconv.Itoa(line)
@@ -234,15 +235,22 @@ func (b *idleBody) Close() error {
 	return b.rc.Close()
 }
 
-// url builds an absolute URL. Path segments are escaped, so a path with a
-// space or a '#' survives.
+// url builds an absolute URL from an escaped path (seg, segs), sent as it
+// is: an escaped `/` stays inside its segment.
 func (c *Client) url(path string, query url.Values) string {
-	u := *c.base
-	u.Path = c.base.Path + path
+	u := withPath(*c.base, path)
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
 	}
 	return u.String()
+}
+
+// withPath is base with the escaped path appended to its own.
+func withPath(base url.URL, escaped string) url.URL {
+	base.RawPath = base.EscapedPath() + escaped
+	// The escapes come from url.PathEscape, so unescaping cannot fail.
+	base.Path, _ = url.PathUnescape(base.RawPath)
+	return base
 }
 
 // do issues a request and decodes a JSON response into out (nil to discard).

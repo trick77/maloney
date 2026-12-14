@@ -461,15 +461,10 @@ func TestRemoveAndUnclaimRejectsWhatTheTeamCannotGiveUp(t *testing.T) {
 			"YAML is held through teams.yaml; only the maloney admin can drop it"},
 		{"yaml repo", newTeam(repos("YAML", "r")), repoClaims(), repos("YAML", "r"),
 			"YAML/r is held through teams.yaml; only the maloney admin can drop it"},
-		{"claimed and in yaml", newTeam(whole("PROJ")), repoClaims(), whole("PROJ"),
-			"PROJ/a is held through teams.yaml; only the maloney admin can drop it"},
 		// The project hook and the project-wide purge would take the repo
 		// teams.yaml lists along.
 		{"whole claim over a yaml repo", newTeam(repos("PROJ", "b")), (&fakeStore{}).claimed(team, "PROJ", ""),
 			whole("PROJ"), "PROJ is held through teams.yaml; only the maloney admin can drop it"},
-		// A key differing only in case is the same project.
-		{"claim spelled differently", newTeam(whole("PROJ")), (&fakeStore{}).claimed(team, "proj", ""),
-			whole("proj"), "proj is held through teams.yaml; only the maloney admin can drop it"},
 	}
 	for _, c := range cases {
 		_, err := RemoveAndUnclaim(context.Background(), request(removeAdmin(), botReading(), c.st, c.tm, Options{}),
@@ -484,6 +479,100 @@ func TestRemoveAndUnclaimRejectsWhatTheTeamCannotGiveUp(t *testing.T) {
 	var ut *UnknownTarget
 	if !errors.As(err, &ut) || !strings.Contains(ut.Error(), "PROJ/zz") {
 		t.Fatalf("err = %v, want UnknownTarget naming PROJ/zz", err)
+	}
+}
+
+// A claim row teams.yaml covers in full can be dropped (a stray row from
+// before claims were checked against the team's own block): only the row
+// goes, the hook and the scan data stay, Bitbucket is not asked. A key
+// differing only in case is the same project.
+func TestRemoveAndUnclaimDropsAClaimTeamsYAMLShadows(t *testing.T) {
+	cases := []struct {
+		name  string
+		tm    *config.Team
+		st    *fakeStore
+		scope config.ProjectScope
+		want  []string
+	}{
+		{"repo claims under a yaml project", newTeam(whole("PROJ")), repoClaims(), whole("PROJ"), []string{"PROJ/a", "PROJ/b"}},
+		{"one of them by name", newTeam(whole("PROJ")), repoClaims(), repos("PROJ", "b"), []string{"PROJ/b"}},
+		{"repo claim on a yaml repo", newTeam(repos("PROJ", "a")), (&fakeStore{}).claimed(team, "PROJ", "a"),
+			repos("PROJ", "a"), []string{"PROJ/a"}},
+		{"project claim spelled differently", newTeam(whole("PROJ")), (&fakeStore{}).claimed(team, "proj", ""),
+			whole("proj"), []string{"proj"}},
+	}
+	for _, c := range cases {
+		for _, dry := range []bool{true, false} {
+			st := &fakeStore{rows: slices.Clone(c.st.rows)}
+			admin := removeAdmin()
+			res, err := RemoveAndUnclaim(context.Background(), request(admin, botReading(), st, c.tm, Options{DryRun: dry}),
+				[]config.ProjectScope{c.scope})
+			if err != nil {
+				t.Fatalf("%s dry=%t: %v", c.name, dry, err)
+			}
+			if admin.maxInFlight.Load() != 0 || len(admin.deleted) != 0 || len(st.purged) != 0 || len(st.counted) != 0 {
+				t.Errorf("%s dry=%t: hook or data touched: deleted %v purged %v counted %v",
+					c.name, dry, admin.deleted, st.purged, st.counted)
+			}
+			if len(res.Results) != len(c.want) || !res.Healthy || res.PurgedScans != 0 {
+				t.Fatalf("%s dry=%t: results %+v", c.name, dry, res.Results)
+			}
+			for _, r := range res.Results {
+				if r.Status != "ok" || !strings.Contains(r.Detail, "still held through teams.yaml, webhook and scan data kept") {
+					t.Errorf("%s dry=%t: row %+v", c.name, dry, r)
+				}
+			}
+			switch {
+			case dry && (len(st.rows) != len(c.st.rows) || len(res.Unclaimed) != 0):
+				t.Errorf("%s: a dry run dropped %v", c.name, res.Unclaimed)
+			case !dry && strings.Join(res.Unclaimed, ",") != strings.Join(c.want, ","):
+				t.Errorf("%s: unclaimed %v, want %v", c.name, res.Unclaimed, c.want)
+			}
+		}
+	}
+}
+
+// What the team's own teams.yaml covers is onboarded but stores no claim;
+// the row says it is held through teams.yaml. What it does not cover is
+// claimed as before.
+func TestClaimAndOnboardStoresNoClaimForWhatTeamsYAMLHolds(t *testing.T) {
+	cases := []struct {
+		name    string
+		tm      *config.Team
+		scope   config.ProjectScope
+		claimed string
+		held    []string
+	}{
+		{"repo of a yaml project", newTeam(whole("PROJ")), repos("PROJ", "a"), "", []string{"PROJ/a"}},
+		{"yaml project", newTeam(whole("proj")), whole("PROJ"), "", []string{"PROJ"}},
+		{"yaml repo next to a new one", newTeam(repos("PROJ", "A")), repos("PROJ", "a", "b"), "PROJ/b", []string{"PROJ/a"}},
+		{"whole project over yaml repos", newTeam(repos("PROJ", "a")), whole("PROJ"), "PROJ", nil},
+	}
+	for _, c := range cases {
+		st := &fakeStore{}
+		admin := claimAdmin()
+		res, err := ClaimAndOnboard(context.Background(),
+			request(admin, botReading("PROJ", "PROJ/a", "PROJ/b"), st, c.tm, Options{}), []config.ProjectScope{c.scope})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		// A repo of a project teams.yaml lists whole gets no repo hook: the
+		// project hook covers it.
+		if c.name == "repo of a yaml project" && (len(admin.created) != 0 || res.Results[0].Status != "skipped") {
+			t.Errorf("%s: created %d hooks, row %+v", c.name, len(admin.created), res.Results[0])
+		}
+		if strings.Join(res.Claimed, ",") != c.claimed || len(st.rows) != len(res.Claimed) {
+			t.Errorf("%s: claimed %v, rows %v; want %q", c.name, res.Claimed, st.rows, c.claimed)
+		}
+		var held []string
+		for _, r := range res.Results {
+			if strings.HasSuffix(r.Detail, "; held through teams.yaml, no claim stored") {
+				held = append(held, r.Target.Key())
+			}
+		}
+		if strings.Join(held, ",") != strings.Join(c.held, ",") {
+			t.Errorf("%s: rows marked held %v, want %v (%+v)", c.name, held, c.held, res.Results)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -64,6 +65,65 @@ func TestClaimRemovedMidScan(t *testing.T) {
 	// a's profile and its cut chunk, b's profile and chunk.
 	if n := e.budgetUsed("t1", day1); n != 4 {
 		t.Errorf("budget calls = %d, want 4", n)
+	}
+}
+
+// A scan left running overnight is purged with its claim: nothing ends it in
+// the runner, and the next day's start removes its clone.
+func TestPurgedScanCloneSwept(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("OPS", "ansible", goFiles(3))
+	e.claim("t1", whole("OPS"))
+	tm := team("t1")
+
+	e.runDay(e.runner(), tm, day1)
+	if s := e.lastScan("t1", "OPS", "ansible"); s.Status != store.ScanRunning {
+		t.Fatalf("scan after day 1 = %+v, want running", s)
+	}
+	e.unclaim(t.Context(), "t1", true, whole("OPS"))
+	if !e.hasClone("t1", "OPS", "ansible") {
+		t.Fatal("clone gone before the next day")
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	if e.hasClone("t1", "OPS", "ansible") {
+		t.Error("purged scan's clone is still on disk")
+	}
+}
+
+// The day's start removes every clone of the team but the running scan's;
+// another team's clones stay.
+func TestCloneSweepKeepsRunningScan(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("OPS", "a", goFiles(3))
+	orphan := e.addRepo("PRJ", "b", goFiles(1))
+	tm := team("t1", whole("OPS"))
+
+	e.runDay(e.runner(), tm, day1)
+	if s := e.lastScan("t1", "OPS", "a"); s.Status != store.ScanRunning {
+		t.Fatalf("a after day 1 = %+v, want running", s)
+	}
+	for _, r := range []gitrepo.Repo{{Team: "t1", Project: "PRJ", Slug: "b"}, {Team: "t2", Project: "PRJ", Slug: "b"}} {
+		if _, err := e.git.Fetch(t.Context(), r, orphan.remote.URL, "bot-token", "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Bitbucket fails on a: the day ends before a's work, which would remove
+	// its clone on completion.
+	e.bb.setFail(failRepo("RepoInfo", "OPS", "a"))
+
+	e.runDay(e.runner(), tm, day2)
+	if got := e.dayOutcome("t1", day2); got != store.DayBitbucketFailed {
+		t.Fatalf("day 2 outcome = %q, want %q", got, store.DayBitbucketFailed)
+	}
+	if !e.hasClone("t1", "OPS", "a") {
+		t.Error("running scan's clone was swept")
+	}
+	if e.hasClone("t1", "PRJ", "b") {
+		t.Error("clone without a running scan is still on disk")
+	}
+	if !e.hasClone("t2", "PRJ", "b") {
+		t.Error("another team's clone was swept")
 	}
 }
 

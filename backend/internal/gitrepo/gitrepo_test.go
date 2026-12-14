@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -298,6 +299,33 @@ func TestFetch_relativeRoot(t *testing.T) {
 	}
 	if head, err := c.Head(ctx, testRepo); err != nil || head != sha {
 		t.Errorf("Head() = %s, %v; want %s", head, err, sha)
+	}
+}
+
+func TestClones_listsTheTeamsCloneDirectories(t *testing.T) {
+	c := newClient(t)
+	for _, p := range []string{"t1/OPS/a.git", "t1/OPS/b.git", "t1/PRJ/c.git", "t1/PRJ/stray", "t2/OPS/x.git"} {
+		if err := os.MkdirAll(filepath.Join(c.root, p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(c.root, "t1", "PRJ", "file.git"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := c.Clones("t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Repo{{"t1", "OPS", "a"}, {"t1", "OPS", "b"}, {"t1", "PRJ", "c"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("Clones(t1) = %v, want %v", got, want)
+	}
+	if got, err := c.Clones("t3"); err != nil || len(got) != 0 {
+		t.Errorf("Clones(t3) = %v, %v; want none", got, err)
+	}
+	if _, err := c.Clones(".."); err == nil {
+		t.Error("Clones(..) err = nil")
 	}
 }
 

@@ -21,11 +21,11 @@ import (
 const dayFailed = store.DayFailed
 
 // RunDay runs the team's scan day: older days still open finished as
-// interrupted, the day claimed on first call, the reports that never went
-// through retried, then the running scan resumed and repos tried in rotation
-// until the day's calls are used up, Scan.MaxReposPerDay repos got scan work
-// or no repo is left, then finished with the matching outcome. A finished
-// day does nothing. ctx ending leaves the day open, for the next start to
+// interrupted, the day claimed on first call, the clones of no running scan
+// removed, the reports that never went through retried, then the running
+// scan resumed and repos tried in rotation until the day's calls are used
+// up, Scan.MaxReposPerDay repos got scan work or no repo is left, then
+// finished with the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
 	ctx = logging.With(ctx, "team", team.Slug)
@@ -111,6 +111,9 @@ type candidate struct {
 }
 
 func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (string, error) {
+	if err := r.sweepClones(ctx, team.Slug); err != nil {
+		return "", err
+	}
 	bb, err := r.d.Bitbucket(team)
 	if err != nil {
 		return "", fmt.Errorf("bitbucket client: %w", err)
@@ -179,6 +182,37 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 			return endOf(err)
 		}
 	}
+}
+
+// sweepClones removes the team's clones that belong to no running scan,
+// each under its lock, so a fetch in flight is never swept. Only the running
+// scan's clone may stay between days: a scan whose rows were purged (its
+// claim removed) while the runner was not working on it leaves its clone
+// behind, the source of a repo the team gave up. A failed removal is logged.
+func (r *Runner) sweepClones(ctx context.Context, team string) error {
+	running, err := store.RunningScan(ctx, r.d.DB, team)
+	if err != nil {
+		return err
+	}
+	clones, err := r.d.Git.Clones(team)
+	if err != nil {
+		r.log.WarnContext(ctx, "clone_sweep_failed", logging.Err(err))
+		return nil
+	}
+	for _, c := range clones {
+		if running != nil && c == (gitrepo.Repo{Team: team, Project: running.Project, Slug: running.Repo}) {
+			continue
+		}
+		unlock := r.locks.lock(c.String())
+		err := r.d.Git.Remove(c)
+		unlock()
+		if err != nil {
+			r.log.WarnContext(ctx, "clone_remove_failed", "project", c.Project, "repo", c.Slug, logging.Err(err))
+			continue
+		}
+		r.log.InfoContext(ctx, "clone_swept", "project", c.Project, "repo", c.Slug)
+	}
+	return nil
 }
 
 // endOf is the day's outcome for an error from a scan's work: a failed

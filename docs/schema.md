@@ -206,7 +206,7 @@ Checks:
 
 Go types:
 
-- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextIndex/NextLine is where the next chunk starts: the index of the file in the scan order (entry points first, with the files they import, recomputed from the tree at CommitID), then the line inside it. A repo over the clone size limit gets a row closed at once with status too_large.
+- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextIndex/NextLine is where the next chunk starts: the index of the file in the scan order (entry points first, with the files they import, recomputed from the tree at CommitID), then the line inside it. OrderHash is the hash of the order the cursor counts in; a scan whose recomputed order hashes differently (a release changed the ordering rules) restarts from index 0. A repo over the clone size limit gets a row closed at once with status too_large.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -221,6 +221,7 @@ Go types:
 | `repo_profile` | TEXT | yes |  |  |
 | `next_index` | INTEGER | no | `0` |  |
 | `next_line` | INTEGER | no | `0` |  |
+| `order_hash` | TEXT | no | `''` |  |
 | `files_total` | INTEGER | no | `0` |  |
 | `files_scanned` | INTEGER | no | `0` |  |
 | `files_skipped` | INTEGER | no | `0` |  |
@@ -361,6 +362,7 @@ erDiagram
         TEXT repo_profile
         INTEGER next_index
         INTEGER next_line
+        TEXT order_hash
         INTEGER files_total
         INTEGER files_scanned
         INTEGER files_skipped

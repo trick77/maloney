@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -34,6 +35,19 @@ func (m memSource) Read(ctx context.Context, p string, _ int64) ([]byte, error) 
 		return nil, gitrepo.ErrNoEntry
 	}
 	return []byte(s), nil
+}
+
+// failing is a memSource whose reads of the listed paths fail.
+type failing struct {
+	memSource
+	errs map[string]error
+}
+
+func (f failing) Read(ctx context.Context, p string, n int64) ([]byte, error) {
+	if err := f.errs[p]; err != nil {
+		return nil, err
+	}
+	return f.memSource.Read(ctx, p, n)
 }
 
 func byteCount(s string) int { return len(s) }
@@ -379,6 +393,40 @@ func TestJudgeNotShown(t *testing.T) {
 	if !slices.Equal(run.NotShown, []int{1, 2}) || verdicts(run)[1] != "unjudged" {
 		t.Errorf("run = %+v", run)
 	}
+}
+
+// A broken source ends the run at the read: no candidate reads as NotShown,
+// verdicts given before it stand, the rest stay unjudged.
+func TestJudgeBrokenSource(t *testing.T) {
+	broken := fmt.Errorf("read: %w", gitrepo.ErrReaderBroken)
+	for name, path := range map[string]string{"own file": "handler.go", "round 1 neighbour": "store.go"} {
+		t.Run(name, func(t *testing.T) {
+			src, plan := judgeRepo(t, nil)
+			s := &script{}
+			deps := JudgeDeps{Asker: s, Plan: plan, Read: chunk.SourceReader(failing{src, map[string]error{path: broken}}), Count: byteCount}
+			run := Judge(t.Context(), deps, JudgeRequest{Candidates: judgeCands(), Budget: 10_000})
+			checkCalls(t, run, s, 0)
+			if !errors.Is(run.Err, gitrepo.ErrReaderBroken) || run.NotShown != nil {
+				t.Errorf("run = %+v, want Err and nothing NotShown", run)
+			}
+			if got := verdicts(run); got[1] != "unjudged" || got[2] != "unjudged" {
+				t.Errorf("verdicts = %v", got)
+			}
+		})
+	}
+	t.Run("round 2 neighbour", func(t *testing.T) {
+		src, plan := judgeRepo(t, nil)
+		s := &script{replies: []reply{ok(`{"verdicts":[` + dropped2 + `],"needs":[{"id":1,"names":["RequireLogin"]}]}`)}}
+		deps := JudgeDeps{Asker: s, Plan: plan, Read: chunk.SourceReader(failing{src, map[string]error{"auth.go": broken}}), Count: byteCount}
+		run := Judge(t.Context(), deps, JudgeRequest{Candidates: judgeCands(), Budget: 10_000})
+		checkCalls(t, run, s, 1)
+		if !errors.Is(run.Err, gitrepo.ErrReaderBroken) {
+			t.Errorf("Err = %v, want ErrReaderBroken", run.Err)
+		}
+		if got := verdicts(run); got[1] != "unjudged" || got[2] != "dropped/not_a_vulnerability" {
+			t.Errorf("verdicts = %v", got)
+		}
+	})
 }
 
 // A large candidate file shows windows; a large neighbour its first lines,

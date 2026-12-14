@@ -281,11 +281,13 @@ func TestBuild_errors(t *testing.T) {
 		t.Error("negative cursor index accepted")
 	}
 
-	boom := errors.New("git batch reader broken")
+	// A broken source fails the chunk, never a skip: every later file would
+	// be skipped too.
+	boom := fmt.Errorf("read: %w", gitrepo.ErrReaderBroken)
 	_, err := Build(t.Context(), paths, Cursor{}, 100, RawCost(bytesCount),
 		mapReader(files, map[string]error{"b.go": boom}), 0)
-	if !errors.Is(err, boom) {
-		t.Errorf("err = %v, want %v", err, boom)
+	if !errors.Is(err, gitrepo.ErrReaderBroken) {
+		t.Errorf("err = %v, want ErrReaderBroken", err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

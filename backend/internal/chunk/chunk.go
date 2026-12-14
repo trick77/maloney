@@ -137,8 +137,9 @@ func renderedLine(n int, line string) string {
 //
 // At most maxFiles files are read per call (skipped ones count; <= 0 = no
 // cap). A read error is a skip when it is ErrBinary, gitrepo.ErrFileTooLarge,
-// gitrepo.ErrNoEntry or gitrepo.ErrNotFile; any other is returned as is: the
-// caller retries the same cursor later.
+// gitrepo.ErrNoEntry or gitrepo.ErrNotFile; any other, a broken source
+// (gitrepo.ErrReaderBroken) included, is returned as is: the caller retries
+// the same cursor later.
 func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cost, read Reader, maxFiles int) (Chunk, error) {
 	if cur.Index < 0 {
 		return Chunk{}, fmt.Errorf("cursor index %d: negative", cur.Index)

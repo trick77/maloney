@@ -717,8 +717,8 @@ func TestTree_closedOrCancelled(t *testing.T) {
 	if err := tree.Close(); err != nil {
 		t.Errorf("Close(again) err = %v", err)
 	}
-	if _, err := tree.Read(ctx, "a.txt", 100); err == nil {
-		t.Error("Read(closed) err = nil")
+	if _, err := tree.Read(ctx, "a.txt", 100); !errors.Is(err, ErrReaderBroken) {
+		t.Errorf("Read(closed) err = %v, want ErrReaderBroken", err)
 	}
 }
 
@@ -742,8 +742,8 @@ func TestTree_brokenStreamStaysBroken(t *testing.T) {
 
 	// When / Then: the first read fails on the stream, every later one at once
 	for range 2 {
-		if _, err := tree.Read(ctx, "a.txt", 100); !errors.Is(err, errBroken) {
-			t.Errorf("Read() err = %v, want errBroken", err)
+		if _, err := tree.Read(ctx, "a.txt", 100); !errors.Is(err, errBroken) || !errors.Is(err, ErrReaderBroken) {
+			t.Errorf("Read() err = %v, want errBroken, an ErrReaderBroken", err)
 		}
 	}
 }

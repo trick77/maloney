@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -130,6 +131,23 @@ func TestSelectProfileFilesContext(t *testing.T) {
 	got, err := SelectProfileFiles(t.Context(), nil, src, 100_000, byteCount)
 	if err != nil || !slices.Equal(shownPathsOf(got), []string{"main.go"}) {
 		t.Errorf("got %v, %v", shownPathsOf(got), err)
+	}
+}
+
+// A broken source fails the pick, at a picked file and at the README; one
+// file's fault skips that file.
+func TestSelectProfileFilesBrokenSource(t *testing.T) {
+	broken := fmt.Errorf("read: %w", gitrepo.ErrReaderBroken)
+	for _, p := range []string{"src/main/java/com/acme/SecurityConfig.java", "README.md"} {
+		src := failing{profileRepo(), map[string]error{p: broken}}
+		if _, err := SelectProfileFiles(t.Context(), nil, src, 100_000, byteCount); !errors.Is(err, gitrepo.ErrReaderBroken) {
+			t.Errorf("broken at %s: err = %v, want ErrReaderBroken", p, err)
+		}
+	}
+	src := failing{profileRepo(), map[string]error{"pom.xml": fmt.Errorf("read: %w", gitrepo.ErrNotFile)}}
+	got, err := SelectProfileFiles(t.Context(), nil, src, 100_000, byteCount)
+	if err != nil || slices.Contains(shownPathsOf(got), "pom.xml") || len(got) == 0 {
+		t.Errorf("got %v, %v; want pom.xml skipped, the rest picked", shownPathsOf(got), err)
 	}
 }
 

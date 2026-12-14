@@ -128,7 +128,7 @@ func TestClassify(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			got := Classify(gitrepo.Entry{Path: tc.path, Mode: "100644", Size: 10})
+			got := Classify(gitrepo.Entry{Path: tc.path, Mode: "100644", Size: 10}, Layout{})
 			if got != tc.want {
 				t.Errorf("Classify(%q) = %q, want %q", tc.path, got, tc.want)
 			}
@@ -155,9 +155,58 @@ func TestClassifyModeAndSize(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Classify(tc.e); got != tc.want {
+			if got := Classify(tc.e, Layout{}); got != tc.want {
 				t.Errorf("Classify(%+v) = %q, want %q", tc.e, got, tc.want)
 			}
 		})
+	}
+}
+
+// Output directory names that hand-written packages use too are build
+// output only at the root or beside a build manifest; the unambiguous ones
+// are skipped at any depth.
+func TestClassifyOutputDirsByLayout(t *testing.T) {
+	tree := []string{
+		"pom.xml",
+		"module/pom.xml",
+		"web/package.json",
+		"src/main/java/com/acme/coverage/CoverageController.java",
+		"internal/build/handler.go",
+		"module/target/classes/X.class",
+		"module/target/generated/App.java",
+		"module/src/main/java/com/acme/target/Target.java",
+		"dist/app.js",
+		"web/dist/main.js",
+		"web/src/out/render.ts",
+		"web/src/node_modules/x/index.js",
+		"pkg/vendor/x.go",
+		"lib/__pycache__/x.py",
+	}
+	var entries []gitrepo.Entry
+	for _, p := range tree {
+		entries = append(entries, gitrepo.Entry{Path: p, Mode: "100644", Size: 10})
+	}
+	layout := NewLayout(entries)
+	want := map[string]string{
+		"src/main/java/com/acme/coverage/CoverageController.java": "",
+		"internal/build/handler.go":                               "",
+		"module/target/classes/X.class":                           ReasonBuildDir,
+		"module/target/generated/App.java":                        ReasonBuildDir,
+		"module/src/main/java/com/acme/target/Target.java":        "",
+		"dist/app.js":                     ReasonBuildDir,
+		"web/dist/main.js":                ReasonBuildDir,
+		"web/src/out/render.ts":           "",
+		"web/src/node_modules/x/index.js": ReasonBuildDir,
+		"pkg/vendor/x.go":                 "",
+		"lib/__pycache__/x.py":            ReasonBuildDir,
+	}
+	for _, e := range entries {
+		w, ok := want[e.Path]
+		if !ok {
+			continue
+		}
+		if got := Classify(e, layout); got != w {
+			t.Errorf("Classify(%q) = %q, want %q", e.Path, got, w)
+		}
 	}
 }

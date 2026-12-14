@@ -568,6 +568,57 @@ func TestOrderSkipsByContent(t *testing.T) {
 	}
 }
 
+// A source that answers no read any more fails the plan: skipping every
+// file after it would cut the plan short. A fault of one file stays a skip.
+func TestOrderBrokenSourceFails(t *testing.T) {
+	src := &fakeSource{
+		files: goFixture.files,
+		errs:  map[string]error{"internal/handler/handler.go": fmt.Errorf("read: %w", gitrepo.ErrReaderBroken)},
+	}
+	if plan, err := Order(t.Context(), src); !errors.Is(err, gitrepo.ErrReaderBroken) || plan != nil {
+		t.Fatalf("Order() = %v, %v; want ErrReaderBroken", plan, err)
+	}
+	for _, perFile := range []error{gitrepo.ErrNoEntry, gitrepo.ErrNotFile, gitrepo.ErrFileTooLarge} {
+		src.errs = map[string]error{"internal/handler/handler.go": fmt.Errorf("read: %w", perFile)}
+		plan, err := Order(t.Context(), src)
+		if err != nil || plan.SkippedByReason[ReasonUnreadable] != 1 {
+			t.Errorf("Order() with %v = %v; want one unreadable skip", perFile, err)
+		}
+	}
+}
+
+// Hand-written packages named like build output are scanned; a module's
+// output beside its manifest and the root's are not.
+func TestOrderOutputDirsByLayout(t *testing.T) {
+	src := &fakeSource{files: map[string]string{
+		"pom.xml":        "<project/>\n",
+		"module/pom.xml": "<project/>\n",
+		"src/main/java/com/acme/coverage/CoverageController.java": "package com.acme.coverage;\nclass CoverageController {}\n",
+		"internal/build/handler.go":                               "package build\n",
+		"module/target/classes/X.class":                           "cafebabe",
+		"module/target/App.java":                                  "class App {}\n",
+		"dist/app.js":                                             "var a=1;\n",
+	}}
+	plan, err := Order(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"src/main/java/com/acme/coverage/CoverageController.java", "internal/build/handler.go"} {
+		if _, ok := plan.File(p); !ok {
+			t.Errorf("%s not scanned", p)
+		}
+	}
+	skipped := map[string]string{}
+	for _, s := range plan.Skipped {
+		skipped[s.Path] = s.Reason
+	}
+	for _, p := range []string{"module/target/classes/X.class", "module/target/App.java", "dist/app.js"} {
+		if skipped[p] != ReasonBuildDir {
+			t.Errorf("%s: skipped as %q, want %q", p, skipped[p], ReasonBuildDir)
+		}
+	}
+}
+
 func TestOrderContextError(t *testing.T) {
 	t.Run("cancelled before", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

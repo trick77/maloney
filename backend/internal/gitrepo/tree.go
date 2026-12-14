@@ -23,8 +23,17 @@ var ErrNotFile = errors.New("not a regular file")
 // ErrFileTooLarge is a blob over the read cap. It was not read.
 var ErrFileTooLarge = errors.New("file over the read cap")
 
-// errBroken marks a reader whose stream is out of step with its requests.
-var errBroken = errors.New("git batch reader broken")
+// ErrReaderBroken is a Tree that answers no read any more: its stream broke
+// or it was closed. Not a fault of the file asked for: every later read
+// fails the same way.
+var ErrReaderBroken = errors.New("git batch reader unusable")
+
+var (
+	// errBroken marks a reader whose stream is out of step with its requests.
+	errBroken = fmt.Errorf("%w: broken", ErrReaderBroken)
+	// errClosed marks a read after Close.
+	errClosed = fmt.Errorf("%w: closed", ErrReaderBroken)
+)
 
 // Entry is one entry of a commit's tree.
 type Entry struct {
@@ -151,7 +160,7 @@ func (t *Tree) Read(ctx context.Context, path string, maxBytes int64) ([]byte, e
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
-		return nil, fmt.Errorf("read %q: reader closed", path)
+		return nil, fmt.Errorf("read %q: %w", path, errClosed)
 	}
 	if t.broken != nil {
 		return nil, fmt.Errorf("read %q: %w", path, t.broken)

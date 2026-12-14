@@ -7,22 +7,34 @@ WORKDIR /app/backend
 COPY backend/go.mod backend/go.sum* ./
 RUN go mod download
 COPY backend/ ./
-# An empty directory to hand the runtime stage, so /data can be created with the
-# right ownership. distroless has no shell, so mkdir/chown cannot run there.
-RUN mkdir -p /out/data
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/maloney ./cmd/maloney
 
-# --- Stage 2: minimal runtime ---
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
-COPY --from=build /out/maloney /usr/local/bin/maloney
-
+# --- Stage 2: runtime ---
+# Not distroless: maloney fetches repositories by running the git binary, which
+# needs a userland. Remotes are HTTPS only, so no ssh client.
+FROM debian:13-slim AS runtime
+# The upgrade takes Debian fixes the base tag has not caught up with. VERSION in
+# the command makes every release run it anew: a cached layer would hold them
+# back.
 # /data exists in the image, owned by the UID the container runs as. A bind
 # mount still takes its ownership from the host directory: chown ./data to
 # 65532:65532 before the first start.
-COPY --from=build --chown=65532:65532 /out/data /data
+ARG VERSION=dev
+RUN echo "packages: ${VERSION}" \
+ && apt-get update \
+ && apt-get upgrade -y \
+ && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && install -d -o 65532 -g 65532 /data
+COPY --from=build /out/maloney /usr/local/bin/maloney
 
-# The base image's own nonroot user, matching `user:` in compose.yaml. Never
-# 1000: that is a Debian host's first real account.
+# No passwd entry for 65532: git over HTTPS never looks the uid up. HOME is
+# where git looks for its global config; /tmp is the one writable path besides
+# /data on the read-only rootfs.
+ENV HOME=/tmp
+
+# Matches `user:` in compose.yaml. Never 1000: that is a Debian host's first
+# real account.
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/maloney"]

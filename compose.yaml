@@ -46,8 +46,8 @@ services:
       PAYMENTS_WEBHOOK_SECRET: "${PAYMENTS_WEBHOOK_SECRET:?}"
 
     healthcheck:
-      # The binary probes itself: distroless has no shell, curl or wget. Must
-      # stay the exec form; CMD-SHELL needs a /bin/sh this image lacks.
+      # The binary probes itself: the image has no curl or wget, and kit
+      # answers loopback only.
       test: ["CMD", "/usr/local/bin/maloney", "-healthcheck"]
       interval: 60s
       timeout: 5s

@@ -19,7 +19,7 @@ import (
 	"net/http"
 	"os"
 	"time"
-	_ "time/tzdata" // the distroless image ships no zoneinfo; TZ must load anyway
+	_ "time/tzdata" // TZ loads whatever zoneinfo the image ships, or none
 
 	"github.com/trick77/ship/kit/env"
 	"github.com/trick77/ship/kit/httpx"

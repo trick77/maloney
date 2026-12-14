@@ -201,7 +201,7 @@ func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 		repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
 		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, profileText,
 			sr.plan.Ecosystems(chunkPaths(ch.Files)), ch.Files)
-		res := scanChunk(ctx, w.asker, prompt)
+		res := scan.Scan(ctx, w.asker, scan.Request{Prompt: prompt})
 		w.worked = true
 		site := w.callSite(s)
 		call := store.ScanCall(site, res)
@@ -270,20 +270,6 @@ func chunkPaths(fs []chunk.File) []string {
 		}
 	}
 	return out
-}
-
-// scanChunk is scan.Scan on an Asker: scan.Scan takes the concrete
-// *llm.Client.
-func scanChunk(ctx context.Context, asker scan.Asker, prompt string) scan.Result {
-	content, cost, outcome, err := asker.Ask(ctx, scan.SystemMessage, prompt, scan.Schema())
-	if outcome != llm.OutcomeOK {
-		return scan.Result{Outcome: outcome, Cost: cost, Err: err}
-	}
-	findings, ok := scan.ParseSecurityScan(content)
-	if !ok {
-		return scan.Result{Outcome: llm.OutcomeUnparseable, Cost: cost}
-	}
-	return scan.Result{Outcome: llm.OutcomeOK, Findings: findings, Cost: cost}
 }
 
 // profile makes the scan's first call, the repository profile, and stores it

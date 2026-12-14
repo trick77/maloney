@@ -106,7 +106,7 @@ type Result struct {
 // Scan scans one chunk: one call, a strict schema, no retry. An answer
 // with no findings array is OutcomeUnparseable; an empty one is a clean
 // chunk.
-func Scan(ctx context.Context, client *llm.Client, req Request) Result {
+func Scan(ctx context.Context, client Asker, req Request) Result {
 	content, cost, outcome, err := client.Ask(ctx, SystemMessage, req.Prompt, Schema())
 	if outcome != llm.OutcomeOK {
 		return Result{Outcome: outcome, Cost: cost, Err: err}

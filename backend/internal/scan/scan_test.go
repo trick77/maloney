@@ -125,6 +125,21 @@ func TestScanCall(t *testing.T) {
 			t.Errorf("got %+v", got)
 		}
 	})
+
+	t.Run("any asker", func(t *testing.T) {
+		s := &script{replies: []reply{ok(`{"findings":[]}`), {outcome: llm.OutcomeTimedOut}}}
+		got := Scan(t.Context(), s, Request{Prompt: "P"})
+		if got.Outcome != llm.OutcomeOK || got.Findings == nil || len(got.Findings) != 0 {
+			t.Errorf("clean answer: got %+v", got)
+		}
+		if s.systems[0] != SystemMessage || s.prompts[0] != "P" || s.schemas[0].Name != SchemaName {
+			t.Errorf("call = %q %q %q", s.systems[0], s.prompts[0], s.schemas[0].Name)
+		}
+		got = Scan(t.Context(), s, Request{Prompt: "P"})
+		if got.Outcome != llm.OutcomeTimedOut || got.Err == nil || !got.Cost.Answered {
+			t.Errorf("timed out: got %+v", got)
+		}
+	})
 }
 
 func TestParseSecurityScanIntegralLines(t *testing.T) {

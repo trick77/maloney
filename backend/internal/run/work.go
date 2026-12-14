@@ -404,7 +404,8 @@ func (w *dayWork) keepCalls(ctx context.Context, scanID int64, calls ...store.Ca
 
 // marks matches an answer's kept findings against what the repo already
 // knows: a mute makes one muted; else an earlier finding of the same file
-// makes it a repeat of that row. Earlier means judged in any scan, or
+// makes it a repeat of that row (repeatTarget when it overlaps several). A
+// mute wins over any row. Earlier means judged in any scan, or
 // unjudged in this one (a window's overlap, a cursor reset, a later chunk
 // quoting the same lines): the judge rates that row once, and the repeat
 // follows it. An unjudged row of an ended scan is never judged, so it is
@@ -437,6 +438,10 @@ func (w *dayWork) marks(ctx context.Context, s *store.Scan, kept []scan.Finding)
 			}
 		}
 	}
+	statusOf := map[int64]string{}
+	for _, row := range known {
+		statusOf[row.ID] = row.Status
+	}
 	muted := scan.MatchKnown(kept, store.KnownMutes(mutes))
 	repeats := scan.MatchKnown(kept, store.KnownFindings(known))
 	for i := range kept {
@@ -447,10 +452,31 @@ func (w *dayWork) marks(ctx context.Context, s *store.Scan, kept []scan.Finding)
 			if marks.RepeatOf == nil {
 				marks.RepeatOf = map[int]int64{}
 			}
-			marks.RepeatOf[i] = repeats[i][0]
+			marks.RepeatOf[i] = repeatTarget(repeats[i], statusOf)
 		}
 	}
 	return marks, nil
+}
+
+// repeatRank orders the statuses of the rows a finding may repeat. A repeat
+// follows its row's verdict, so the row that can still be reported wins: a
+// critical one first; then an unjudged one of this scan, which the judge may
+// yet rate critical; then not critical; a dropped one last. A finding that
+// overlaps a dropped row and a critical one is the critical flaw found again,
+// not the dropped one.
+var repeatRank = map[string]int{
+	store.FindingCritical:      0,
+	store.FindingUnjudged:      1,
+	store.FindingNotCritical:   2,
+	store.FindingJudgedDropped: 3,
+}
+
+// repeatTarget is the matched row a finding repeats: the best ranked
+// status (repeatRank), the oldest row within it.
+func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
+	return slices.MinFunc(ids, func(a, b int64) int {
+		return cmp.Or(cmp.Compare(repeatRank[statusOf[a]], repeatRank[statusOf[b]]), cmp.Compare(a, b))
+	})
 }
 
 // complete judges the scan's unjudged findings, ends it completed, reports

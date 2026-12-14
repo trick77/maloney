@@ -26,7 +26,7 @@ func TestPreview(t *testing.T) {
 	}
 	now := time.Now().Truncate(time.Minute)
 	d := Deps{DB: openDB(t), Version: "0.4.1", Now: time.Now,
-		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3},
+		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1},
 		Teams: []*config.Team{
 			{Slug: "payments", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
 				Bitbucket: config.Bitbucket{BaseURL: "https://bitbucket.example.com"}},
@@ -58,7 +58,7 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 		return time.Date(y, m, dd, 2, 0, 0, 0, time.Local)
 	}
 	label := func(back int) string { return dayStart(back).Format(time.DateOnly) }
-	outcomes := []string{"", store.DayBudgetSpent, store.DayBudgetSpent, store.DayNothingToScan, store.DayBudgetSpent,
+	outcomes := []string{"", store.DayBudgetSpent, store.DayRepoLimit, store.DayNothingToScan, store.DayBudgetSpent,
 		store.DayFailed, store.DayBudgetSpent}
 	for back, o := range outcomes {
 		s.day(team, label(back), dayStart(back), o, dayStart(back).Add(95*time.Minute))

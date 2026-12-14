@@ -65,7 +65,8 @@ func TestEndToEnd(t *testing.T) {
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL,
-		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, ChunkTokens: config.DefaultChunkTokens,
+		// Repos per day high enough that one day scans every seeded repo.
+		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10, ChunkTokens: config.DefaultChunkTokens,
 			CloneMaxBytes: 1 << 20},
 		Teams: []*config.Team{team}}
 	if cfg.Scan.CloneMaxBytes < fakes.SmallMax || cfg.Scan.CloneMaxBytes >= fakes.LargeBytes {

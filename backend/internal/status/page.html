@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>maloney</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg?v={{.IconVersion}}">
+<style>{{.CSS}}</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
+  <div class="meta">
+    <span>version <b>{{.Version}}</b></span>
+    <span>next scan day <b title="{{.NextDay.Title}}">{{.NextDay.Text}}</b></span>
+    <span>{{.MaxCalls}} budget calls per team and day</span>
+  </div>
+</header>
+<main>
+{{if not .Teams}}<section class="team"><div class="panel"><p class="empty">No teams are configured. Add one to teams.yaml and restart.</p></div></section>{{end}}
+{{range .Teams}}<section class="team" id="team-{{.Slug}}">
+  <div class="th"><h2>{{.Slug}}</h2>{{if .Disabled}}<span class="pill bad">disabled</span>{{else}}<span class="facts"><span class="code">{{.Model}}</span>&ensp;·&ensp;{{.Language}}</span>{{if .Scanning}}<span class="pill on">scanning on</span>{{else}}<span class="pill off">scanning off</span>{{end}}{{end}}</div>
+{{if .Disabled}}  <div class="panel"><p class="reason"><span class="k">Why</span><code>{{.Reason}}</code></p></div>
+{{else}}
+  <div class="h3"><h3>Scan days</h3><p>Last {{$.DayLimit}}, newest first.</p></div>
+  <div class="panel scroll">
+{{if .Days}}  <table class="t days">
+    <thead><tr><th>Day</th><th>Outcome</th><th class="num" title="calls counted against the day's budget (profile, scan)">Budget</th><th class="num" title="every call, judge rounds included">Calls</th><th class="num">Cost</th></tr></thead>
+    <tbody>
+{{range .Days}}    <tr><td title="{{.Claimed}}">{{with .Year}}<span class="yr">{{.}}-</span>{{end}}{{.MonthDay}}</td><td><span class="pill {{.Outcome.Class}}"{{if .Outcome.Title}} title="{{.Outcome.Title}}"{{end}}>{{.Outcome.Text}}</span></td><td class="num">{{.Budget}}<span class="of"> / {{$.MaxCalls}}</span></td><td class="num">{{.Calls}}</td><td class="num">{{.Cost}}{{if .Unpriced}}<div class="sub">{{.Unpriced}}</div>{{end}}</td></tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No scan day yet.</p>
+{{end}}  </div>
+
+  <div class="h3"><h3>Repositories</h3><p>Newest scan of each, findings counted over all scans.</p></div>
+  <div class="panel">
+{{if .Repos}}  <table class="t repos">
+    <thead><tr><th>Repository</th><th>Last scan</th><th>Head</th><th>When</th><th>Findings</th><th>Report</th></tr></thead>
+    <tbody>
+{{range .Repos}}    <tr>
+      <td class="repo"><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span></td>
+      <td data-label="Scan"><div class="state"><span class="pill {{.State.Class}}">{{.State.Text}}</span>{{if .Progress}}<progress value="{{.Done}}" max="{{.Total}}" aria-label="files done">{{.Done}} of {{.Total}}</progress><span class="why">{{.Progress}}</span>{{end}}{{if .State.Title}}<span class="why">{{.State.Title}}</span>{{end}}</div></td>
+      <td data-label="Head"><span class="code" title="{{.Branch}}">{{.Commit}}</span></td>
+      <td data-label="When"><span title="{{.When.Title}}">{{.When.Text}}</span></td>
+      <td data-label="Findings">{{if .Counts}}<span class="counts">{{range .Counts}}<span class="c {{.Class}}" title="{{.Title}}"><b>{{.N}}</b>{{.Label}}</span>{{end}}</span>{{else}}<span class="none">none</span>{{end}}</td>
+      <td data-label="Report">{{if .PR.URL}}<a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a>{{else if .PR.Text}}<span class="sub">{{.PR.Text}}</span>{{else}}<span class="none">none</span>{{end}}</td>
+    </tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No repository scanned yet.</p>
+{{end}}  </div>
+{{end}}</section>
+{{end}}
+<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}. Counts only: finding texts stay in the report PRs.</div>
+</main>
+</body>
+</html>

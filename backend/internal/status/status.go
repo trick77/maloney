@@ -1,0 +1,449 @@
+// Package status is the read-only status page: per team its configuration,
+// its scan days (budget and cost) and its repositories' last scan, findings
+// counted by status. Server-rendered from one embedded template, fonts and
+// icon embedded too: the page makes no request off this host and runs no
+// script.
+//
+// It shows figures, states and references only: never a finding's text, a
+// file path, a repository profile or a secret. The view is built from an
+// allowlist of fields; *config.Team never reaches the template.
+package status
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"embed"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/trick77/ship/kit/httpx"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// Route patterns, for mounting on the service's mux.
+const (
+	RoutePage = "GET /{$}"
+	RouteFont = "GET /fonts/{name}"
+	RouteIcon = "GET /icon.svg"
+)
+
+// DayLimit is how many scan days a team shows.
+const DayLimit = 14
+
+// Deps is what the page reads.
+type Deps struct {
+	DB *sql.DB
+	// Teams are the enabled teams, Disabled the rest by slug with the reason
+	// (config.Config's two fields).
+	Teams    []*config.Team
+	Disabled map[string]string
+	Scan     config.Scan
+	Version  string
+	// Now is the clock; times show in its location (time.Now: TZ).
+	Now func() time.Time
+}
+
+//go:embed page.html
+var pageHTML string
+
+//go:embed page.css
+var pageCSS string
+
+//go:embed icon.svg
+var iconSVG []byte
+
+//go:embed fonts/*.woff2
+var fonts embed.FS
+
+// fontFiles are the fonts by file name; fontVersion goes into their URLs:
+// they are cached for a year, a changed file needs a new URL. iconVersion
+// likewise.
+var fontFiles, fontVersion = func() (map[string][]byte, string) {
+	files := map[string][]byte{}
+	h := sha256.New()
+	ents, _ := fonts.ReadDir("fonts")
+	for _, e := range ents {
+		b, _ := fonts.ReadFile("fonts/" + e.Name())
+		files[e.Name()] = b
+		h.Write(b)
+	}
+	return files, hex.EncodeToString(h.Sum(nil))[:10]
+}()
+
+var iconVersion = func() string {
+	h := sha256.Sum256(iconSVG)
+	return hex.EncodeToString(h[:5])
+}()
+
+// css is the page's one inline style, allowed by its hash in CSP: no
+// 'unsafe-inline', no style attribute anywhere, no script.
+var css = strings.ReplaceAll(pageCSS, "@v@", fontVersion)
+
+// CSP is the page's Content-Security-Policy: nothing but its own fonts and
+// icon, and the one inline style by hash.
+var CSP = func() string {
+	h := sha256.Sum256([]byte(css))
+	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(h[:]) + "'; " +
+		"font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}()
+
+var page = template.Must(template.New("page").Parse(pageHTML))
+
+// Routes serves the page, its fonts and its icon under the Route* patterns,
+// with kit's security headers and CSP.
+func Routes(d Deps) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc(RoutePage, d.page)
+	mux.HandleFunc(RouteFont, serveFont)
+	mux.HandleFunc(RouteIcon, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = w.Write(iconSVG)
+	})
+	return httpx.Chain(mux, httpx.SecurityHeaders(CSP))
+}
+
+func serveFont(w http.ResponseWriter, r *http.Request) {
+	b, ok := fontFiles[r.PathValue("name")]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "font/woff2")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	_, _ = w.Write(b)
+}
+
+func (d Deps) page(w http.ResponseWriter, r *http.Request) {
+	v, err := d.view(r.Context())
+	if err != nil {
+		httpx.ServerError(w, r, err, "status unavailable")
+		return
+	}
+	var buf bytes.Buffer
+	if err := page.Execute(&buf, v); err != nil {
+		httpx.ServerError(w, r, err, "status unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
+}
+
+// --- view model ---------------------------------------------------------------
+//
+// Every string is worked out here, so the template only prints.
+
+type pageView struct {
+	CSS         template.CSS
+	IconVersion string
+	Version     string
+	NextDay     cell
+	MaxCalls    int
+	DayLimit    int
+	Teams       []teamView
+	Rendered    string
+	Zone        string
+}
+
+// cell is a piece of text with its CSS class and tooltip.
+type cell struct {
+	Text, Class, Title string
+}
+
+// teamView is a team as shown: an allowlist of config.Team's fields. A
+// secret has no field here to land in.
+type teamView struct {
+	Slug     string
+	Model    string
+	Language string
+	Scanning bool
+	Disabled bool
+	Reason   string
+	Days     []dayView
+	Repos    []repoView
+}
+
+// dayView is one scan day; Year is split off the date so a phone can drop
+// it.
+type dayView struct {
+	Year     string
+	MonthDay string
+	Claimed  string
+	Outcome  cell
+	Budget   int
+	Calls    int
+	Cost     string
+	Unpriced string
+}
+
+type repoView struct {
+	Project, Repo string
+	State         cell
+	Done, Total   int
+	Progress      string
+	Commit        string
+	Branch        string
+	When          cell
+	Counts        []countView
+	PR            prView
+}
+
+type countView struct {
+	N            int
+	Label, Class string
+	Title        string
+}
+
+type prView struct {
+	Text, URL string
+}
+
+func (d Deps) view(ctx context.Context) (*pageView, error) {
+	now := d.Now()
+	v := &pageView{
+		CSS:         template.CSS(css), //nolint:gosec // G203: our own embedded stylesheet, no input in it
+		IconVersion: iconVersion,
+		Version:     d.Version,
+		NextDay:     nextDay(d.Scan, now),
+		MaxCalls:    d.Scan.MaxCallsPerDay,
+		DayLimit:    DayLimit,
+		Rendered:    abs(now),
+		Zone:        now.Format("MST"),
+	}
+	for _, t := range d.Teams {
+		tv := teamView{Slug: t.Slug, Model: t.Model, Language: language(t.Language), Scanning: t.SecurityScan}
+		days, err := store.TeamDays(ctx, d.DB, t.Slug, DayLimit)
+		if err != nil {
+			return nil, err
+		}
+		for _, day := range days {
+			tv.Days = append(tv.Days, dayRow(day, now))
+		}
+		repos, err := store.RepoStatuses(ctx, d.DB, t.Slug)
+		if err != nil {
+			return nil, err
+		}
+		for _, rs := range repos {
+			tv.Repos = append(tv.Repos, repoRow(rs, t.Bitbucket.BaseURL, now))
+		}
+		v.Teams = append(v.Teams, tv)
+	}
+	slugs := make([]string, 0, len(d.Disabled))
+	for s := range d.Disabled {
+		slugs = append(slugs, s)
+	}
+	slices.Sort(slugs)
+	for _, s := range slugs {
+		v.Teams = append(v.Teams, teamView{Slug: s, Disabled: true, Reason: d.Disabled[s]})
+	}
+	return v, nil
+}
+
+func language(l config.Lang) string {
+	switch l {
+	case config.DE:
+		return "German"
+	case config.EN:
+		return "English"
+	}
+	return strings.ToUpper(string(l))
+}
+
+// nextDay is when the next scan day starts: today's start if still ahead,
+// else tomorrow's (time.Date, so a DST change shifts no wall clock).
+func nextDay(s config.Scan, now time.Time) cell {
+	y, m, dd := now.Date()
+	at := time.Date(y, m, dd, s.DayStartHour, s.DayStartMinute, 0, 0, now.Location())
+	if !at.After(now) {
+		at = time.Date(y, m, dd+1, s.DayStartHour, s.DayStartMinute, 0, 0, now.Location())
+	}
+	return cell{Text: at.Format("Mon 2006-01-02 15:04") + ", in " + compact(at.Sub(now)), Title: at.Format(time.RFC3339)}
+}
+
+func dayRow(d store.DayStatus, now time.Time) dayView {
+	v := dayView{MonthDay: d.Day, Budget: d.BudgetCalls, Calls: d.Calls, Claimed: "started " + abs(d.ClaimedAt.In(now.Location()))}
+	if y, md, ok := strings.Cut(d.Day, "-"); ok {
+		v.Year, v.MonthDay = y, md
+	}
+	if d.FinishedAt != nil {
+		v.Claimed += ", finished " + abs(d.FinishedAt.In(now.Location()))
+	}
+	v.Outcome = outcome(d)
+	v.Cost = "–"
+	if d.Calls > d.UnpricedCalls {
+		v.Cost = usd(d.CostNanoUSD)
+	}
+	if d.UnpricedCalls > 0 {
+		v.Unpriced = fmt.Sprintf("+ %d unpriced", d.UnpricedCalls)
+	}
+	return v
+}
+
+func outcome(d store.DayStatus) cell {
+	if d.Outcome == nil {
+		if d.FinishedAt == nil {
+			return cell{Text: "in progress", Class: "run"}
+		}
+		return cell{Text: "finished"}
+	}
+	switch *d.Outcome {
+	case store.DayBudgetSpent:
+		return cell{Text: "budget spent", Class: "on", Title: "the day's calls are used up"}
+	case store.DayNothingToScan:
+		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
+	case store.DayFailed:
+		return cell{Text: "failed", Class: "bad", Title: "the day ended on an error; the log says which"}
+	}
+	return cell{Text: *d.Outcome}
+}
+
+// usd is nano USD as dollars: cents, or "< $0.01" for a priced sliver.
+func usd(nano int64) string {
+	if nano > 0 && nano < 10_000_000 {
+		return "< $0.01"
+	}
+	cents := (nano + 5_000_000) / 10_000_000
+	return "$" + strconv.FormatInt(cents/100, 10) + "." + fmt.Sprintf("%02d", cents%100)
+}
+
+func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
+	s := rs.LastScan
+	v := repoView{Project: rs.Project, Repo: rs.Repo, Commit: shortSHA(s.CommitID), Branch: s.Branch}
+	at := s.UpdatedAt
+	if s.FinishedAt != nil {
+		at = *s.FinishedAt
+	}
+	v.When = cell{Text: ago(at, now), Title: abs(at.In(now.Location()))}
+	switch s.Status {
+	case store.ScanRunning:
+		v.State = cell{Text: "running", Class: "run"}
+		v.Done, v.Total = s.FilesScanned+s.FilesSkipped, s.FilesTotal
+		if v.Total > 0 {
+			v.Progress = fmt.Sprintf("%d of %d files", v.Done, v.Total)
+		}
+		if s.FailedAttempts > 0 {
+			v.State.Title = fmt.Sprintf("%d failed attempts at the cursor", s.FailedAttempts)
+		}
+	case store.ScanCompleted:
+		v.State = cell{Text: "completed", Class: "on"}
+	case store.ScanAbandoned:
+		v.State = cell{Text: "abandoned", Class: "bad"}
+		if s.EndReason != nil {
+			v.State.Title = endReason(*s.EndReason)
+		}
+	case store.ScanTooLarge:
+		v.State = cell{Text: "too large", Class: "warn", Title: "over the clone size limit"}
+	default:
+		v.State = cell{Text: s.Status}
+	}
+	v.Counts = counts(rs.Findings)
+	if p := rs.LivePR; p != nil {
+		v.PR = prView{Text: "opening"}
+		if p.PRID != nil {
+			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: prURL(baseURL, rs.Project, rs.Repo, *p.PRID)}
+		}
+	}
+	return v
+}
+
+func endReason(r string) string {
+	switch r {
+	case store.EndHeadMoved:
+		return "the branch head moved"
+	case store.EndTooManyFailures:
+		return "too many failures in a row"
+	case store.EndRepoGone:
+		return "the repository is gone"
+	case store.EndTooLarge:
+		return "over the clone size limit"
+	}
+	return r
+}
+
+// statusCounts are the finding states as shown, in order.
+var statusCounts = []struct{ status, label, class, title string }{
+	{store.FindingCritical, "critical", "crit", "judged critical"},
+	{store.FindingNotCritical, "not critical", "", "judged real but not critical"},
+	{store.FindingUnjudged, "unjudged", "", "kept, waiting for the judge"},
+	{store.FindingJudgedDropped, "dropped", "", "dropped by the judge"},
+	{store.FindingRepeat, "repeat", "", "seen before, inherits the earlier verdict"},
+	{store.FindingDroppedValidation, "invalid", "", "dropped in validation (evidence not found, secret in text, ...)"},
+	{store.FindingMuted, "muted", "muted", "marked a false positive in a report PR"},
+}
+
+// counts are the non-zero finding counts.
+func counts(by map[string]int) []countView {
+	var out []countView
+	for _, s := range statusCounts {
+		if n := by[s.status]; n > 0 {
+			out = append(out, countView{N: n, Label: s.label, Class: s.class, Title: s.title})
+		}
+	}
+	return out
+}
+
+// prURL is the PR's overview page on Bitbucket, built like the bitbucket
+// package's links (url.URL escapes each segment); "" when the base does not
+// parse.
+func prURL(base, project, repo string, id int) string {
+	u, err := url.Parse(strings.TrimSuffix(base, "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	u.Path += fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
+	u.RawPath = ""
+	return u.String()
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
+
+// compact is a duration for people: "<1m", "42m", "5h", "1h 40m", "3d".
+func compact(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	case d < 10*time.Hour:
+		h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
+		if m == 0 {
+			return strconv.Itoa(h) + "h"
+		}
+		return fmt.Sprintf("%dh %dm", h, m)
+	case d < 48*time.Hour:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	}
+	return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+}
+
+// ago is "42m ago" against now; "just now" for a time not before it.
+func ago(t, now time.Time) string {
+	if !t.Before(now) {
+		return "just now"
+	}
+	return compact(now.Sub(t)) + " ago"
+}
+
+// abs is the time for a tooltip, in the clock's zone.
+func abs(t time.Time) string {
+	return t.Format("2006-01-02 15:04 MST")
+}

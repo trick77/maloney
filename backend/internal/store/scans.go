@@ -42,7 +42,10 @@ var endStatuses = []string{ScanCompleted, ScanAbandoned, ScanTooLarge}
 
 // Scan end reasons the runner writes (scans.end_reason has no CHECK).
 const (
-	// EndHeadMoved: the branch head moved; ReplaceScan starts over.
+	// EndHeadMoved: the clone lost the scan's commit (its directory gone)
+	// and a fetch brought the branch's new head; ReplaceScan starts over
+	// there. A head that moved alone does not end a scan: it finishes at its
+	// commit.
 	EndHeadMoved = "head_moved"
 	// EndTooManyFailures: failed_attempts at the cursor reached the cap.
 	EndTooManyFailures = "too_many_failures"

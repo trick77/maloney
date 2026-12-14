@@ -44,9 +44,13 @@ func (sr *scanRun) close() {
 }
 
 // resume works the team's running scan: ended when its repo is no longer
-// the team's or no longer on Bitbucket, or its branch is gone; started over
-// at the new head when the branch moved; refetched when the clone is gone;
-// its cursor reset when the file order hashes differently at the same commit.
+// the team's or no longer on Bitbucket, or its branch is gone; else it goes
+// on at the commit it started on, wherever the branch head is now, so a repo
+// pushed to daily still gets scanned to the end (the next scan takes the new
+// head). The clone is fetched only when it no longer holds that commit: a
+// fetch prunes the old commit. When the fetch brings another commit the scan
+// can no longer go on and is replaced by one at it (EndHeadMoved). Its
+// cursor is reset when the file order hashes differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
 	if !w.held[keyOf(s.Project, s.Repo)] && !w.unlisted[strings.ToUpper(s.Project)] {
@@ -62,15 +66,12 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	if info.Archived {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
-	head, found, err := w.bb.BranchHead(ctx, s.Project, s.Repo, s.Branch)
+	_, found, err := w.bb.BranchHead(ctx, s.Project, s.Repo, s.Branch)
 	if err != nil {
 		return fmt.Errorf("branch head %s/%s: %w", s.Project, s.Repo, err)
 	}
 	if !found {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
-	}
-	if head != s.CommitID {
-		return w.replace(ctx, s, repo, info.CloneURL, head)
 	}
 	if have, err := w.cloneHead(ctx, repo); err != nil || have != s.CommitID {
 		commit, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
@@ -82,8 +83,8 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		case err != nil:
 			return w.gitFailure(ctx, s, repo, "fetch", err)
 		case commit != s.CommitID:
-			// Moved between Bitbucket's answer and the fetch.
-			return w.replace(ctx, s, repo, info.CloneURL, commit)
+			// The clone lost the scan's commit and the branch moved on.
+			return w.replace(ctx, s, repo, commit)
 		}
 	}
 	sr, err := w.open(ctx, repo, s.CommitID)
@@ -107,22 +108,10 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	return w.work(ctx, sr)
 }
 
-// replace ends the running scan, its branch moved to head, and starts one at
-// the commit fetched in its place.
-func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo, cloneURL, head string) error {
+// replace ends the running scan, whose commit the clone no longer holds,
+// and starts one at commit, the one fetched in its place.
+func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo, commit string) error {
 	db := w.r.d.DB
-	commit, err := w.fetch(ctx, repo, cloneURL, s.Branch)
-	switch {
-	case errors.Is(err, gitrepo.ErrTooLarge):
-		if err := store.EndScan(ctx, db, s.ID, store.ScanAbandoned, store.EndHeadMoved, w.r.now()); err != nil {
-			return err
-		}
-		return w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Branch: s.Branch, CommitID: head})
-	case errors.Is(err, gitrepo.ErrBranchNotFound):
-		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
-	case err != nil:
-		return w.gitFailure(ctx, s, repo, "fetch", err)
-	}
 	sr, err := w.open(ctx, repo, commit)
 	if err != nil {
 		return w.gitFailure(ctx, s, repo, "open", err)

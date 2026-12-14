@@ -1,0 +1,37 @@
+name: CI
+
+# Every pull request, fork PRs included (read-only token, no secrets): Dependabot and outside contributors have no
+# pre-push hook. Own pushes are gated by the hook already. By hand: gh workflow run CI --ref <branch>
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: trick77/ship/.github/workflows/check.yaml@master
+    with:
+      go-dir: backend
+
+  # Lands a routine Dependabot bump once check passed, assigns the rest to trick77 (ship's dependabot.yaml says how).
+  # !cancelled(): a red gate still assigns, a run superseded by a newer push does not. Dependabot's PRs alone call it:
+  # no skipped check on others, no write grant asked on a fork's PR.
+  dependabot:
+    needs: [check]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    uses: trick77/ship/.github/workflows/dependabot.yaml@master
+    with:
+      check: ${{ needs.check.result }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write

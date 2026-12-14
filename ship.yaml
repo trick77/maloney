@@ -1,0 +1,10 @@
+# The gate (make check, and ship pre-push in the hook) and the release, see github.com/trick77/ship.
+visibility: public
+go:
+  dir: backend
+  # SQLite is Go generated from wasm: -race instruments each of its memory accesses and slows the store tests
+  # several-fold. -race=false drops the compiler's checkptr with it, -d=checkptr keeps that. A pattern that matches
+  # no package is silent: a go-sqlite3 bump that moves the generated module needs the path here.
+  testflags: ["-gcflags=github.com/ncruces/go-sqlite3-wasm/...=-race=false -d=checkptr"]
+images:
+  - { containerfile: backend/Containerfile }

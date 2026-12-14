@@ -1,0 +1,9 @@
+bin/
+.env
+# Any .env variant: a bare `.env` rule leaves `.env.bak`/`.env.local`
+# committable, and they hold Bitbucket tokens and webhook secrets.
+.env.*
+!.env.example
+/data/
+# The deployment's own teams file; teams.example.yaml is the template.
+/teams.yaml

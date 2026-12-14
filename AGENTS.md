@@ -1,0 +1,24 @@
+# AGENTS.md
+
+Daily security scan of Bitbucket Data Center 10.x repos (on-prem), findings reported as a PR. Go module in
+`backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, plumbing from ship's kit.
+
+## Commands
+
+- Gate = `make check` (ship master; `SHIP_CMD=<binary>` locally). GitHub is never first to find a failure.
+- Commit subjects + PR titles: Go style `area: what` (`config: …`, `store: …`), gated by ship; release notes list them by area.
+- Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
+- Release: `gh workflow run Release`, GitHub-hosted runners only.
+
+## Rules
+
+- Env vars `BACKEND_*` only, all in `config.go`; invalid values abort the boot naming the variable.
+- `teams.yaml`: secrets as env var names, never values. Unknown key or bad value disables that team only, logged
+  `team_disabled team=<slug>`; file faults (unparseable, duplicate slug, two teams claiming one repo on one
+  server) abort. Every team line carries `team=`.
+- No secret in logs, the DB, `/readyz` or a future status page.
+- DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
+  table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.
+- Tests: real SQLite file in `t.TempDir()`, never `:memory:`. Wait on events (`kit/waittest`), never sleeps.
+- Probes are exec (`maloney -healthcheck`): kit answers loopback only.
+- uid/gid `65532:65532`; bind mounts, never named volumes; no web framework, no ORM.

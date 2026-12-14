@@ -1,5 +1,5 @@
 // Package store opens the SQLite database (pure-Go ncruces driver, so the
-// binary stays CGO_ENABLED=0 and the image distroless) and applies the
+// binary stays CGO_ENABLED=0) and applies the
 // embedded migrations.
 package store
 

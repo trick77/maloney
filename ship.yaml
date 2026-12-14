@@ -8,3 +8,5 @@ go:
   testflags: ["-gcflags=github.com/ncruces/go-sqlite3-wasm/...=-race=false -d=checkptr"]
 images:
   - { containerfile: backend/Containerfile }
+allow:
+  - { rule: distroless, image: "", why: "maloney fetches repositories with the git binary, which needs a userland" }

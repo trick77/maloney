@@ -1,0 +1,422 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/maloney/internal/bitbucket"
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/onboarding"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+const dayFailed = store.DayFailed
+
+// RunDay runs the team's scan day: claimed on first call, then the running
+// scan resumed and repos tried in rotation until the day's calls are used up
+// or no repo is left, then finished with the matching outcome. A finished
+// day does nothing. ctx ending leaves the day open, for the next start to
+// resume; any other error finishes it as failed and is returned.
+func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
+	ctx = logging.With(ctx, "team", team.Slug)
+	d, created, err := store.ClaimDay(ctx, r.d.DB, team.Slug, day, r.now())
+	if err != nil {
+		return err
+	}
+	if d.FinishedAt != nil {
+		return nil
+	}
+	if created {
+		r.log.InfoContext(ctx, "scan_day_started", "day", day)
+	} else {
+		r.log.InfoContext(ctx, "scan_day_resumed", "day", day)
+	}
+	outcome, err := r.workDay(ctx, team, day)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		outcome = dayFailed
+	}
+	r.finishDay(ctx, team, day, outcome)
+	return err
+}
+
+func (r *Runner) finishDay(ctx context.Context, team *config.Team, day, outcome string) {
+	if _, err := store.FinishDay(ctx, r.d.DB, team.Slug, day, outcome, r.now()); err != nil {
+		r.log.ErrorContext(ctx, "scan_day_finish_failed", "day", day, logging.Err(err))
+		return
+	}
+	r.log.InfoContext(ctx, "scan_day_finished", "day", day, "outcome", outcome)
+}
+
+// dayWork is one team's scan day as it runs; nothing of it outlives the
+// day.
+type dayWork struct {
+	r     *Runner
+	team  *config.Team
+	day   string
+	bb    Bitbucket
+	asker scan.Asker
+	// repos are the team's repos today, exclusions applied; held is their
+	// keys.
+	repos []candidate
+	held  map[repoKey]bool
+	// tried are the repos worked or passed over today: each at most once.
+	tried map[repoKey]bool
+	// worked is set once a scan made a call or ended today; failed counts
+	// the repos passed over on an error.
+	worked bool
+	failed int
+}
+
+// repoKey is a repo as compared: project key upper case, slug lower case,
+// as Bitbucket compares both.
+type repoKey struct{ project, repo string }
+
+func keyOf(project, repo string) repoKey {
+	return repoKey{project: strings.ToUpper(project), repo: strings.ToLower(repo)}
+}
+
+// candidate is one repo of the team: its reference as configured or
+// listed, and Bitbucket's view of it when the project listing gave one.
+type candidate struct {
+	ref  store.RepoRef
+	info *bitbucket.Repo
+}
+
+func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (string, error) {
+	bb, err := r.d.Bitbucket(team)
+	if err != nil {
+		return "", fmt.Errorf("bitbucket client: %w", err)
+	}
+	asker, err := r.d.Model(team)
+	if err != nil {
+		return "", fmt.Errorf("model client: %w", err)
+	}
+	w := &dayWork{r: r, team: team, day: day, bb: bb, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{}}
+	if w.repos, err = w.listRepos(ctx); err != nil {
+		return "", err
+	}
+	for _, c := range w.repos {
+		w.held[keyOf(c.ref.Project, c.ref.Repo)] = true
+	}
+	for {
+		left, err := store.RemainingBudget(ctx, r.d.DB, team.Slug, day, r.d.Scan.MaxCallsPerDay)
+		if err != nil {
+			return "", err
+		}
+		if left == 0 {
+			return store.DayBudgetSpent, nil
+		}
+		running, err := store.RunningScan(ctx, r.d.DB, team.Slug)
+		if err != nil {
+			return "", err
+		}
+		if running != nil {
+			if err := w.resumeChecked(ctx, running); err != nil {
+				return "", err
+			}
+			continue
+		}
+		c, ok, err := w.pick(ctx)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			if w.failed > 0 && !w.worked {
+				r.log.WarnContext(ctx, "scan_day_all_failed", "day", day, "failed", w.failed)
+				return dayFailed, nil
+			}
+			return store.DayNothingToScan, nil
+		}
+		w.tried[keyOf(c.ref.Project, c.ref.Repo)] = true
+		if err := w.start(ctx, c); err != nil {
+			return "", err
+		}
+	}
+}
+
+// resumeChecked resumes the running scan and refuses a resume that changed
+// nothing: no call, no cursor move, no failure counted, the scan still
+// running. The day loop would spin on it.
+func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
+	db := w.r.d.DB
+	w.tried[keyOf(s.Project, s.Repo)] = true
+	used, err := store.BudgetCallsUsed(ctx, db, w.team.Slug, w.day)
+	if err != nil {
+		return err
+	}
+	if err := w.resume(ctx, s); err != nil {
+		return err
+	}
+	after, err := store.RunningScan(ctx, db, w.team.Slug)
+	if err != nil || after == nil || after.ID != s.ID {
+		return err
+	}
+	usedAfter, err := store.BudgetCallsUsed(ctx, db, w.team.Slug, w.day)
+	if err != nil {
+		return err
+	}
+	if usedAfter == used && after.NextIndex == s.NextIndex && after.NextLine == s.NextLine &&
+		after.FailedAttempts == s.FailedAttempts && (after.RepoProfile == nil) == (s.RepoProfile == nil) {
+		return fmt.Errorf("scan %d of %s/%s made no progress", s.ID, s.Project, s.Repo)
+	}
+	return nil
+}
+
+// listRepos is the team's repos today: its teams.yaml projects united with
+// its claims (onboarding.Union, as onboarding.Effective unites them), a
+// whole project listed on Bitbucket without archived repos and without
+// those Team.Excluded matches. A repo named explicitly, in teams.yaml repos
+// or in a repo claim, is never excluded, even when its project is held whole
+// too: Union folds the name into the whole project, so the names are taken
+// from both lists before.
+func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
+	claims, err := store.NewClaims(w.r.d.DB).ListClaims(ctx, w.team.Slug)
+	if err != nil {
+		return nil, err
+	}
+	explicit := map[repoKey]bool{}
+	for _, list := range [][]config.ProjectScope{w.team.Projects, claims} {
+		for _, s := range list {
+			for _, repo := range s.Repos {
+				explicit[keyOf(s.Key, repo)] = true
+			}
+		}
+	}
+	var out []candidate
+	seen := map[repoKey]bool{}
+	add := func(c candidate) {
+		if k := keyOf(c.ref.Project, c.ref.Repo); !seen[k] {
+			seen[k] = true
+			out = append(out, c)
+		}
+	}
+	for _, s := range onboarding.Union(w.team.Projects, claims) {
+		if s.Repos != nil {
+			for _, repo := range s.Repos {
+				c, ok := w.resolve(ctx, s.Key, repo)
+				if ok {
+					add(c)
+				}
+			}
+			continue
+		}
+		listed, err := w.bb.ListProjectRepos(ctx, s.Key)
+		if err != nil {
+			if bitbucket.Status(err) == http.StatusNotFound {
+				w.r.log.WarnContext(ctx, "project_gone", "project", s.Key)
+				continue
+			}
+			return nil, fmt.Errorf("list project %s: %w", s.Key, err)
+		}
+		for _, br := range listed {
+			project := cmp.Or(br.Project, s.Key)
+			if br.Archived {
+				continue
+			}
+			if !explicit[keyOf(project, br.Slug)] && w.team.Excluded(br.Slug) {
+				w.r.log.DebugContext(ctx, "repo_excluded", "project", project, "repo", br.Slug)
+				continue
+			}
+			info := br
+			add(candidate{ref: store.RepoRef{Project: project, Repo: br.Slug}, info: &info})
+		}
+	}
+	return out, nil
+}
+
+// resolve is an explicitly named repo in Bitbucket's spelling, which the
+// rotation compares with the stored scans; false when Bitbucket says it is
+// gone. On any other error the configured spelling stands and start tries
+// again.
+func (w *dayWork) resolve(ctx context.Context, project, repo string) (candidate, bool) {
+	info, err := w.bb.RepoInfo(ctx, project, repo)
+	switch {
+	case bitbucket.Status(err) == http.StatusNotFound:
+		w.skip(ctx, project, repo, "repo_gone")
+		return candidate{}, false
+	case err != nil:
+		return candidate{ref: store.RepoRef{Project: project, Repo: repo}}, true
+	}
+	ref := store.RepoRef{Project: cmp.Or(info.Project, project), Repo: cmp.Or(info.Slug, repo)}
+	return candidate{ref: ref, info: &info}, true
+}
+
+// pick is the first repo in rotation order not tried today.
+func (w *dayWork) pick(ctx context.Context) (candidate, bool, error) {
+	var refs []store.RepoRef
+	byKey := map[repoKey]candidate{}
+	for _, c := range w.repos {
+		k := keyOf(c.ref.Project, c.ref.Repo)
+		if !w.tried[k] {
+			refs = append(refs, c.ref)
+			byKey[k] = c
+		}
+	}
+	if len(refs) == 0 {
+		return candidate{}, false, nil
+	}
+	order, err := store.RotationOrder(ctx, w.r.d.DB, w.team.Slug, refs)
+	if err != nil {
+		return candidate{}, false, err
+	}
+	return byKey[keyOf(order[0].Project, order[0].Repo)], true, nil
+}
+
+// skip logs a repo passed over without a scan.
+func (w *dayWork) skip(ctx context.Context, project, repo, why string) {
+	w.r.log.InfoContext(ctx, "repo_skipped", "project", project, "repo", repo, "reason", why)
+}
+
+// passOver logs a repo passed over on an error that is the repo's, not the
+// day's: the next repo is tried.
+func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err error) {
+	w.failed++
+	w.r.log.WarnContext(ctx, "repo_failed", "project", project, "repo", repo, "step", what, logging.Err(err))
+}
+
+// start tries a repo for a new scan: skipped when its default branch is
+// unchanged since its last completed scan (or since it was found too large),
+// or while it has a live report PR; else fetched, ordered and scanned.
+func (w *dayWork) start(ctx context.Context, c candidate) error {
+	r := w.r
+	db := r.d.DB
+	info := c.info
+	if info == nil {
+		got, err := w.bb.RepoInfo(ctx, c.ref.Project, c.ref.Repo)
+		if bitbucket.Status(err) == http.StatusNotFound {
+			w.skip(ctx, c.ref.Project, c.ref.Repo, "repo_gone")
+			return nil
+		}
+		if err != nil {
+			w.passOver(ctx, c.ref.Project, c.ref.Repo, "repo_info", err)
+			return nil
+		}
+		info = &got
+	}
+	// Bitbucket's spelling from here on: every store row and the clone path.
+	project, slug := cmp.Or(info.Project, c.ref.Project), cmp.Or(info.Slug, c.ref.Repo)
+	switch {
+	case info.Archived:
+		w.skip(ctx, project, slug, "archived")
+		return nil
+	case info.CloneURL == "":
+		w.passOver(ctx, project, slug, "clone_url", bitbucket.ErrNoHTTPClone)
+		return nil
+	}
+	branch, head, ok := w.defaultHead(ctx, project, slug)
+	if !ok {
+		return nil
+	}
+	if last, err := store.LastScan(ctx, db, w.team.Slug, project, slug); err != nil {
+		return err
+	} else if last != nil && last.Status == store.ScanTooLarge && last.CommitID == head {
+		w.skip(ctx, project, slug, "too_large_unchanged")
+		return nil
+	}
+	if done, err := store.LastCompletedScan(ctx, db, w.team.Slug, project, slug); err != nil {
+		return err
+	} else if done != nil && done.CommitID == head {
+		w.skip(ctx, project, slug, "unchanged")
+		return nil
+	}
+	if pr, err := store.LivePR(ctx, db, w.team.Slug, project, slug); err != nil {
+		return err
+	} else if pr != nil {
+		w.skip(ctx, project, slug, "live_pr")
+		return nil
+	}
+
+	repo := gitrepo.Repo{Team: w.team.Slug, Project: project, Slug: slug}
+	commit, err := w.fetch(ctx, repo, info.CloneURL, branch)
+	switch {
+	case errors.Is(err, gitrepo.ErrTooLarge):
+		return w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch, CommitID: head})
+	case errors.Is(err, gitrepo.ErrBranchNotFound):
+		w.skip(ctx, project, slug, "branch_gone")
+		return nil
+	case err != nil:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		w.passOver(ctx, project, slug, "fetch", err)
+		return nil
+	}
+	sr, err := w.open(ctx, repo, commit)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		w.passOver(ctx, project, slug, "open", err)
+		w.removeClone(ctx, repo)
+		return nil
+	}
+	id, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch,
+		CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files)}, r.now())
+	if err != nil {
+		sr.close()
+		return err
+	}
+	if sr.scan, err = store.GetScan(ctx, db, id); err != nil || sr.scan == nil {
+		sr.close()
+		return cmp.Or(err, fmt.Errorf("scan %d vanished", id))
+	}
+	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
+		"files", len(sr.plan.Files))
+	return w.work(ctx, sr)
+}
+
+// defaultHead is the repo's default branch, as a bare name, and its head;
+// false (logged) when the repo or the branch is not there or Bitbucket
+// failed.
+func (w *dayWork) defaultHead(ctx context.Context, project, slug string) (branch, head string, ok bool) {
+	ref, err := w.bb.DefaultBranch(ctx, project, slug)
+	if bitbucket.Status(err) == http.StatusNotFound {
+		w.skip(ctx, project, slug, "repo_gone")
+		return "", "", false
+	}
+	if err != nil {
+		w.passOver(ctx, project, slug, "default_branch", err)
+		return "", "", false
+	}
+	branch = strings.TrimPrefix(ref, "refs/heads/")
+	head, found, err := w.bb.BranchHead(ctx, project, slug, branch)
+	if err != nil {
+		w.passOver(ctx, project, slug, "branch_head", err)
+		return "", "", false
+	}
+	if !found {
+		w.skip(ctx, project, slug, "no_default_branch")
+		return "", "", false
+	}
+	return branch, head, true
+}
+
+// tooLarge records a repo over the clone size limit: its directory is gone
+// already.
+func (w *dayWork) tooLarge(ctx context.Context, s store.NewScan) error {
+	id, err := store.InsertTooLargeScan(ctx, w.r.d.DB, s, w.r.now())
+	if err != nil {
+		return err
+	}
+	w.worked = true
+	w.r.log.WarnContext(ctx, "repo_too_large", "project", s.Project, "repo", s.Repo, "scan", id)
+	return nil
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}

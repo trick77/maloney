@@ -1,0 +1,632 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// A budget of 3: repo a takes the profile and its one chunk and completes,
+// repo b gets its profile. The next day b resumes without a new profile and
+// completes; a, unchanged, is skipped.
+func TestDayTwoReposBudgetThree(t *testing.T) {
+	e := newEnv(t, 3)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.addRepo("PRJ", "b", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	if got := e.dayOutcome("t1", day1); got != store.DayBudgetSpent {
+		t.Errorf("day 1 outcome = %q, want %q", got, store.DayBudgetSpent)
+	}
+	if n := e.budgetUsed("t1", day1); n != 3 {
+		t.Errorf("day 1 budget calls = %d, want 3", n)
+	}
+	a, b := e.lastScan("t1", "PRJ", "a"), e.lastScan("t1", "PRJ", "b")
+	if a.Status != store.ScanCompleted || a.FilesScanned != 1 {
+		t.Errorf("a = %+v, want completed", a)
+	}
+	if b.Status != store.ScanRunning || b.RepoProfile == nil || b.NextIndex != 0 {
+		t.Errorf("b = %+v, want running with its profile, cursor 0", b)
+	}
+	if e.hasClone("t1", "PRJ", "a") {
+		t.Error("a's clone is still on disk after it completed")
+	}
+	if got := e.reporter.counts(); got[a.ID] != 1 || len(got) != 1 {
+		t.Errorf("reports = %v, want one for scan %d", got, a.ID)
+	}
+	if rows, err := store.ScanFindings(t.Context(), e.db, a.ID, store.FindingUnjudged); err != nil || len(rows) != 0 {
+		t.Errorf("a's unjudged findings = %d, %v; want all judged", len(rows), err)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
+		t.Errorf("day 2 outcome = %q, want %q", got, store.DayNothingToScan)
+	}
+	b = e.lastScan("t1", "PRJ", "b")
+	if b.Status != store.ScanCompleted || b.FilesScanned != 2 {
+		t.Errorf("b on day 2 = %+v, want completed", b)
+	}
+	if n := e.budgetUsed("t1", day2); n != 2 {
+		t.Errorf("day 2 budget calls = %d, want b's two chunks", n)
+	}
+	if n := e.model.calls(scan.ProfileSchemaName); n != 2 {
+		t.Errorf("profile calls = %d, want one per scan", n)
+	}
+	if got := e.reporter.counts(); got[b.ID] != 1 || len(got) != 2 {
+		t.Errorf("reports = %v, want one each", got)
+	}
+	if n := len(e.scans("t1")); n != 2 {
+		t.Errorf("scans = %d, want 2: unchanged a not scanned again", n)
+	}
+}
+
+// A shutdown during a scan call leaves the day open; the next start resumes
+// the day and the scan at its cursor, without a second profile.
+func TestRestartMidDay(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	e.model.onScan = func(n int) {
+		if n == 2 {
+			cancel()
+		}
+	}
+	if err := e.runner().RunDay(ctx, tm, day1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunDay() = %v, want canceled", err)
+	}
+	if got := e.dayOutcome("t1", day1); got != "" {
+		t.Fatalf("day finished as %q on shutdown", got)
+	}
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanRunning || s.NextIndex != 1 || s.FailedAttempts != 0 {
+		t.Fatalf("scan after shutdown = %+v, want running at index 1, no failure", s)
+	}
+
+	e.model.onScan = nil
+	e.runDay(e.runner(), tm, day1)
+	s = e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanCompleted || s.FilesScanned != 3 {
+		t.Errorf("scan = %+v, want completed", s)
+	}
+	if n := e.model.calls(scan.ProfileSchemaName); n != 1 {
+		t.Errorf("profile calls = %d, want 1", n)
+	}
+	// profile, chunk 1, the cut chunk 2 (in the ledger), chunk 2, chunk 3.
+	if n := e.budgetUsed("t1", day1); n != 5 {
+		t.Errorf("budget calls = %d, want 5", n)
+	}
+	if got := e.dayOutcome("t1", day1); got != store.DayNothingToScan {
+		t.Errorf("outcome = %q", got)
+	}
+}
+
+// The branch moved under a running scan: it is abandoned and a new one starts
+// at the new head.
+func TestHeadMoved(t *testing.T) {
+	e := newEnv(t, 2)
+	r := e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	old := e.lastScan("t1", "PRJ", "a")
+	if old.Status != store.ScanRunning || old.NextIndex != 1 {
+		t.Fatalf("day 1 scan = %+v", old)
+	}
+	e.commit(r, "f03.go", vulnFile("f03"))
+
+	e.runDay(e.runner(), tm, day2)
+	scans := e.scans("t1")
+	if len(scans) != 2 {
+		t.Fatalf("scans = %+v, want the old and its replacement", scans)
+	}
+	if o := scans[0]; o.Status != store.ScanAbandoned || o.EndReason == nil || *o.EndReason != store.EndHeadMoved {
+		t.Errorf("old scan = %+v, want abandoned head_moved", o)
+	}
+	if n := scans[1]; n.Status != store.ScanRunning || n.CommitID != r.head || n.FilesTotal != 3 || n.NextIndex != 1 {
+		t.Errorf("new scan = %+v, want running at %s over 3 files", n, r.head)
+	}
+}
+
+// A running scan whose file order hashes differently at the same commit
+// restarts from index 0; the findings found again repeat the stored ones.
+func TestOrderHashChanged(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.NextIndex != 1 {
+		t.Fatalf("day 1 scan = %+v", s)
+	}
+	first := e.model.scannedFiles()[0][0]
+	if _, err := e.db.ExecContext(t.Context(), `UPDATE scans SET order_hash = 'stale' WHERE id = ?`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	s = e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanRunning || s.OrderHash == "stale" || s.NextIndex != 2 || s.FilesScanned != 2 {
+		t.Errorf("scan = %+v, want reset to 0 and two chunks on", s)
+	}
+	scanned := e.model.scannedFiles()
+	if len(scanned) != 3 || scanned[1][0] != first {
+		t.Errorf("scanned = %v, want %s again first on day 2", scanned, first)
+	}
+	rows, err := store.FileFindings(t.Context(), e.db, "t1", "PRJ", "a", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statuses []string
+	for _, r := range rows {
+		statuses = append(statuses, r.Status)
+	}
+	if !slices.Equal(statuses, []string{store.FindingNotCritical, store.FindingRepeat}) {
+		t.Errorf("findings of %s = %v, want the judged one and its repeat", first, statuses)
+	}
+}
+
+// A repo over the clone limit gets a too_large row; the next repo is
+// scanned the same day, and the large one is not fetched again while its
+// head stays.
+func TestTooLarge(t *testing.T) {
+	e := newEnv(t, 10)
+	e.git = gitrepo.New(gittest.Bin(t), e.clones, 64<<10)
+	big := goFiles(1)
+	noise := make([]byte, 256<<10)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range noise {
+		noise[i] = byte(rng.Uint32())
+	}
+	big["blob.bin"] = string(noise)
+	e.addRepo("PRJ", "big", big)
+	e.addRepo("PRJ", "small", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	if s := e.lastScan("t1", "PRJ", "big"); s.Status != store.ScanTooLarge || s.EndReason == nil || *s.EndReason != store.EndTooLarge {
+		t.Errorf("big = %+v, want too_large", s)
+	}
+	if s := e.lastScan("t1", "PRJ", "small"); s.Status != store.ScanCompleted {
+		t.Errorf("small = %+v, want completed", s)
+	}
+	e.runDay(e.runner(), tm, day2)
+	if n := len(e.scans("t1")); n != 2 {
+		t.Errorf("scans after day 2 = %d, want no new row", n)
+	}
+}
+
+// A completed repo whose head did not move costs nothing the next day.
+func TestUnchangedHeadSkipped(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	calls := len(e.model.kinds)
+
+	e.runDay(e.runner(), tm, day2)
+	if n := len(e.model.kinds); n != calls {
+		t.Errorf("model calls on day 2 = %d, want none", n-calls)
+	}
+	if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
+		t.Errorf("outcome = %q", got)
+	}
+}
+
+// A repo with a live report PR gets no new scan.
+func TestLivePRSkipped(t *testing.T) {
+	e := newEnv(t, 10)
+	r := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	if _, err := store.InsertPR(t.Context(), e.db, store.NewPR{TeamSlug: "t1", Project: "PRJ", Repo: "a",
+		Branch: "maloney/security-scan-" + day1, CommitID: r.head}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.commit(r, "f02.go", vulnFile("f02"))
+	e.runDay(e.runner(), tm, day2)
+	if n := len(e.scans("t1")); n != 1 {
+		t.Errorf("scans = %d, want no new scan while the PR is live", n)
+	}
+}
+
+// *-infra repos of a whole project are carved out; one named explicitly, in
+// teams.yaml or in a repo claim, is scanned all the same, as is the rest.
+// Archived repos are not.
+func TestExplicitRepoNotExcluded(t *testing.T) {
+	e := newEnv(t, 20)
+	for _, slug := range []string{"app", "app-infra", "tools-infra"} {
+		e.addRepo("PRJ", slug, goFiles(1))
+	}
+	e.addRepo("OPS", "deploy-infra", goFiles(1))
+	e.addRepo("PRJ", "old", goFiles(1)).archived = true
+	tm := team("t1", whole("PRJ"), config.ProjectScope{Key: "OPS", Repos: []string{"deploy-infra"}})
+	if _, err := store.NewClaims(e.db).AddClaims(t.Context(), "t1", server,
+		[]config.ProjectScope{{Key: "PRJ", Repos: []string{"tools-infra"}}}, "team:t1"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.runDay(e.runner(), tm, day1)
+	var got []string
+	for _, s := range e.scans("t1") {
+		got = append(got, s.Project+"/"+s.Repo)
+	}
+	slices.Sort(got)
+	if want := []string{"OPS/deploy-infra", "PRJ/app", "PRJ/tools-infra"}; !slices.Equal(got, want) {
+		t.Errorf("scanned = %v, want %v", got, want)
+	}
+}
+
+// Rows carry Bitbucket's spelling of project and repo, not teams.yaml's.
+func TestBitbucketSpelling(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PLAT", "api", goFiles(1))
+	tm := team("t1", config.ProjectScope{Key: "plat", Repos: []string{"Api"}})
+
+	e.runDay(e.runner(), tm, day1)
+	scans := e.scans("t1")
+	if len(scans) != 1 || scans[0].Project != "PLAT" || scans[0].Repo != "api" || scans[0].Status != store.ScanCompleted {
+		t.Fatalf("scans = %+v, want one completed PLAT/api", scans)
+	}
+	var n int
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM findings
+		WHERE project_key <> 'PLAT' OR repo_slug <> 'api'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("findings in another spelling = %d, %v", n, err)
+	}
+	if err := e.db.QueryRowContext(t.Context(), `SELECT count(*) FROM calls
+		WHERE project_key <> 'PLAT' OR repo_slug <> 'api'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("calls in another spelling = %d, %v", n, err)
+	}
+}
+
+// The rotation compares Bitbucket's spelling with the stored scans: a repo
+// named in another case does not pass for one never scanned.
+func TestRotationUsesBitbucketSpelling(t *testing.T) {
+	e := newEnv(t, 10)
+	aaa := e.addRepo("PLAT", "aaa", goFiles(1))
+	api := e.addRepo("PLAT", "api", goFiles(1))
+	tm := team("t1", config.ProjectScope{Key: "plat", Repos: []string{"aaa", "Api"}})
+
+	e.runDay(e.runner(), tm, day1)
+	scans := e.scans("t1")
+	if len(scans) != 2 || scans[0].Repo != "aaa" || scans[1].Repo != "api" {
+		t.Fatalf("day 1 scans = %+v, want aaa then api", scans)
+	}
+	e.commit(aaa, "f02.go", vulnFile("f02"))
+	e.commit(api, "f02.go", vulnFile("f02"))
+	e.scan.MaxCallsPerDay = 2
+
+	e.runDay(e.runner(), tm, day2)
+	scans = e.scans("t1")
+	if len(scans) != 3 || scans[2].Repo != "aaa" {
+		t.Errorf("day 2 scans = %+v, want aaa, scanned longest ago, next", scans)
+	}
+}
+
+// A clone gone between days is fetched again and the same scan goes on.
+func TestCloneGoneResumes(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "PRJ", "a")
+	if err := e.git.Remove(gitrepo.Repo{Team: "t1", Project: "PRJ", Slug: "a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	got := e.lastScan("t1", "PRJ", "a")
+	if got.ID != s.ID || got.Status != store.ScanCompleted || got.FilesScanned != 2 {
+		t.Errorf("scan = %+v, want scan %d completed", got, s.ID)
+	}
+}
+
+// A broken reader in the judge stops the day with the scan still running;
+// the next day opens a fresh tree, judges and completes it.
+func TestJudgeReaderBroken(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	r := e.runner()
+	r.judge = func(context.Context, scan.JudgeDeps, scan.JudgeRequest) scan.JudgeRun {
+		return scan.JudgeRun{Err: gitrepo.ErrReaderBroken}
+	}
+	if err := r.RunDay(waittest.Context(t), tm, day1); !errors.Is(err, gitrepo.ErrReaderBroken) {
+		t.Fatalf("RunDay() = %v, want the broken reader", err)
+	}
+	if o := e.dayOutcome("t1", day1); o != store.DayFailed {
+		t.Errorf("day 1 = %q, want failed", o)
+	}
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanRunning || s.NextIndex != s.FilesTotal {
+		t.Fatalf("scan = %+v, want running at the end of its order", s)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	if s = e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted {
+		t.Errorf("scan = %+v, want completed", s)
+	}
+	if rows, err := store.ScanFindings(t.Context(), e.db, s.ID, store.FindingUnjudged); err != nil || len(rows) != 0 {
+		t.Errorf("unjudged = %d, %v", len(rows), err)
+	}
+	if n := e.model.calls(scan.SchemaName); n != 1 {
+		t.Errorf("scan calls = %d, want the one chunk only", n)
+	}
+}
+
+// A judge call failing at the scan's end stops the day with the scan
+// running; the MaxFailures-th day in a row completes it with the finding
+// left unjudged.
+func TestJudgeFailureAtScanEnd(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.model.failJudges = MaxFailures
+	tm := team("t1", whole("PRJ"))
+
+	for i, day := range []string{day1, day2} {
+		if err := e.runner().RunDay(waittest.Context(t), tm, day); err == nil {
+			t.Fatalf("RunDay(%s) = nil, want the judge failure", day)
+		}
+		s := e.lastScan("t1", "PRJ", "a")
+		if s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
+			t.Fatalf("scan after %s = %+v, want running with %d failures", day, s, i+1)
+		}
+	}
+	e.runDay(e.runner(), tm, day3)
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanCompleted {
+		t.Fatalf("scan = %+v, want completed", s)
+	}
+	if rows, err := store.ScanFindings(t.Context(), e.db, s.ID, store.FindingUnjudged); err != nil || len(rows) != 1 {
+		t.Errorf("unjudged = %d, %v; want the one finding", len(rows), err)
+	}
+	if got := e.reporter.counts(); got[s.ID] != 1 {
+		t.Errorf("reports = %v", got)
+	}
+}
+
+// Three failed scan calls in a row abandon the scan; the day goes on with
+// the next repo.
+func TestThreeFailuresAbandon(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.addRepo("PRJ", "b", goFiles(1))
+	e.model.failScans = 3
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanAbandoned || a.EndReason == nil || *a.EndReason != store.EndTooManyFailures {
+		t.Errorf("a = %+v, want abandoned too_many_failures", a)
+	}
+	if e.hasClone("t1", "PRJ", "a") {
+		t.Error("abandoned scan's clone is still on disk")
+	}
+	if b := e.lastScan("t1", "PRJ", "b"); b.Status != store.ScanCompleted {
+		t.Errorf("b = %+v, want completed", b)
+	}
+	// a: profile + 3 failed; b: profile + 1.
+	if n := e.budgetUsed("t1", day1); n != 6 {
+		t.Errorf("budget calls = %d, want 6", n)
+	}
+}
+
+// Twelve files' findings in one chunk: a judge run shows ten files, the rest
+// come back as NotShown and go to the next run.
+func TestJudgeNotShownFedBack(t *testing.T) {
+	e := newEnv(t, 10)
+	e.scan.ChunkTokens = 1000
+	e.addRepo("PRJ", "a", goFiles(12))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanCompleted {
+		t.Fatalf("scan = %+v", s)
+	}
+	rows, err := store.ScanFindings(t.Context(), e.db, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 12 {
+		t.Fatalf("findings = %d, want 12", len(rows))
+	}
+	for _, r := range rows {
+		if r.Status != store.FindingNotCritical {
+			t.Errorf("%s: status %s, want judged", r.File, r.Status)
+		}
+	}
+	if n := e.model.calls(scan.JudgeSchemaName); n != 2 {
+		t.Errorf("judge calls = %d, want 2 (ten files, then two)", n)
+	}
+}
+
+// A judge run that shows nothing (the front files fit no call) rotates the
+// first file to the back until every file was in front once.
+func TestJudgeRotatesStalledFiles(t *testing.T) {
+	e := newEnv(t, 10)
+	e.scan.ChunkTokens = 1000
+	e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+	r := e.runner()
+	var runs atomic.Int32
+	r.judge = func(_ context.Context, _ scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun {
+		runs.Add(1)
+		run := scan.JudgeRun{}
+		if req.Candidates[0].Finding.File == "f01.go" {
+			for _, c := range req.Candidates {
+				run.Judged = append(run.Judged, scan.JudgedCandidate{Candidate: c})
+				run.NotShown = append(run.NotShown, c.ID)
+			}
+			return run
+		}
+		run.Calls = []scan.JudgeCall{{Round: 1, Outcome: llm.OutcomeOK}}
+		for _, c := range req.Candidates {
+			if c.Finding.File == "f01.go" {
+				run.Judged = append(run.Judged, scan.JudgedCandidate{Candidate: c})
+				run.NotShown = append(run.NotShown, c.ID)
+				continue
+			}
+			run.Judged = append(run.Judged, scan.JudgedCandidate{Candidate: c, Verdict: scan.VerdictNotCritical,
+				Reason: "limited_impact", Judged: true})
+		}
+		return run
+	}
+
+	e.runDay(r, tm, day1)
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.Status != store.ScanCompleted {
+		t.Fatalf("scan = %+v", s)
+	}
+	rows, err := store.ScanFindings(t.Context(), e.db, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		want := store.FindingNotCritical
+		if row.File == "f01.go" {
+			want = store.FindingUnjudged
+		}
+		if row.Status != want {
+			t.Errorf("%s: %s, want %s", row.File, row.Status, want)
+		}
+	}
+	// f01 in front: nothing; rotated: the other two judged; f01 alone: given up.
+	if n := runs.Load(); n != 3 {
+		t.Errorf("judge runs = %d, want 3", n)
+	}
+}
+
+// The reporter is told once per completed scan; its error fails nothing.
+func TestReporterOncePerScanErrorNotFatal(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.addRepo("PRJ", "b", goFiles(2))
+	e.reporter.err = errors.New("bitbucket refused the PR")
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	e.runDay(e.runner(), tm, day2)
+	scans := e.scans("t1")
+	if len(scans) != 2 {
+		t.Fatalf("scans = %+v", scans)
+	}
+	got := e.reporter.counts()
+	for _, s := range scans {
+		if s.Status != store.ScanCompleted || got[s.ID] != 1 {
+			t.Errorf("scan %d %s: reported %d times, want completed and once", s.ID, s.Status, got[s.ID])
+		}
+	}
+	if o := e.dayOutcome("t1", day1); o != store.DayNothingToScan {
+		t.Errorf("outcome = %q, want the day to go on past the failed report", o)
+	}
+}
+
+// One team's day failing (a panic here) neither stops the other team's day
+// nor its own next one.
+func TestOneTeamFailingDoesNotStopTheOther(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	good, bad := team("good", whole("PRJ")), team("bad", whole("OPS"))
+	var badDays atomic.Int32
+	r, err := New(Deps{
+		DB: e.db, Scan: e.scan, Git: e.git, Teams: []*config.Team{bad, good, team("off")},
+		Bitbucket: func(tm *config.Team) (Bitbucket, error) {
+			if tm.Slug == "bad" {
+				badDays.Add(1)
+				panic("bitbucket client exploded")
+			}
+			return e.bb, nil
+		},
+		Model:    func(*config.Team) (scan.Asker, error) { return e.model, nil },
+		Reporter: e.reporter, Now: e.clock.Now, Sleep: e.clock.Sleep, Count: lineCount,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.d.Teams[2].SecurityScan = false
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	waittest.For(t, "both teams asleep after day 1", func() bool { return e.clock.sleepers() == 2 })
+	if o := e.dayOutcome("bad", day1); o != store.DayFailed {
+		t.Errorf("bad day 1 = %q, want failed", o)
+	}
+	if o := e.dayOutcome("good", day1); o != store.DayNothingToScan {
+		t.Errorf("good day 1 = %q", o)
+	}
+	if s := e.lastScan("good", "PRJ", "a"); s.Status != store.ScanCompleted {
+		t.Errorf("good's scan = %+v", s)
+	}
+
+	e.clock.Advance(24 * time.Hour)
+	waittest.For(t, "both teams asleep after day 2", func() bool {
+		d, err := store.GetDay(t.Context(), e.db, "good", day2)
+		return err == nil && d != nil && d.FinishedAt != nil && badDays.Load() == 2 && e.clock.sleepers() == 2
+	})
+	if o := e.dayOutcome("bad", day2); o != store.DayFailed {
+		t.Errorf("bad day 2 = %q, want failed again, but run", o)
+	}
+	if d, err := store.GetDay(t.Context(), e.db, "off", day1); err != nil || d != nil {
+		t.Errorf("team with the scan off got day %+v, %v", d, err)
+	}
+	cancel()
+	if err := waittest.Recv(t, "Run returns", done); err != nil {
+		t.Errorf("Run() = %v", err)
+	}
+}
+
+func TestScanDay(t *testing.T) {
+	r := &Runner{d: Deps{Scan: config.Scan{DayStartHour: 2, DayStartMinute: 30}}}
+	zurich, err := time.LoadLocation("Europe/Zurich")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	for _, c := range []struct {
+		now       time.Time
+		day       string
+		nextStart time.Time
+	}{
+		{time.Date(2026, 12, 14, 2, 30, 0, 0, zurich), "2026-12-14", time.Date(2026, 12, 15, 2, 30, 0, 0, zurich)},
+		{time.Date(2026, 12, 14, 2, 29, 0, 0, zurich), "2026-12-13", time.Date(2026, 12, 14, 2, 30, 0, 0, zurich)},
+		{time.Date(2026, 12, 31, 23, 0, 0, 0, zurich), "2026-12-31", time.Date(2027, 1, 1, 2, 30, 0, 0, zurich)},
+		// The night clocks go forward: the next start is 23 hours away.
+		{time.Date(2027, 3, 27, 12, 0, 0, 0, zurich), "2027-03-27", time.Date(2027, 3, 28, 2, 30, 0, 0, zurich)},
+	} {
+		day, next := r.scanDay(c.now)
+		if day != c.day || !next.Equal(c.nextStart) {
+			t.Errorf("scanDay(%s) = %s, %s; want %s, %s", c.now, day, next, c.day, c.nextStart)
+		}
+	}
+}
+
+func TestRotateFirstFile(t *testing.T) {
+	c := func(id int, file string) scan.Candidate {
+		return scan.Candidate{ID: id, Finding: scan.Finding{File: file}}
+	}
+	got := rotateFirstFile([]scan.Candidate{c(1, "a"), c(2, "b"), c(3, "a"), c(4, "c")})
+	var ids []int
+	for _, x := range got {
+		ids = append(ids, x.ID)
+	}
+	if !slices.Equal(ids, []int{2, 4, 1, 3}) {
+		t.Errorf("rotateFirstFile = %v, want [2 4 1 3]", ids)
+	}
+}

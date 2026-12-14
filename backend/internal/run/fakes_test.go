@@ -1,0 +1,517 @@
+package run
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/maloney/internal/bitbucket"
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// TestMain keeps the developer's and a hook's git settings out of the
+// fixture's git.
+func TestMain(m *testing.M) {
+	gittest.Isolate()
+	os.Exit(m.Run())
+}
+
+const (
+	day1 = "2026-12-14"
+	day2 = "2026-12-15"
+	day3 = "2026-12-16"
+	// server is every fixture team's Bitbucket.
+	server = "https://bitbucket.example.invalid"
+)
+
+// env is one test's world: a real database, a real git client, fake
+// Bitbucket, model, reporter and clock.
+type env struct {
+	t        *testing.T
+	db       *sql.DB
+	git      *gitrepo.Client
+	clones   string
+	clock    *fakeClock
+	bb       *fakeBB
+	model    *fakeModel
+	reporter *fakeReporter
+	scan     config.Scan
+}
+
+func newEnv(t *testing.T, maxCalls int) *env {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "maloney.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := store.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	clones := filepath.Join(t.TempDir(), "clones")
+	return &env{
+		t: t, db: db, clones: clones,
+		git:      gitrepo.New(gittest.Bin(t), clones, 1<<30),
+		clock:    &fakeClock{now: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)},
+		bb:       &fakeBB{repos: map[repoKey]*fakeRepo{}, projects: map[string][]*fakeRepo{}},
+		model:    &fakeModel{},
+		reporter: &fakeReporter{reports: map[int64]int{}},
+		// Each fixture file (5 lines) costs about 8 under lineCount: one file
+		// per chunk.
+		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, ChunkTokens: 10},
+	}
+}
+
+// lineCount is the test's token counter: one token per line.
+func lineCount(s string) int { return strings.Count(s, "\n") + 1 }
+
+// runner is a fresh Runner on the env, as after a restart.
+func (e *env) runner() *Runner {
+	e.t.Helper()
+	r, err := New(Deps{
+		DB: e.db, Scan: e.scan, Git: e.git,
+		Bitbucket: func(*config.Team) (Bitbucket, error) { return e.bb, nil },
+		Model:     func(*config.Team) (scan.Asker, error) { return e.model, nil },
+		Reporter:  e.reporter,
+		Now:       e.clock.Now,
+		Sleep:     e.clock.Sleep,
+		Count:     lineCount,
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return r
+}
+
+func team(slug string, projects ...config.ProjectScope) *config.Team {
+	return &config.Team{Slug: slug, Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
+		Bitbucket: config.Bitbucket{BaseURL: server, Token: "bot-token", Username: "bot"}, SecurityScan: true}
+}
+
+func whole(key string) config.ProjectScope { return config.ProjectScope{Key: key} }
+
+// vulnFile is a five-line Go file with one flagged line.
+func vulnFile(name string) string {
+	return "package main\n\nfunc " + name + "(input string) string {\n\treturn \"SELECT " + name +
+		" \" + input // VULN\n}\n"
+}
+
+// goFiles are n fixture files f01.go … with one finding each.
+func goFiles(n int) map[string]string {
+	out := map[string]string{}
+	for i := 1; i <= n; i++ {
+		name := fmt.Sprintf("f%02d", i)
+		out[name+".go"] = vulnFile(name)
+	}
+	return out
+}
+
+// addRepo serves a fixture repository and lists it on the fake Bitbucket
+// under project, in Bitbucket's spelling.
+func (e *env) addRepo(project, slug string, content map[string]string) *fakeRepo {
+	e.t.Helper()
+	rem := gittest.Serve(e.t, gittest.Options{Token: "bot-token"})
+	for _, p := range slices.Sorted(maps.Keys(content)) {
+		rem.Stage(p, []byte(content[p]))
+	}
+	r := &fakeRepo{project: project, slug: slug, remote: rem, head: rem.Commit()}
+	e.bb.add(r)
+	return r
+}
+
+// commit commits a file to the repo's default branch.
+func (e *env) commit(r *fakeRepo, name, body string) {
+	e.t.Helper()
+	head := r.remote.CommitFile(name, []byte(body))
+	e.bb.mu.Lock()
+	r.head = head
+	e.bb.mu.Unlock()
+}
+
+func (e *env) runDay(r *Runner, tm *config.Team, day string) {
+	e.t.Helper()
+	if err := r.RunDay(waittest.Context(e.t), tm, day); err != nil {
+		e.t.Fatalf("RunDay(%s, %s) = %v", tm.Slug, day, err)
+	}
+}
+
+// scans are the team's scans, oldest first.
+func (e *env) scans(teamSlug string) []store.Scan {
+	e.t.Helper()
+	rows, err := e.db.QueryContext(e.t.Context(), `SELECT id FROM scans WHERE team_slug = ? ORDER BY id`, teamSlug)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			e.t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	var out []store.Scan
+	for _, id := range ids {
+		s, err := store.GetScan(e.t.Context(), e.db, id)
+		if err != nil || s == nil {
+			e.t.Fatalf("GetScan(%d) = %v, %v", id, s, err)
+		}
+		out = append(out, *s)
+	}
+	return out
+}
+
+// lastScan is the repo's newest scan.
+func (e *env) lastScan(teamSlug, project, repo string) *store.Scan {
+	e.t.Helper()
+	s, err := store.LastScan(e.t.Context(), e.db, teamSlug, project, repo)
+	if err != nil || s == nil {
+		e.t.Fatalf("LastScan(%s/%s) = %v, %v", project, repo, s, err)
+	}
+	return s
+}
+
+func (e *env) dayOutcome(teamSlug, day string) string {
+	e.t.Helper()
+	d, err := store.GetDay(e.t.Context(), e.db, teamSlug, day)
+	if err != nil || d == nil {
+		e.t.Fatalf("GetDay(%s) = %v, %v", day, d, err)
+	}
+	if d.Outcome == nil {
+		return ""
+	}
+	return *d.Outcome
+}
+
+func (e *env) budgetUsed(teamSlug, day string) int {
+	e.t.Helper()
+	n, err := store.BudgetCallsUsed(e.t.Context(), e.db, teamSlug, day)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// hasClone reports whether the repo's clone is on disk.
+func (e *env) hasClone(teamSlug, project, repo string) bool {
+	e.t.Helper()
+	_, err := e.git.Head(e.t.Context(), gitrepo.Repo{Team: teamSlug, Project: project, Slug: repo})
+	if err != nil && !errors.Is(err, gitrepo.ErrNoClone) {
+		e.t.Fatal(err)
+	}
+	return err == nil
+}
+
+// --- fake Bitbucket --------------------------------------------------------
+
+type fakeRepo struct {
+	project, slug string
+	remote        *gittest.Remote
+	head          string
+	archived      bool
+}
+
+func (r *fakeRepo) info() bitbucket.Repo {
+	return bitbucket.Repo{Slug: r.slug, Project: r.project, Archived: r.archived, CloneURL: r.remote.URL}
+}
+
+type fakeBB struct {
+	mu       sync.Mutex
+	repos    map[repoKey]*fakeRepo
+	projects map[string][]*fakeRepo
+}
+
+func (f *fakeBB) add(r *fakeRepo) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.repos[keyOf(r.project, r.slug)] = r
+	p := strings.ToUpper(r.project)
+	f.projects[p] = append(f.projects[p], r)
+}
+
+func notFound(path string) error {
+	return &bitbucket.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusNotFound}
+}
+
+func (f *fakeBB) repo(project, repo string) (*fakeRepo, error) {
+	r := f.repos[keyOf(project, repo)]
+	if r == nil {
+		return nil, notFound(project + "/" + repo)
+	}
+	return r, nil
+}
+
+func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]bitbucket.Repo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list, ok := f.projects[strings.ToUpper(project)]
+	if !ok {
+		return nil, notFound(project)
+	}
+	var out []bitbucket.Repo
+	for _, r := range list {
+		out = append(out, r.info())
+	}
+	return out, nil
+}
+
+func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.repo(project, repo)
+	if err != nil {
+		return bitbucket.Repo{}, err
+	}
+	return r.info(), nil
+}
+
+func (f *fakeBB) DefaultBranch(_ context.Context, project, repo string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.repo(project, repo); err != nil {
+		return "", err
+	}
+	return "refs/heads/main", nil
+}
+
+func (f *fakeBB) BranchHead(_ context.Context, project, repo, branch string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, err := f.repo(project, repo)
+	if err != nil {
+		return "", false, err
+	}
+	if branch != "main" {
+		return "", false, nil
+	}
+	return r.head, true, nil
+}
+
+// --- fake model ------------------------------------------------------------
+
+// fakeModel answers the profile with a fixed profile, a scan with one
+// finding per shown line marked VULN, a judge with not_critical for every
+// candidate asked about.
+type fakeModel struct {
+	mu sync.Mutex
+	// kinds are the schema names of the calls, in order; scanned the files
+	// each scan call showed.
+	kinds   []string
+	scanned [][]string
+	// failScans fails that many scan calls before answering again.
+	failScans int
+	// failJudges fails that many judge calls before answering again.
+	failJudges int
+	// onScan runs before the n-th scan call (1-based) answers.
+	onScan func(n int)
+}
+
+var (
+	fileHead = regexp.MustCompile(`^## File: (.+)$`)
+	numbered = regexp.MustCompile(`^\s*(\d+)  (.*)$`)
+	idField  = regexp.MustCompile(`^\{"id":(\d+),`)
+)
+
+func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	m.mu.Lock()
+	m.kinds = append(m.kinds, schema.Name)
+	n := m.count(scan.SchemaName)
+	fail := false
+	if schema.Name == scan.SchemaName && m.failScans > 0 {
+		m.failScans--
+		fail = true
+	}
+	if schema.Name == scan.JudgeSchemaName && m.failJudges > 0 {
+		m.failJudges--
+		fail = true
+	}
+	onScan := m.onScan
+	m.mu.Unlock()
+	cost := llm.CallCost{Answered: true, Profile: "test"}
+	switch schema.Name {
+	case scan.ProfileSchemaName:
+		return mustJSON(map[string]any{"frameworks": []string{"net/http"},
+			"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": ""},
+			"validation": []string{}, "data_stores": []string{}, "notes": ""}), cost, llm.OutcomeOK, nil
+	case scan.SchemaName:
+		if onScan != nil {
+			onScan(n)
+		}
+		if fail {
+			return "", llm.CallCost{}, llm.OutcomeError, errors.New("gateway down")
+		}
+		findings, shown := vulnFindings(user)
+		m.mu.Lock()
+		m.scanned = append(m.scanned, shown)
+		m.mu.Unlock()
+		return mustJSON(map[string]any{"findings": findings}), cost, llm.OutcomeOK, nil
+	case scan.JudgeSchemaName:
+		if fail {
+			return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("judge timed out")
+		}
+		var verdicts []any
+		for _, line := range strings.Split(user, "\n") {
+			if g := idField.FindStringSubmatch(line); g != nil {
+				id, _ := strconv.Atoi(g[1])
+				verdicts = append(verdicts, map[string]any{"id": id, "verdict": scan.VerdictNotCritical,
+					"reason": "limited_impact", "proof": []string{}})
+			}
+		}
+		return mustJSON(map[string]any{"verdicts": verdicts, "needs": []any{}}), cost, llm.OutcomeOK, nil
+	}
+	return "", llm.CallCost{}, llm.OutcomeError, fmt.Errorf("unknown schema %s", schema.Name)
+}
+
+// count is the calls of kind so far; m.mu held.
+func (m *fakeModel) count(kind string) int {
+	n := 0
+	for _, k := range m.kinds {
+		if k == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *fakeModel) calls(kind string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.count(kind)
+}
+
+func (m *fakeModel) scannedFiles() [][]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.scanned)
+}
+
+// vulnFindings reads the files a scan prompt shows and reports every line
+// marked VULN, quoting it.
+func vulnFindings(prompt string) ([]any, []string) {
+	var findings []any
+	var shown []string
+	file := ""
+	for _, line := range strings.Split(prompt, "\n") {
+		if g := fileHead.FindStringSubmatch(line); g != nil {
+			file = g[1]
+			shown = append(shown, file)
+			continue
+		}
+		g := numbered.FindStringSubmatch(line)
+		if g == nil || file == "" || !strings.Contains(g[2], "VULN") {
+			continue
+		}
+		n, _ := strconv.Atoi(g[1])
+		findings = append(findings, map[string]any{
+			"file": file, "line": n, "end_line": n, "category": "injection",
+			"headline": "SQL built from input", "explanation": "input is concatenated", "attack": "any input",
+			"evidence": []string{strings.TrimSpace(g[2])}, "related": []string{},
+		})
+	}
+	return findings, shown
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// --- fake reporter ---------------------------------------------------------
+
+type fakeReporter struct {
+	mu      sync.Mutex
+	reports map[int64]int
+	err     error
+}
+
+func (f *fakeReporter) Report(_ context.Context, _ *config.Team, scanID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reports[scanID]++
+	return f.err
+}
+
+func (f *fakeReporter) counts() map[int64]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.reports)
+}
+
+// --- fake clock --------------------------------------------------------------
+
+// fakeClock moves a second on every read, so rows written one after the
+// other never tie on updated_at; Sleep waits for Advance.
+type fakeClock struct {
+	mu      sync.Mutex
+	now     time.Time
+	waiters []*waiter
+}
+
+type waiter struct {
+	until time.Time
+	ch    chan struct{}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(time.Second)
+	return c.now
+}
+
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) bool {
+	c.mu.Lock()
+	w := &waiter{until: c.now.Add(d), ch: make(chan struct{})}
+	c.waiters = append(c.waiters, w)
+	c.mu.Unlock()
+	select {
+	case <-w.ch:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Advance moves the clock and wakes every sleeper whose time has come.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	c.waiters = slices.DeleteFunc(c.waiters, func(w *waiter) bool {
+		if !w.until.After(c.now) {
+			close(w.ch)
+			return true
+		}
+		return false
+	})
+}
+
+func (c *fakeClock) sleepers() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
+}

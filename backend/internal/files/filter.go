@@ -17,6 +17,7 @@ const MaxFileSize = 1 << 20
 const (
 	ReasonNotRegular = "not_regular" // symlink or submodule
 	ReasonBuildDir   = "build_dir"   // build output, dependencies, IDE or tool state
+	ReasonTest       = "test"        // test code, fixtures, mocks, stories
 	ReasonLockfile   = "lockfile"
 	ReasonGenerated  = "generated"
 	ReasonBinary     = "binary" // binary or media, by extension or by a NUL byte
@@ -56,9 +57,92 @@ var manifestNames = setOf(
 	"composer.json", "Cargo.toml",
 )
 
+// Test code is never scanned: nothing outside reaches it, it inflates large
+// repositories, and its hardcoded passwords and deliberately unsafe fixtures
+// are false positives.
+
+// testDirs are directory names whose whole subtree is test code, at any
+// depth: Jest's __tests__, __mocks__ and __snapshots__, Go's testdata (the go
+// tool ignores it wherever it sits). Compared lowercased.
+var testDirs = map[string]bool{
+	"__tests__": true, "__mocks__": true, "__snapshots__": true, "testdata": true,
+}
+
+// sourceSetTestDirs are Maven and Gradle source sets of test code, under
+// src/. The pair is unambiguous at any depth. Compared lowercased.
+var sourceSetTestDirs = map[string]bool{
+	"test": true, "integrationtest": true, "testfixtures": true, "androidtest": true,
+}
+
+// rootTestDirs are test directories by convention (JUnit, pytest, Go, RSpec,
+// Mocha) and end-to-end suites (Angular's e2e, Cypress, Playwright), whose
+// names production packages use too: com/acme/test, a Django app's mocks, an
+// api/fixtures package, internal/e2e for end-to-end encryption, a service
+// driving Playwright. Their subtree is skipped only at the repository root or
+// beside a build manifest (Layout), where those tools put it; nested deeper,
+// the file-name rules still catch the tests in them. Compared lowercased.
+var rootTestDirs = map[string]bool{
+	"test": true, "tests": true, "spec": true, "fixtures": true, "mocks": true,
+	"e2e": true, "cypress": true, "playwright": true,
+}
+
+// testSuffixes are lowercased basename suffixes of test files: Go, the
+// Jest/Vitest/Jasmine/Karma spec and test files, Cypress component tests,
+// Storybook stories, Python, RSpec and Minitest.
+var testSuffixes = []string{
+	"_test.go",
+	".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+	".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+	".cy.ts", ".cy.js",
+	".stories.ts", ".stories.tsx", ".stories.js", ".stories.jsx",
+	"_test.py",
+	"_spec.rb", "_test.rb",
+}
+
+// testClassSuffixes are the class-name suffixes of JUnit, PHPUnit and xUnit
+// test files, by extension. Case-sensitive: the suffix starts a new CamelCase
+// word, so OrderServiceTest.java is a test and Contest.java is not.
+var testClassSuffixes = map[string][]string{
+	".java": {"Test", "Tests", "IT", "TestCase"},
+	".kt":   {"Test", "Tests", "IT", "TestCase"},
+	".php":  {"Test"},
+	".cs":   {"Test", "Tests"},
+}
+
+// isTest reports test code by its path: the directory rules, then the file
+// name.
+func (l Layout) isTest(dirs []string, base, lowerBase string) bool {
+	for i, d := range dirs {
+		ld := strings.ToLower(d)
+		if testDirs[ld] || rootTestDirs[ld] && l.atRoot(dirs, i) ||
+			sourceSetTestDirs[ld] && i > 0 && strings.EqualFold(dirs[i-1], "src") {
+			return true
+		}
+	}
+	if hasAnySuffix(lowerBase, testSuffixes) || lowerBase == "conftest.py" ||
+		strings.HasPrefix(lowerBase, "test_") && strings.HasSuffix(lowerBase, ".py") {
+		return true
+	}
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for _, suf := range testClassSuffixes[ext] {
+		s, ok := strings.CutSuffix(stem, suf)
+		if !ok || s == "" {
+			continue
+		}
+		// Test, Tests and TestCase are words of their own after anything
+		// (HTTPTest); IT needs a lowercase letter or a digit before it:
+		// LatestIT is a test, AUDIT is not.
+		if c := s[len(s)-1]; suf != "IT" || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 // Layout is what Classify needs of the whole tree: the directories holding a
-// build manifest. The zero value knows none, so only the root's output
-// directories are skipped.
+// build manifest. The zero value knows none, so only the root's output and
+// test directories are skipped.
 type Layout struct {
 	modules map[string]bool // slash-joined directory, "" for the root
 }
@@ -75,9 +159,9 @@ func NewLayout(entries []gitrepo.Entry) Layout {
 	return l
 }
 
-// isOutput reports whether dirs[i], an outputDirs name, is build output: at
-// the root or in a module root.
-func (l Layout) isOutput(dirs []string, i int) bool {
+// atRoot reports whether dirs[i] sits at the root or in a module root, where
+// build tools put their output and test runners their suites.
+func (l Layout) atRoot(dirs []string, i int) bool {
 	return i == 0 || l.modules[strings.Join(dirs[:i], "/")]
 }
 
@@ -153,7 +237,9 @@ var configDirs = map[string]bool{"nginx": true, "conf.d": true, "sites-available
 // returns "" for a scanned file, else the skip reason. The checks run in a
 // fixed order, so overlapping rules (package-lock.json is .json,
 // dist/logo.png is both) always give the same reason: not regular, build
-// directory, lockfile, generated, binary, docs, unknown type, empty, too large.
+// directory, test, lockfile, generated, binary, docs, unknown type, empty, too
+// large. Test comes before the type checks so test files of types the scan
+// does not read (.rb, .php, .cs) count as test too.
 func Classify(e gitrepo.Entry, l Layout) string {
 	if !e.Regular() {
 		return ReasonNotRegular
@@ -164,9 +250,12 @@ func Classify(e gitrepo.Entry, l Layout) string {
 	ext := path.Ext(lowerBase)
 	for i, d := range dirs {
 		ld := strings.ToLower(d)
-		if buildDirs[ld] || outputDirs[ld] && l.isOutput(dirs, i) {
+		if buildDirs[ld] || outputDirs[ld] && l.atRoot(dirs, i) {
 			return ReasonBuildDir
 		}
+	}
+	if l.isTest(dirs, base, lowerBase) {
+		return ReasonTest
 	}
 	if lockfiles[base] || ext == ".lock" {
 		return ReasonLockfile

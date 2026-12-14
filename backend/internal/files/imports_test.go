@@ -120,9 +120,9 @@ func TestImports(t *testing.T) {
 				"src/shop/__init__.py": "x = 1",
 				"src/shop/models.py":   "x = 1",
 				"lib/json.py":          "x = 1",
-				"tests/test_m.py":      "import json, os\nimport shop.models as m\nfrom shop import (\n    models,\n    views,\n)\n",
+				"scripts/seed.py":      "import json, os\nimport shop.models as m\nfrom shop import (\n    models,\n    views,\n)\n",
 			},
-			from: "tests/test_m.py",
+			from: "scripts/seed.py",
 			want: []string{"src/shop/__init__.py", "src/shop/models.py"},
 		},
 		{
@@ -130,9 +130,9 @@ func TestImports(t *testing.T) {
 			files: map[string]string{
 				"src/shop/__init__.py": "",
 				"src/shop/models.py":   "x = 1",
-				"tests/test_m.py":      "from shop import models\nimport shop\n",
+				"scripts/seed.py":      "from shop import models\nimport shop\n",
 			},
-			from: "tests/test_m.py",
+			from: "scripts/seed.py",
 			want: []string{"src/shop/models.py"},
 		},
 		{

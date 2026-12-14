@@ -22,18 +22,18 @@ func TestFetch_headListRead(t *testing.T) {
 	// file, a symlink, a submodule and a path with a newline and a non-UTF-8
 	// byte.
 	rem := newRemote(t, true, false)
-	git(t, rem.work, "add", "a.txt")
-	rem.addEntry("100755", "run.sh", []byte("#!/bin/sh\n"))
-	rem.addEntry("100644", "big.txt", bytes.Repeat([]byte("x"), 5000))
-	rem.addEntry("120000", "link", []byte("a.txt"))
-	rem.addEntry("160000", "sub", nil)
-	rem.addEntry("100644", oddPath, []byte("odd\n"))
-	want := rem.commit()
+	git(t, rem.Work, "add", "a.txt")
+	rem.AddEntry("100755", "run.sh", []byte("#!/bin/sh\n"))
+	rem.AddEntry("100644", "big.txt", bytes.Repeat([]byte("x"), 5000))
+	rem.AddEntry("120000", "link", []byte("a.txt"))
+	rem.AddEntry("160000", "sub", nil)
+	rem.AddEntry("100644", oddPath, []byte("odd\n"))
+	want := rem.Commit()
 	c := newClient(t)
 	ctx := waittest.Context(t)
 
 	// When
-	sha, err := c.Fetch(ctx, testRepo, rem.url, testToken, "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
 
 	// Then
 	if err != nil {
@@ -114,14 +114,14 @@ func TestFetch_refetchFollowsTheBranch(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	first, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	first, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
-	second := rem.commitFile("b.txt", []byte("second\n"))
+	second := rem.CommitFile("b.txt", []byte("second\n"))
 
 	// When
-	got, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	got, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 
 	// Then
 	if err != nil || got != second || got == first {
@@ -145,7 +145,7 @@ func TestFetch_refetchFollowsTheBranch(t *testing.T) {
 func moveNoise(rem *remote, n int) string {
 	noise := make([]byte, n)
 	_, _ = rand.Read(noise)
-	return rem.commitFile("noise.bin", noise)
+	return rem.CommitFile("noise.bin", noise)
 }
 
 func TestFetch_refetchPrunesTheOldCommit(t *testing.T) {
@@ -156,7 +156,7 @@ func TestFetch_refetchPrunesTheOldCommit(t *testing.T) {
 	c := newClient(t)
 	c.poll = time.Hour
 	ctx := waittest.Context(t)
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 	dir := filepath.Join(c.root, "team-a", "PRJ", "repo.git")
@@ -168,7 +168,7 @@ func TestFetch_refetchPrunesTheOldCommit(t *testing.T) {
 	// When: the branch moves to new noise five times, each refetched
 	for i := range 5 {
 		want := moveNoise(rem, 64<<10)
-		got, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+		got, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 		if err != nil || got != want {
 			t.Fatalf("refetch %d = %s, %v; want %s", i, got, err, want)
 		}
@@ -182,7 +182,7 @@ func TestFetch_refetchPrunesTheOldCommit(t *testing.T) {
 			t.Fatalf("refetch %d: clone is %d bytes, first fetch %d: old objects kept", i, size, first)
 		}
 	}
-	tree, err := c.Open(ctx, testRepo, git(t, rem.work, "rev-parse", "HEAD"))
+	tree, err := c.Open(ctx, testRepo, git(t, rem.Work, "rev-parse", "HEAD"))
 	if err != nil {
 		t.Fatalf("Open() err = %v", err)
 	}
@@ -199,7 +199,7 @@ func TestFetch_tightBoundHoldsOverRefetches(t *testing.T) {
 	moveNoise(rem, 128<<10)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 	first, err := dirSize(filepath.Join(c.root, "team-a", "PRJ", "repo.git"))
@@ -212,7 +212,7 @@ func TestFetch_tightBoundHoldsOverRefetches(t *testing.T) {
 	// When / Then: no refetch is over the bound
 	for i := range 5 {
 		want := moveNoise(rem, 128<<10)
-		if got, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil || got != want {
+		if got, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil || got != want {
 			t.Fatalf("refetch %d = %s, %v; want %s", i, got, err, want)
 		}
 	}
@@ -235,7 +235,7 @@ func TestFetch_refetchOverTheBoundStartsFromScratch(t *testing.T) {
 	}
 	c.git = wrapper
 	ctx := waittest.Context(t)
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 	first, err := dirSize(filepath.Join(c.root, "team-a", "PRJ", "repo.git"))
@@ -246,7 +246,7 @@ func TestFetch_refetchOverTheBoundStartsFromScratch(t *testing.T) {
 	want := moveNoise(rem, 128<<10)
 
 	// When
-	got, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	got, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 
 	// Then: old and new pack were over the bound, the fresh clone is not
 	if err != nil || got != want {
@@ -266,22 +266,22 @@ func TestFetch_staleLockClearsOnTheNextFailure(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 	lock := filepath.Join(c.root, "team-a", "PRJ", "repo.git", "shallow.lock")
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	second := rem.commitFile("b.txt", []byte("second\n"))
+	second := rem.CommitFile("b.txt", []byte("second\n"))
 
 	// When: the first fetch trips over the lock
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err == nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err == nil {
 		t.Fatal("Fetch() over a stale lock err = nil")
 	}
 
 	// Then: the one after starts clean
-	if got, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil || got != second {
+	if got, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil || got != second {
 		t.Fatalf("Fetch() = %s, %v; want %s", got, err, second)
 	}
 }
@@ -292,7 +292,7 @@ func TestFetch_relativeRoot(t *testing.T) {
 	c := New(gitBin(t), "clones", 1<<30)
 	ctx := waittest.Context(t)
 
-	sha, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
@@ -305,7 +305,7 @@ func TestFetch_missingBranch(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 
-	_, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "nope")
+	_, err := c.Fetch(waittest.Context(t), testRepo, rem.URL, "", "nope")
 
 	if !errors.Is(err, ErrBranchNotFound) {
 		t.Fatalf("Fetch() err = %v, want ErrBranchNotFound", err)
@@ -322,7 +322,7 @@ func TestFetch_watcherKillsAFetchOverTheBound(t *testing.T) {
 	ctx := waittest.Context(t)
 
 	// When
-	_, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	_, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 
 	// Then
 	if !errors.Is(err, ErrTooLarge) {
@@ -340,13 +340,13 @@ func TestFetch_overTheBoundOnceDone(t *testing.T) {
 	rem := newRemote(t, false, false)
 	noise := make([]byte, 64<<10)
 	_, _ = rand.Read(noise)
-	rem.commitFile("noise.bin", noise)
+	rem.CommitFile("noise.bin", noise)
 	c := newClient(t)
 	c.maxBytes = 16 << 10
 	c.poll = time.Hour
 
 	// When
-	_, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main")
+	_, err := c.Fetch(waittest.Context(t), testRepo, rem.URL, "", "main")
 
 	// Then
 	if !errors.Is(err, ErrTooLarge) {
@@ -363,10 +363,10 @@ func TestFetch_cancelKillsGit(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+		_, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 		done <- err
 	}()
-	waittest.Recv(t, "fetch request at the server", rem.arrived)
+	waittest.Recv(t, "fetch request at the server", rem.Arrived)
 
 	// When
 	cancel()
@@ -403,7 +403,7 @@ func TestFetch_tokenStaysOutOfArgvFilesAndErrors(t *testing.T) {
 	ctx := waittest.Context(t)
 
 	// When
-	sha, err := c.Fetch(ctx, testRepo, rem.url, testToken, "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
@@ -437,10 +437,10 @@ func TestFetch_tokenStaysOutOfArgvFilesAndErrors(t *testing.T) {
 
 	// And a refused token: an error, without the token in it.
 	wrong := "wrong-" + testToken
-	if _, err := c.Fetch(ctx, testRepo, rem.url, wrong, "main"); err == nil || strings.Contains(err.Error(), wrong) {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, wrong, "main"); err == nil || strings.Contains(err.Error(), wrong) {
 		t.Errorf("Fetch(wrong token) err = %v, want a failure without the token", err)
 	}
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err == nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err == nil {
 		t.Error("Fetch(no token) err = nil, want the server's refusal")
 	}
 }
@@ -492,7 +492,7 @@ func TestFetch_caFileInTheRemoteCommandsEnv(t *testing.T) {
 	envLog := envWrapper(t, c)
 
 	// When: an http remote, which git reads no CA file for
-	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestFetch_relativeCAFileReachesGitAbsolute(t *testing.T) {
 	envLog := envWrapper(t, c)
 
 	// When
-	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 
@@ -542,7 +542,7 @@ func TestFetch_noCAFileKeepsTheProcessEnv(t *testing.T) {
 	envLog := envWrapper(t, c)
 
 	// When
-	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 
@@ -557,13 +557,13 @@ func TestFetch_noCAFileKeepsTheProcessEnv(t *testing.T) {
 func TestFetch_httpsTrustsTheCAFile(t *testing.T) {
 	// Given: a token-guarded https remote whose certificate only caFile holds
 	rem, caFile := newTLSRemote(t, true)
-	want := git(t, rem.work, "rev-parse", "HEAD")
+	want := git(t, rem.Work, "rev-parse", "HEAD")
 	ctx := waittest.Context(t)
 
 	// When / Then: without the CA file git refuses the certificate, says
 	// nothing of the token and leaves no clone behind
 	c := newClient(t)
-	_, err := c.Fetch(ctx, testRepo, rem.url, testToken, "main")
+	_, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
 	if err == nil {
 		t.Fatal("Fetch() without the CA file err = nil, want a certificate failure")
 	}
@@ -573,7 +573,7 @@ func TestFetch_httpsTrustsTheCAFile(t *testing.T) {
 	assertGone(t, c)
 
 	// When / Then: with it the fetch goes through
-	sha, err := c.WithCAFile(caFile).Fetch(ctx, testRepo, rem.url, testToken, "main")
+	sha, err := c.WithCAFile(caFile).Fetch(ctx, testRepo, rem.URL, testToken, "main")
 	if err != nil || sha != want {
 		t.Fatalf("Fetch() with the CA file = %s, %v; want %s", sha, err, want)
 	}
@@ -679,7 +679,7 @@ func TestRemove(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	if _, err := c.Fetch(ctx, testRepo, rem.url, "", "main"); err != nil {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
 
@@ -697,7 +697,7 @@ func TestTree_closedOrCancelled(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	sha, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
@@ -727,7 +727,7 @@ func TestTree_brokenStreamStaysBroken(t *testing.T) {
 	rem := newRemote(t, false, false)
 	c := newClient(t)
 	ctx := waittest.Context(t)
-	sha, err := c.Fetch(ctx, testRepo, rem.url, "", "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, "", "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}

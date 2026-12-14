@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/chunk"
@@ -202,17 +203,17 @@ func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 			return ctx.Err()
 		}
 		if res.Outcome != llm.OutcomeOK {
-			n, err := store.FailChunk(ctx, db, s.ID, &call, r.now())
+			n, err := w.modelFailure(ctx, s, call, res.Outcome, res.Err, "scan_call_failed")
 			if err != nil {
 				return err
 			}
-			r.log.WarnContext(ctx, "scan_call_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-				"outcome", res.Outcome.String(), "attempt", n, logging.Err(res.Err))
 			if n >= MaxFailures {
 				sr.close()
-				return w.endScan(ctx, s, sr.repo, store.ScanAbandoned, store.EndTooManyFailures)
+				if err := w.endScan(ctx, s, sr.repo, store.ScanAbandoned, store.EndTooManyFailures); err != nil {
+					return err
+				}
 			}
-			continue
+			return errModelFailed
 		}
 		ans := scan.Settle(res.Findings, scan.IndexFiles(ch.Files))
 		marks, err := w.marks(ctx, s, ans.Kept)
@@ -263,9 +264,52 @@ func chunkPaths(fs []chunk.File) []string {
 	return out
 }
 
+// errModelFailed ends the team's day as store.DayModelFailed: a model call
+// failed, and the next call would most likely fail the same way. The scan
+// goes on at its cursor the next day, so the failures in a row that abandon
+// it fall on separate days.
+var errModelFailed = errors.New("model call failed")
+
+// modelFailure records a failed profile or scan call: as a failure at the
+// cursor (FailChunk with the call's row) when it counts, else the call's row
+// alone. Returns the failures in a row now, 0 when it did not count.
+func (w *dayWork) modelFailure(ctx context.Context, s *store.Scan, call store.Call, o llm.Outcome, cause error,
+	event string) (int, error) {
+	n := 0
+	if countsAsFailure(o, cause) {
+		var err error
+		if n, err = store.FailChunk(ctx, w.r.d.DB, s.ID, &call, w.r.now()); err != nil {
+			return 0, err
+		}
+	} else if _, err := store.InsertCall(ctx, w.r.d.DB, call); err != nil {
+		return 0, err
+	}
+	w.r.log.WarnContext(ctx, event, "project", s.Project, "repo", s.Repo, "scan", s.ID, "outcome", o.String(),
+		"attempt", n, logging.Err(cause))
+	return n, nil
+}
+
+// countsAsFailure reports whether a failed model call counts towards
+// abandoning the scan: not when the gateway refused the call for reasons of
+// its own, a rate limit, a refused key (401/403) or a key's budget cap (as
+// llm classifies it: "budget" in the error), which say nothing about the
+// repo and lift by waiting or by an operator.
+func countsAsFailure(o llm.Outcome, err error) bool {
+	if o == llm.OutcomeRateLimited || errors.Is(err, llmwire.ErrAuth) {
+		return false
+	}
+	var api *llmwire.APIError
+	if errors.As(err, &api) && strings.Contains(strings.ToLower(api.Code+" "+api.Type+" "+api.Message), "budget") {
+		return false
+	}
+	return true
+}
+
 // profile makes the scan's first call, the repository profile, and stores it
-// with its call row in one transaction. A failed call stores the empty
-// profile: the scan goes on without one, and no later resume asks again.
+// with its call row in one transaction. A failed call stores no profile and
+// ends the day (errModelFailed), so the next day asks again; the
+// MaxFailures-th failure in a row stores the empty profile instead, and the
+// scan goes on without one.
 func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 	r, s := w.r, sr.scan
 	shown, err := scan.SelectProfileFiles(ctx, sr.plan, sr.tree, max(1, r.d.Scan.ChunkTokens/profileShare), r.count)
@@ -285,10 +329,21 @@ func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 		return ctx.Err()
 	}
 	profile := res.JSON
-	if res.Outcome != llm.OutcomeOK || profile == "" {
-		r.log.WarnContext(ctx, "profile_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-			"outcome", res.Outcome.String(), logging.Err(res.Err))
+	if res.Outcome != llm.OutcomeOK {
+		n, err := w.modelFailure(ctx, s, call, res.Outcome, res.Err, "profile_failed")
+		if err != nil {
+			return err
+		}
+		if n < MaxFailures {
+			return errModelFailed
+		}
 		profile = scan.RepoProfile{}.JSON()
+		if err := store.SetRepoProfile(ctx, r.d.DB, s.ID, profile); err != nil {
+			return err
+		}
+		s.RepoProfile = &profile
+		r.log.WarnContext(ctx, "profile_given_up", "project", s.Project, "repo", s.Repo, "scan", s.ID, "attempt", n)
+		return errModelFailed
 	}
 	tx, err := r.d.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -472,7 +527,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
 			if !final {
 				return nil
 			}
-			return w.judgeFailure(ctx, s, len(left))
+			return w.judgeFailure(ctx, s, len(left), last.Outcome, last.Err)
 		}
 		if len(run.Calls) == 0 || len(left) >= len(pending) {
 			stalls++
@@ -491,12 +546,16 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
 }
 
 // judgeFailure records a failed judge call at the scan's end as a failure at
-// the cursor (FailChunk without a call row: CommitJudgeRun wrote it) and
-// stops the day; the scan stays running at the end of its order, so the
-// next start judges again. The MaxFailures-th in a row lets the scan
-// complete with those findings unjudged: abandoning it would throw away
-// every verdict and the whole scan with them.
-func (w *dayWork) judgeFailure(ctx context.Context, s *store.Scan, unjudged int) error {
+// the cursor (FailChunk without a call row: CommitJudgeRun wrote it), unless
+// it does not count (countsAsFailure), and ends the day as a model failure;
+// the scan stays running at the end of its order, so the next start judges
+// again. The MaxFailures-th in a row lets the scan complete with those
+// findings unjudged: abandoning it would throw away every verdict and the
+// whole scan with them.
+func (w *dayWork) judgeFailure(ctx context.Context, s *store.Scan, unjudged int, o llm.Outcome, cause error) error {
+	if !countsAsFailure(o, cause) {
+		return errModelFailed
+	}
 	n, err := store.FailChunk(ctx, w.r.d.DB, s.ID, nil, w.r.now())
 	if err != nil {
 		return err
@@ -506,7 +565,7 @@ func (w *dayWork) judgeFailure(ctx context.Context, s *store.Scan, unjudged int)
 			"unjudged", unjudged, "attempt", n)
 		return nil
 	}
-	return fmt.Errorf("judge scan %d: call failed (attempt %d)", s.ID, n)
+	return errModelFailed
 }
 
 // unjudged are the candidates of pending the run gave no verdict, in

@@ -21,6 +21,10 @@ const (
 	DayNothingToScan = "nothing_to_scan"
 	// DayFailed: the day ended on an error (Bitbucket, git, the store).
 	DayFailed = "failed"
+	// DayModelFailed: a model call failed (profile, scan or the judge at a
+	// scan's end) and ended the day, so the failures in a row that abandon a
+	// scan fall on separate days and a short outage costs no scan.
+	DayModelFailed = "model_failed"
 	// DayInterrupted: the day was still open when a later one started (a
 	// shutdown outlasted the next day's start); its running scan, if any,
 	// goes on in the later day.

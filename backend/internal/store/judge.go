@@ -10,16 +10,12 @@ import (
 )
 
 // SetRepoProfile stores a scan's repository profile, the JSON
-// scan.ProfileResult carries.
+// scan.ProfileResult carries, and resets failed_attempts to 0: the failed
+// profile calls before it are behind the scan, as a committed chunk's are.
+// ErrNotFound when the scan is not there.
 func SetRepoProfile(ctx context.Context, q Querier, scanID int64, profile string) error {
-	res, err := q.ExecContext(ctx, `UPDATE scans SET repo_profile = ? WHERE id = ?`, profile, scanID)
-	if err != nil {
-		return fmt.Errorf("set repo profile: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("set repo profile: scan %d not found", scanID)
-	}
-	return nil
+	return execOne(ctx, q, fmt.Sprintf("set repo profile of scan %d", scanID),
+		`UPDATE scans SET repo_profile = ?, failed_attempts = 0 WHERE id = ?`, profile, scanID)
 }
 
 // Verdict is the judge's checked verdict on one stored finding: its status

@@ -318,6 +318,7 @@ func TestLoadTeamsFileErrors(t *testing.T) {
 		{"overlap whole project", overlapTeams("", ""), "both claim project PAY"},
 		{"overlap project and repo", overlapTeams("", "[r1]"), "both claim project PAY"},
 		{"overlap repo", overlapTeams("[r1, r2]", "[r2]"), "both claim PAY/r2"},
+		{"overlap repo in another case", overlapTeams("[Ledger]", "[ledger]"), "both claim PAY/Ledger"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := LoadTeams(writeTeams(t, tc.body), mapLookup(validEnv))

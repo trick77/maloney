@@ -63,13 +63,14 @@ func (c *Claims) AddClaims(ctx context.Context, teamSlug, server string, scopes 
 
 // otherHolder is the first other team holding a claim on server and project
 // that collides with repo: any claim on the project for a whole-project repo
-// "", else the whole project or that repo. "" for none.
+// "", else the whole project or that repo. "" for none. Keys and slugs
+// compare without case, as Bitbucket's do.
 func otherHolder(ctx context.Context, tx *sql.Tx, team, server, project, repo string) (string, error) {
 	var other string
 	err := tx.QueryRowContext(ctx, `
 		SELECT team_slug FROM claims
 		WHERE server = ? AND project_key = ? COLLATE NOCASE AND team_slug <> ?
-		  AND (? = '' OR repo_slug = '' OR repo_slug = ?)
+		  AND (? = '' OR repo_slug = '' OR repo_slug = ? COLLATE NOCASE)
 		ORDER BY id LIMIT 1`, server, project, team, repo, repo).Scan(&other)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -122,7 +123,8 @@ func addRepo(ctx context.Context, tx *sql.Tx, team, server, project, repo, by st
 	var held int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT count(*) FROM claims
-		WHERE team_slug = ? AND server = ? AND project_key = ? COLLATE NOCASE AND (repo_slug = '' OR repo_slug = ?)`,
+		WHERE team_slug = ? AND server = ? AND project_key = ? COLLATE NOCASE
+		  AND (repo_slug = '' OR repo_slug = ? COLLATE NOCASE)`,
 		team, server, project, repo).Scan(&held); err != nil {
 		return false, fmt.Errorf("check claim: %w", err)
 	}
@@ -153,7 +155,7 @@ func (c *Claims) RemoveClaims(ctx context.Context, teamSlug string, scopes []con
 			for _, r := range repos {
 				rows, err := tx.QueryContext(ctx, `
 					DELETE FROM claims
-					WHERE team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ?)
+					WHERE team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ? COLLATE NOCASE)
 					RETURNING project_key, repo_slug`, teamSlug, s.Key, r, r)
 				if err != nil {
 					return fmt.Errorf("remove claims: %w", err)
@@ -253,9 +255,10 @@ func (c *Claims) All(ctx context.Context) ([]onboarding.StoredClaim, error) {
 	return out, rows.Err()
 }
 
-// targetWhere selects a team's rows on a project (without case) and, unless
-// repo is "", one repo of it; its arguments are targetArgs.
-const targetWhere = `team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ?)`
+// targetWhere selects a team's rows on a project and, unless repo is "", one
+// repo of it, both without case: a claim spelled `Ledger` covers the rows the
+// runner stored in Bitbucket's spelling. Its arguments are targetArgs.
+const targetWhere = `team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ? COLLATE NOCASE)`
 
 // purgeTables are the tables PurgeScans empties for a target, scans first.
 // calls is not among them: it is the cost ledger.

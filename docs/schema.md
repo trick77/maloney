@@ -78,7 +78,7 @@ Go types:
 
 Indexes:
 
-- `claims_target_idx` (`server`, `project_key COLLATE NOCASE`, `repo_slug`) unique
+- `claims_target_idx` (`server`, `project_key COLLATE NOCASE`, `repo_slug COLLATE NOCASE`) unique
 - `claims_team_idx` (`team_slug`)
 
 Checks:

@@ -106,6 +106,26 @@ func TestOwnershipFoldsCase(t *testing.T) {
 	}
 }
 
+// Repo slugs fold like keys: teams.yaml's `Ledger` is Bitbucket's `ledger`.
+func TestRepoSlugFoldsCase(t *testing.T) {
+	tm := newTeam(repos("PAY", "Ledger"))
+	if !owns(tm, "PAY", "ledger") || !owns(tm, "pay", "LEDGER") {
+		t.Error("owns does not fold the slug's case")
+	}
+	got, err := TargetsFor(tm, []string{"pay/ledger"})
+	if err != nil || !slices.Equal(got, []Target{{Project: "PAY", Repo: "Ledger"}}) {
+		t.Errorf("TargetsFor = %v, %v", got, err)
+	}
+	u := Union([]config.ProjectScope{repos("PAY", "Ledger")}, []config.ProjectScope{repos("pay", "ledger", "web")})
+	if !reflect.DeepEqual(u, []config.ProjectScope{repos("PAY", "Ledger", "web")}) {
+		t.Errorf("Union = %+v, want one Ledger", u)
+	}
+	other := &config.Team{Slug: "pay", Projects: []config.ProjectScope{repos("PAY", "Ledger")}}
+	if c := yamlHolder([]*config.Team{other}, "", repos("pay", "ledger")); c == nil || c.OtherTeam != "pay" {
+		t.Errorf("yamlHolder = %+v, want the payments team", c)
+	}
+}
+
 func TestRefusalReasons(t *testing.T) {
 	cases := []struct {
 		name string

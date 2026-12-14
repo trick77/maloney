@@ -242,10 +242,10 @@ CREATE TABLE claims (
     claimed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
 
--- A project or a repo has one holder per server. Project keys compare
--- case-insensitively, as Bitbucket's do. The overlap the index cannot
+-- A project or a repo has one holder per server. Project keys and repo slugs
+-- compare case-insensitively, as Bitbucket's do. The overlap the index cannot
 -- express, a whole project against another team's repo claims on it (and the
 -- reverse), is checked inside the write transaction (BEGIN IMMEDIATE, the
 -- driver's default), which serializes concurrent claims.
-CREATE UNIQUE INDEX claims_target_idx ON claims (server, project_key COLLATE NOCASE, repo_slug);
+CREATE UNIQUE INDEX claims_target_idx ON claims (server, project_key COLLATE NOCASE, repo_slug COLLATE NOCASE);
 CREATE INDEX claims_team_idx ON claims (team_slug);

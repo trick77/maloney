@@ -48,6 +48,13 @@ func (t *Team) Excluded(slug string) bool {
 	return false
 }
 
+// HasRepo reports whether repos names slug. Slugs compare without case, as
+// Bitbucket's do: teams.yaml's `Ledger`, a claim's `ledger` and the slug
+// Bitbucket sends are one repo.
+func HasRepo(repos []string, slug string) bool {
+	return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, slug) })
+}
+
 // DefaultReasoningEffort is a team's reasoning level when its block names
 // none.
 const DefaultReasoningEffort = "high"
@@ -249,8 +256,8 @@ func checkOverlap(teams []*Team) error {
 	return nil
 }
 
-// overlap names what two scopes share, "" for nothing. Project keys compare
-// case-insensitively, as Bitbucket's do.
+// overlap names what two scopes share, "" for nothing. Project keys and repo
+// slugs compare case-insensitively, as Bitbucket's do.
 func overlap(a, b ProjectScope) string {
 	if !strings.EqualFold(a.Key, b.Key) {
 		return ""
@@ -260,7 +267,7 @@ func overlap(a, b ProjectScope) string {
 		return "project " + a.Key
 	default:
 		for _, r := range a.Repos {
-			if slices.Contains(b.Repos, r) {
+			if HasRepo(b.Repos, r) {
 				return a.Key + "/" + r
 			}
 		}

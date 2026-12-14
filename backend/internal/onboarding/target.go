@@ -143,18 +143,20 @@ func TargetsFor(team *config.Team, subset []string) ([]Target, error) {
 		return targets, nil
 	}
 	// byKey is paired with known so the `known:` list keeps claim order; a
-	// bare map would render it differently on every call.
+	// bare map would render it differently on every call. Keyed without case:
+	// `pay/Ledger` asks for the target held as `PAY/ledger`.
 	byKey := make(map[string]Target, len(targets))
 	known := make([]string, 0, len(targets))
 	for _, t := range targets {
-		if _, seen := byKey[t.Key()]; !seen {
+		k := strings.ToLower(t.Key())
+		if _, seen := byKey[k]; !seen {
 			known = append(known, t.Key())
 		}
-		byKey[t.Key()] = t
+		byKey[k] = t
 	}
 	var unknown []string
 	for _, s := range subset {
-		if _, ok := byKey[s]; !ok {
+		if _, ok := byKey[strings.ToLower(s)]; !ok {
 			unknown = append(unknown, s)
 		}
 	}
@@ -165,14 +167,14 @@ func TargetsFor(team *config.Team, subset []string) ([]Target, error) {
 	}
 	out := make([]Target, 0, len(subset))
 	for _, s := range subset {
-		out = append(out, byKey[s])
+		out = append(out, byKey[strings.ToLower(s)])
 	}
 	return out, nil
 }
 
-// Project keys compare case-insensitively everywhere below, as Bitbucket's
-// do: a claim on `plat` next to teams.yaml's `PLAT` is the same project, not
-// a second target with a hook of its own.
+// Project keys and repo slugs compare case-insensitively everywhere below, as
+// Bitbucket's do: a claim on `plat` next to teams.yaml's `PLAT` is the same
+// project, not a second target with a hook of its own.
 
 // claimKind reports how the team holds the project: "whole", "repos" or
 // "none". The scopes are merged (Union), so a key appears once.
@@ -191,7 +193,7 @@ func claimKind(team *config.Team, project string) string {
 // owns reports whether any of the team's scopes covers the repo.
 func owns(team *config.Team, project, repo string) bool {
 	for _, p := range team.Projects {
-		if strings.EqualFold(p.Key, project) && (p.Repos == nil || slices.Contains(p.Repos, repo)) {
+		if strings.EqualFold(p.Key, project) && (p.Repos == nil || config.HasRepo(p.Repos, repo)) {
 			return true
 		}
 	}
@@ -223,7 +225,7 @@ func Union(lists ...[]config.ProjectScope) []config.ProjectScope {
 				out[i].Repos = nil
 			default:
 				for _, r := range s.Repos {
-					if !slices.Contains(out[i].Repos, r) {
+					if !config.HasRepo(out[i].Repos, r) {
 						out[i].Repos = append(out[i].Repos, r)
 					}
 				}

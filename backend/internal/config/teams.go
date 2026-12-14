@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -28,6 +29,24 @@ const (
 
 // DefaultLang is a team's language when its block names none.
 const DefaultLang = DE
+
+// DefaultExcludeRepos are a team's exclude_repos when its block has no such
+// key: deployment repos hold manifests, not application code. An explicit
+// empty list scans them too.
+func DefaultExcludeRepos() []string { return []string{"*-infra", "*_infra"} }
+
+// Excluded reports whether a repo found through a whole-project claim is
+// carved out by ExcludeRepos. Slugs compare without case, as Bitbucket does.
+// A repo a team names itself is never asked: naming it wins.
+func (t *Team) Excluded(slug string) bool {
+	slug = strings.ToLower(slug)
+	for _, glob := range t.ExcludeRepos {
+		if ok, _ := path.Match(strings.ToLower(glob), slug); ok {
+			return true
+		}
+	}
+	return false
+}
 
 // DefaultReasoningEffort is a team's reasoning level when its block names
 // none.
@@ -380,6 +399,11 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 
 	tb.projects = e.projects(m)
 	tb.excludeRepos = e.stringList(m, "", "exclude_repos")
+	for i, glob := range tb.excludeRepos {
+		if _, err := path.Match(glob, ""); err != nil {
+			e.add(fmt.Sprintf("exclude_repos.%d", i), "Value error, not a valid glob")
+		}
+	}
 
 	if bb := e.mapping(m, "bitbucket", true); bb != nil {
 		e.checkKeys(bb, "bitbucket", "url", "token_env", "username")
@@ -518,7 +542,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 	}
 	exclude := tb.excludeRepos
 	if exclude == nil {
-		exclude = []string{}
+		exclude = DefaultExcludeRepos()
 	}
 	return &Team{
 		Slug:            tb.slug,

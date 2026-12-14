@@ -6,7 +6,7 @@ teams:
       - key: PAY                    # the whole project
       - key: CORE
         repos: [ledger, billing]    # or only these repos
-    exclude_repos: ["*-infra"]      # repo slug globs carved out of a whole-project claim
+    exclude_repos: ["*-infra", "*_infra"] # repo slug globs carved out of a whole-project claim; this is the default, [] scans all
     bitbucket:
       url: https://bitbucket.example.com
       token_env: PAYMENTS_BITBUCKET_TOKEN

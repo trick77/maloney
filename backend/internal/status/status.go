@@ -331,6 +331,12 @@ func outcome(d store.DayStatus) cell {
 		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
 	case store.DayFailed:
 		return cell{Text: "failed", Class: "bad", Title: "the day ended on an error; the log says which"}
+	case store.DayModelFailed:
+		return cell{Text: "model failed", Class: "bad",
+			Title: "a model call failed and ended the day; the scan goes on the next day"}
+	case store.DayBitbucketFailed:
+		return cell{Text: "bitbucket failed", Class: "bad",
+			Title: "Bitbucket refused the running scan's repository; the scan is tried again the next day"}
 	case store.DayInterrupted:
 		return cell{Text: "interrupted", Class: "warn",
 			Title: "still open when the next day started (a shutdown); its scan went on the next day"}
@@ -390,7 +396,7 @@ func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
 func endReason(r string) string {
 	switch r {
 	case store.EndHeadMoved:
-		return "the branch head moved"
+		return "the clone lost the scanned commit and the branch had moved on"
 	case store.EndTooManyFailures:
 		return "too many failures in a row"
 	case store.EndRepoGone:

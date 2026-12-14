@@ -96,7 +96,7 @@ func TestPage(t *testing.T) {
 		`<span class="pill bad" title="the day ended on an error; the log says which">failed</span>`,
 		// repos: every state
 		`<span class="pill on">completed</span>`,
-		`<span class="pill bad">abandoned</span>`, `<span class="why">the branch head moved</span>`,
+		`<span class="pill bad">abandoned</span>`, `<span class="why">the clone lost the scanned commit and the branch had moved on</span>`,
 		`<span class="pill warn">too large</span>`,
 		`<span class="pill run">running</span><progress value="12" max="40" aria-label="files done">12 of 40</progress><span class="why">12 of 40 files</span>`,
 		`<span class="code" title="main">deadbeefca</span>`, `<span title="2026-12-14 09:35 UTC">25m ago</span>`,

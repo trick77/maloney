@@ -324,6 +324,111 @@ func TestFetch_tokenStaysOutOfArgvFilesAndErrors(t *testing.T) {
 	}
 }
 
+// envWrapper puts git behind a script that logs, per command, the
+// GIT_SSL_CAINFO it was started with and its arguments.
+func envWrapper(t *testing.T, c *Client) (envLog string) {
+	t.Helper()
+	bin := t.TempDir()
+	envLog = filepath.Join(bin, "env")
+	wrapper := filepath.Join(bin, "git")
+	script := "#!/bin/sh\nprintf '%s|%s\\n' \"${GIT_SSL_CAINFO-unset}\" \"$*\" >> '" + envLog + "'\nexec '" + c.git + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.git = wrapper
+	return envLog
+}
+
+// remoteCAInfo is the GIT_SSL_CAINFO each logged ls-remote and fetch ran
+// with, failing when either is missing.
+func remoteCAInfo(t *testing.T, envLog string) []string {
+	t.Helper()
+	body, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	seen := map[string]bool{}
+	for line := range strings.Lines(string(body)) {
+		caInfo, args, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "|")
+		for _, sub := range []string{" ls-remote ", " fetch "} {
+			if strings.Contains(" "+args+" ", sub) {
+				seen[sub] = true
+				got = append(got, caInfo)
+			}
+		}
+	}
+	if !seen[" ls-remote "] || !seen[" fetch "] {
+		t.Fatalf("log = %q, want an ls-remote and a fetch", body)
+	}
+	return got
+}
+
+func TestFetch_caFileInTheRemoteCommandsEnv(t *testing.T) {
+	// Given: a client with a CA file, behind the logging wrapper
+	rem := newRemote(t, false, false)
+	c := newClient(t).WithCAFile("/etc/ssl/corp-ca.pem")
+	envLog := envWrapper(t, c)
+
+	// When: an http remote, which git reads no CA file for
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+
+	// Then
+	for _, got := range remoteCAInfo(t, envLog) {
+		if got != "/etc/ssl/corp-ca.pem" {
+			t.Errorf("remote command GIT_SSL_CAINFO = %q, want the CA file", got)
+		}
+	}
+}
+
+func TestFetch_noCAFileKeepsTheProcessEnv(t *testing.T) {
+	// Given: a process that carries its own GIT_SSL_CAINFO, and a client
+	// without a CA file
+	t.Setenv("GIT_SSL_CAINFO", "/from/the/process.pem")
+	rem := newRemote(t, false, false)
+	c := newClient(t).WithCAFile("")
+	envLog := envWrapper(t, c)
+
+	// When
+	if _, err := c.Fetch(waittest.Context(t), testRepo, rem.url, "", "main"); err != nil {
+		t.Fatalf("Fetch() err = %v", err)
+	}
+
+	// Then
+	for _, got := range remoteCAInfo(t, envLog) {
+		if got != "/from/the/process.pem" {
+			t.Errorf("remote command GIT_SSL_CAINFO = %q, want the process's own", got)
+		}
+	}
+}
+
+func TestFetch_httpsTrustsTheCAFile(t *testing.T) {
+	// Given: a token-guarded https remote whose certificate only caFile holds
+	rem, caFile := newTLSRemote(t, true)
+	want := git(t, rem.work, "rev-parse", "HEAD")
+	ctx := waittest.Context(t)
+
+	// When / Then: without the CA file git refuses the certificate, says
+	// nothing of the token and leaves no clone behind
+	c := newClient(t)
+	_, err := c.Fetch(ctx, testRepo, rem.url, testToken, "main")
+	if err == nil {
+		t.Fatal("Fetch() without the CA file err = nil, want a certificate failure")
+	}
+	if strings.Contains(err.Error(), testToken) {
+		t.Errorf("Fetch() err = %v, holds the token", err)
+	}
+	assertGone(t, c)
+
+	// When / Then: with it the fetch goes through
+	sha, err := c.WithCAFile(caFile).Fetch(ctx, testRepo, rem.url, testToken, "main")
+	if err != nil || sha != want {
+		t.Fatalf("Fetch() with the CA file = %s, %v; want %s", sha, err, want)
+	}
+}
+
 func TestRedact(t *testing.T) {
 	got := redact("fatal: header 'Authorization: Bearer tok123' refused, tok123", "tok123")
 	if strings.Contains(got, "tok123") {

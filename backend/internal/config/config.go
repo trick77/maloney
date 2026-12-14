@@ -11,6 +11,7 @@
 package config
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ const (
 	EnvScanMaxCalls      = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
 	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
 	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
+	EnvGitCAFile         = "BACKEND_GIT_CA_FILE"
 	DefaultAddr          = ":8080"
 	DefaultDataDir       = "/data"
 	DefaultTeamsConfig   = "teams.yaml"
@@ -66,6 +68,10 @@ type Config struct {
 	// DataDir holds the SQLite file and the clones.
 	DataDir   string
 	TeamsPath string
+	// GitCAFile is a PEM bundle git trusts for https remotes in place of its
+	// own store: the git binary ignores SSL_CERT_FILE, so a TLS-inspecting
+	// proxy's CA reaches it only this way. Empty: git's own store.
+	GitCAFile string
 	Scan      Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
 	// with the reason. A slug is in exactly one of the two.
@@ -105,6 +111,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		LogLevel:  r.String(EnvLogLevel, "info"),
 		DataDir:   r.String(EnvDataDir, DefaultDataDir),
 		TeamsPath: r.String(EnvTeamsConfig, DefaultTeamsConfig),
+		GitCAFile: r.String(EnvGitCAFile, ""),
 		Scan: Scan{
 			MaxCallsPerDay: positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
 			ChunkTokens:    positive(r, EnvScanChunkTokens, DefaultChunkTokens),
@@ -128,10 +135,33 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		c.Scan.DayStartHour, _ = strconv.Atoi(m[1])
 		c.Scan.DayStartMinute, _ = strconv.Atoi(m[2])
 	}
+	if c.GitCAFile != "" {
+		if err := readableFile(c.GitCAFile); err != nil {
+			r.Fail("%s: %v", EnvGitCAFile, err)
+		}
+	}
 	if err := r.Err(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// readableFile refuses what git could not read as a CA bundle at the first
+// fetch: better at boot than on every repository of the first scan.
+func readableFile(path string) error {
+	f, err := os.Open(path) //nolint:gosec // G304: an operator-set path, opened only to check it
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", path)
+	}
+	return nil
 }
 
 // Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.

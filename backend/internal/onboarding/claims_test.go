@@ -482,6 +482,54 @@ func TestRemoveAndUnclaimRejectsWhatTheTeamCannotGiveUp(t *testing.T) {
 	}
 }
 
+// A claim on a target deleted in Bitbucket (404 on the admin proof) can be
+// given up: no hook step, the claim and the data still go, the row says so.
+// The other targets of the request are removed as usual. Claiming keeps
+// failing on a 404.
+func TestRemoveAndUnclaimDeletedTarget(t *testing.T) {
+	admin := removeAdmin()
+	delete(admin.hooks, "PROJ/a")
+	st := repoClaims()
+	st.purgeN = map[string]int{"PROJ/a": 4, "PROJ/b": 1}
+	res, err := RemoveAndUnclaim(context.Background(), request(admin, botReading(), st, newTeam(), Options{DryRun: true}),
+		[]config.ProjectScope{whole("PROJ")})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if res.PurgedScans != 5 || len(st.rows) != 2 || len(admin.deleted) != 0 ||
+		!strings.Contains(res.Text, "dry-run: PROJ/a no longer exists in Bitbucket (HTTP 404); would drop the claim; dry-run: would purge 4 scan(s)") {
+		t.Errorf("dry run: purged %d rows %v deleted %v\n%s", res.PurgedScans, st.rows, admin.deleted, res.Text)
+	}
+
+	res, err = RemoveAndUnclaim(context.Background(), request(admin, botReading(), st, newTeam(), Options{}),
+		[]config.ProjectScope{whole("PROJ")})
+	if err != nil {
+		t.Fatalf("RemoveAndUnclaim: %v", err)
+	}
+	var gone *TargetResult
+	for i := range res.Results {
+		if res.Results[i].Target.Repo == "a" {
+			gone = &res.Results[i]
+		}
+	}
+	want := "PROJ/a no longer exists in Bitbucket (HTTP 404); its webhook went with it; claim dropped; purged 4 scan(s)"
+	if gone == nil || gone.Status != "ok" || gone.Detail != want {
+		t.Errorf("gone row = %+v, want %q", gone, want)
+	}
+	if strings.Join(admin.deleted, ",") != "PROJ/b#12" || strings.Join(res.Unclaimed, ",") != "PROJ/a,PROJ/b" ||
+		len(st.rows) != 0 || res.PurgedScans != 5 || !res.Healthy {
+		t.Errorf("deleted %v unclaimed %v rows %v purged %d healthy %t",
+			admin.deleted, res.Unclaimed, st.rows, res.PurgedScans, res.Healthy)
+	}
+
+	_, err = ClaimAndOnboard(context.Background(), request(admin, botReading(), &fakeStore{}, newTeam(), Options{}),
+		[]config.ProjectScope{repos("PROJ", "a")})
+	var ue *UpstreamError
+	if !errors.As(err, &ue) || ue.Status != 404 {
+		t.Errorf("claim on a deleted target = %v, want the 404 as *UpstreamError", err)
+	}
+}
+
 // A claim row teams.yaml covers in full can be dropped (a stray row from
 // before claims were checked against the team's own block): only the row
 // goes, the hook and the scan data stay, Bitbucket is not asked. A key

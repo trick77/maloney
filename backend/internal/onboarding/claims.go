@@ -2,6 +2,7 @@ package onboarding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,7 +19,8 @@ import (
 // It is not a boolean: only 401 and 403 are a plain "no". Any other status
 // (404 included) and any transport failure come back as *UpstreamError,
 // because that is Bitbucket's fault and not the caller's. The caller aborts
-// the whole request on one, never one target.
+// the whole request on one, never one target; only RemoveAndUnclaim reads a
+// 404 as the target deleted in Bitbucket.
 func HasAdmin(ctx context.Context, admin AdminClient, target Target) (bool, error) {
 	if _, err := admin.ListWebhooks(ctx, target.Project, target.Repo); err != nil {
 		s := bitbucket.Status(err)
@@ -336,7 +338,9 @@ type RemoveResult struct {
 // is touched. A claim teams.yaml covers in full is dropped as a row only,
 // hook and data kept. A whole-project scope means every claim the team has
 // on that project, whether it holds the project or some of its repos.
-// Giving a target up needs the same proof as taking it: admin on it.
+// Giving a target up needs the same proof as taking it: admin on it. A
+// target deleted in Bitbucket (404 on the proof) is given up without: its
+// claim and data go, there is no hook left to remove.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
 	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
@@ -399,10 +403,19 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		}
 	}
 
-	var proven []Target
+	// A 404 from the admin proof is the target deleted in Bitbucket: the
+	// claim (and with it the target, for every other team) could otherwise
+	// never be given up. The caller is the team, by its secret; the target
+	// is its own claim. Only here: claiming keeps failing on a 404.
+	var proven, gone []Target
 	results := []TargetResult{}
 	for _, target := range giveUp {
 		ok, err := HasAdmin(ctx, req.Admin, target)
+		var ue *UpstreamError
+		if errors.As(err, &ue) && ue.Status == http.StatusNotFound {
+			gone = append(gone, target)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -424,6 +437,15 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 	if len(proven) > 0 {
 		_, hookResults, _, _ = Run(ctx, o, ActionRemove, proven)
 	}
+	// A target gone from Bitbucket took its webhook along: no hook step,
+	// only the claim and the data go.
+	for _, t := range gone {
+		detail := fmt.Sprintf("%s no longer exists in Bitbucket (HTTP 404); its webhook went with it; claim dropped", t.Key())
+		if req.Opts.DryRun {
+			detail = fmt.Sprintf("dry-run: %s no longer exists in Bitbucket (HTTP 404); would drop the claim", t.Key())
+		}
+		hookResults = append(hookResults, TargetResult{Target: t, Status: "ok", Detail: detail, Diff: []string{}})
+	}
 
 	out := &RemoveResult{Unclaimed: []string{}}
 	// Purging runs for every hook result, the failed ones included: the claim
@@ -441,9 +463,9 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 				return nil, err
 			}
 		}
-	} else if len(proven)+len(shadowed) > 0 {
-		drop := make([]config.ProjectScope, 0, len(proven)+len(shadowed))
-		for _, t := range append(slices.Clone(proven), shadowed...) {
+	} else if len(purge)+len(shadowed) > 0 {
+		drop := make([]config.ProjectScope, 0, len(purge)+len(shadowed))
+		for _, t := range append(slices.Clone(purge), shadowed...) {
 			drop = append(drop, scopeOf(t))
 		}
 		unclaimed, purged, err := req.Claims.Unclaim(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, drop, purge)

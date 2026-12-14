@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/waittest"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
@@ -488,9 +489,9 @@ func TestJudgeReaderBroken(t *testing.T) {
 	}
 }
 
-// A judge call failing at the scan's end stops the day with the scan
-// running; the MaxFailures-th day in a row completes it with the finding
-// left unjudged.
+// A judge call failing at the scan's end ends the day as a model failure
+// with the scan running; the MaxFailures-th day in a row completes it with
+// the finding left unjudged.
 func TestJudgeFailureAtScanEnd(t *testing.T) {
 	e := newEnv(t, 10)
 	e.addRepo("PRJ", "a", goFiles(1))
@@ -498,8 +499,9 @@ func TestJudgeFailureAtScanEnd(t *testing.T) {
 	tm := team("t1", whole("PRJ"))
 
 	for i, day := range []string{day1, day2} {
-		if err := e.runner().RunDay(waittest.Context(t), tm, day); err == nil {
-			t.Fatalf("RunDay(%s) = nil, want the judge failure", day)
+		e.runDay(e.runner(), tm, day)
+		if got := e.dayOutcome("t1", day); got != store.DayModelFailed {
+			t.Errorf("%s outcome = %q, want %q", day, got, store.DayModelFailed)
 		}
 		s := e.lastScan("t1", "PRJ", "a")
 		if s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
@@ -519,16 +521,33 @@ func TestJudgeFailureAtScanEnd(t *testing.T) {
 	}
 }
 
-// Three failed scan calls in a row abandon the scan; the day goes on with
-// the next repo.
-func TestThreeFailuresAbandon(t *testing.T) {
+// A failed scan call ends the day as a model failure, the scan running at
+// its cursor: the three failures in a row that abandon it fall on three
+// days, and the next repo waits for the day after.
+func TestModelFailureEndsDay(t *testing.T) {
 	e := newEnv(t, 10)
 	e.addRepo("PRJ", "a", goFiles(1))
 	e.addRepo("PRJ", "b", goFiles(1))
-	e.model.failScans = 3
+	e.model.failScans = MaxFailures
 	tm := team("t1", whole("PRJ"))
 
-	e.runDay(e.runner(), tm, day1)
+	for i, day := range []string{day1, day2, day3} {
+		e.runDay(e.runner(), tm, day)
+		if got := e.dayOutcome("t1", day); got != store.DayModelFailed {
+			t.Errorf("%s outcome = %q, want %q", day, got, store.DayModelFailed)
+		}
+		a := e.lastScan("t1", "PRJ", "a")
+		if i < MaxFailures-1 && (a.Status != store.ScanRunning || a.FailedAttempts != i+1) {
+			t.Fatalf("a after %s = %+v, want running with %d failures", day, a, i+1)
+		}
+		if got := e.scannedRepos("t1"); !equalRepos(got, "a") {
+			t.Fatalf("scans after %s = %v, want a only", day, got)
+		}
+	}
+	// Day 1: a's profile and the failed call; then one failed call a day.
+	if n := e.budgetUsed("t1", day1); n != 2 {
+		t.Errorf("day 1 budget calls = %d, want 2", n)
+	}
 	a := e.lastScan("t1", "PRJ", "a")
 	if a.Status != store.ScanAbandoned || a.EndReason == nil || *a.EndReason != store.EndTooManyFailures {
 		t.Errorf("a = %+v, want abandoned too_many_failures", a)
@@ -536,12 +555,105 @@ func TestThreeFailuresAbandon(t *testing.T) {
 	if e.hasClone("t1", "PRJ", "a") {
 		t.Error("abandoned scan's clone is still on disk")
 	}
+
+	const day4 = "2026-12-17"
+	e.runDay(e.runner(), tm, day4)
 	if b := e.lastScan("t1", "PRJ", "b"); b.Status != store.ScanCompleted {
 		t.Errorf("b = %+v, want completed", b)
 	}
-	// a: profile + 3 failed; b: profile + 1.
-	if n := e.budgetUsed("t1", day1); n != 6 {
-		t.Errorf("budget calls = %d, want 6", n)
+}
+
+// Rate limits, a refused key and a key's budget cap end the day but count
+// as no failure: the scan outlasts more of them than MaxFailures and
+// completes once the model answers.
+func TestGatewayRefusalsNotCounted(t *testing.T) {
+	for name, fail := range map[string]struct {
+		outcome llm.Outcome
+		err     error
+	}{
+		"rate limit": {llm.OutcomeRateLimited, llmwire.ErrRateLimited},
+		"auth":       {llm.OutcomeError, &llmwire.APIError{StatusCode: 401, Class: llmwire.ErrAuth}},
+		"budget":     {llm.OutcomeError, &llmwire.APIError{StatusCode: 429, Type: "budget_exceeded"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 10)
+			e.addRepo("PRJ", "a", goFiles(1))
+			e.model.failScans = MaxFailures + 1
+			e.model.failOutcome, e.model.failErr = fail.outcome, fail.err
+			tm := team("t1", whole("PRJ"))
+
+			days := []string{day1, day2, day3, "2026-12-17"}
+			for _, day := range days {
+				e.runDay(e.runner(), tm, day)
+				if got := e.dayOutcome("t1", day); got != store.DayModelFailed {
+					t.Fatalf("%s outcome = %q, want %q", day, got, store.DayModelFailed)
+				}
+				if a := e.lastScan("t1", "PRJ", "a"); a.Status != store.ScanRunning || a.FailedAttempts != 0 {
+					t.Fatalf("a after %s = %+v, want running, no failure counted", day, a)
+				}
+			}
+			e.runDay(e.runner(), tm, "2026-12-18")
+			if a := e.lastScan("t1", "PRJ", "a"); a.Status != store.ScanCompleted {
+				t.Errorf("a = %+v, want completed", a)
+			}
+			if n := e.model.calls(scan.SchemaName); n != len(days)+1 {
+				t.Errorf("scan calls = %d, want one a day", n)
+			}
+		})
+	}
+}
+
+// A failed profile call stores no profile and ends the day; the next day
+// asks again and the scan goes on with the profile.
+func TestProfileFailureRetried(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.model.failProfiles = 1
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	if got := e.dayOutcome("t1", day1); got != store.DayModelFailed {
+		t.Errorf("day 1 outcome = %q, want %q", got, store.DayModelFailed)
+	}
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanRunning || a.RepoProfile != nil || a.FailedAttempts != 1 {
+		t.Fatalf("a after day 1 = %+v, want running without a profile, one failure", a)
+	}
+	if n := e.model.calls(scan.SchemaName); n != 0 {
+		t.Errorf("scan calls = %d, want none after the failed profile", n)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	a = e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted || a.RepoProfile == nil || storedProfile(a) == "" {
+		t.Errorf("a after day 2 = %+v, want completed with its profile", a)
+	}
+	if n := e.model.calls(scan.ProfileSchemaName); n != 2 {
+		t.Errorf("profile calls = %d, want 2", n)
+	}
+}
+
+// The MaxFailures-th failed profile call in a row stores the empty profile:
+// the scan goes on without one the next day, its failures reset.
+func TestProfileGivenUp(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.model.failProfiles = MaxFailures
+	tm := team("t1", whole("PRJ"))
+
+	for _, day := range []string{day1, day2, day3} {
+		e.runDay(e.runner(), tm, day)
+	}
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanRunning || a.RepoProfile == nil || storedProfile(a) != "" || a.FailedAttempts != 0 {
+		t.Fatalf("a after day 3 = %+v, want running with the empty profile, failures reset", a)
+	}
+	e.runDay(e.runner(), tm, "2026-12-17")
+	if a = e.lastScan("t1", "PRJ", "a"); a.Status != store.ScanCompleted {
+		t.Errorf("a = %+v, want completed", a)
+	}
+	if n := e.model.calls(scan.ProfileSchemaName); n != MaxFailures {
+		t.Errorf("profile calls = %d, want %d", n, MaxFailures)
 	}
 }
 

@@ -154,7 +154,7 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		}
 		if running != nil {
 			if err := w.resumeChecked(ctx, running); err != nil {
-				return "", err
+				return endOf(err)
 			}
 			continue
 		}
@@ -176,9 +176,19 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		}
 		w.tried[keyOf(c.ref.Project, c.ref.Repo)] = true
 		if err := w.start(ctx, c); err != nil {
-			return "", err
+			return endOf(err)
 		}
 	}
+}
+
+// endOf is the day's outcome for an error from a scan's work: a failed
+// model call (errModelFailed) ends the day as store.DayModelFailed; any
+// other error is returned and fails it.
+func endOf(err error) (string, error) {
+	if errors.Is(err, errModelFailed) {
+		return store.DayModelFailed, nil
+	}
+	return "", err
 }
 
 // resumeChecked resumes the running scan and refuses a resume that changed

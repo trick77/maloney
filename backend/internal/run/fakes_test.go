@@ -353,8 +353,13 @@ type fakeModel struct {
 	// each scan call showed.
 	kinds   []string
 	scanned [][]string
-	// failScans fails that many scan calls before answering again.
-	failScans int
+	// failScans fails that many scan calls before answering again, as
+	// failOutcome with failErr when set, else as a gateway error.
+	failScans   int
+	failOutcome llm.Outcome
+	failErr     error
+	// failProfiles fails that many profile calls before answering again.
+	failProfiles int
 	// failJudges fails that many judge calls before answering again.
 	failJudges int
 	// onScan runs before the n-th scan call (1-based) answers.
@@ -383,11 +388,21 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		m.failJudges--
 		fail = true
 	}
-	onScan := m.onScan
+	if schema.Name == scan.ProfileSchemaName && m.failProfiles > 0 {
+		m.failProfiles--
+		fail = true
+	}
+	onScan, failOutcome, failErr := m.onScan, m.failOutcome, m.failErr
 	m.mu.Unlock()
+	if failErr == nil {
+		failOutcome, failErr = llm.OutcomeError, errors.New("gateway down")
+	}
 	cost := llm.CallCost{Answered: true, Profile: "test"}
 	switch schema.Name {
 	case scan.ProfileSchemaName:
+		if fail {
+			return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("profile timed out")
+		}
 		return mustJSON(map[string]any{"frameworks": []string{"net/http"},
 			"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": ""},
 			"validation": []string{}, "data_stores": []string{}, "notes": ""}), cost, llm.OutcomeOK, nil
@@ -396,7 +411,7 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 			onScan(n)
 		}
 		if fail {
-			return "", llm.CallCost{}, llm.OutcomeError, errors.New("gateway down")
+			return "", llm.CallCost{}, failOutcome, failErr
 		}
 		findings, shown := vulnFindings(user)
 		m.mu.Lock()

@@ -232,10 +232,23 @@ type fakeRepo struct {
 	remote        *gittest.Remote
 	head          string
 	archived      bool
+	// noHTTPClone leaves the HTTP clone URL out of the repo's info.
+	noHTTPClone bool
 }
 
 func (r *fakeRepo) info() bitbucket.Repo {
-	return bitbucket.Repo{Slug: r.slug, Project: r.project, Archived: r.archived, CloneURL: r.remote.URL}
+	info := bitbucket.Repo{Slug: r.slug, Project: r.project, Archived: r.archived, CloneURL: r.remote.URL}
+	if r.noHTTPClone {
+		info.CloneURL = ""
+	}
+	return info
+}
+
+// setNoHTTPClone sets r.noHTTPClone.
+func (f *fakeBB) setNoHTTPClone(r *fakeRepo, none bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r.noHTTPClone = none
 }
 
 type fakeBB struct {

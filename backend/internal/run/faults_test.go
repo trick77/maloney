@@ -6,6 +6,7 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -75,6 +76,56 @@ func TestBitbucketErrorOnRunningScan(t *testing.T) {
 				t.Errorf("scans = %v, want a and b, c past the limit", got)
 			}
 		})
+	}
+}
+
+// The running scan's repo has no HTTP clone URL for a while and its clone is
+// gone: each day ends as bitbucket_failed with no failure counted, more days
+// than MaxFailures, and the scan completes once the URL is back.
+func TestNoCloneURLOnRunningScan(t *testing.T) {
+	e := newEnv(t, 2)
+	a := e.addRepo("OPS", "a", goFiles(3))
+	tm := team("t1", whole("OPS"))
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "OPS", "a")
+	if s.Status != store.ScanRunning {
+		t.Fatalf("a after day 1 = %+v, want running", s)
+	}
+	if err := e.git.Remove(gitrepo.Repo{Team: "t1", Project: "OPS", Slug: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	e.bb.setNoHTTPClone(a, true)
+	for _, day := range []string{day2, day3, "2026-12-17", "2026-12-18"} {
+		e.runDay(e.runner(), tm, day)
+		if got := e.dayOutcome("t1", day); got != store.DayBitbucketFailed {
+			t.Errorf("%s outcome = %q, want %q", day, got, store.DayBitbucketFailed)
+		}
+		if got := e.lastScan("t1", "OPS", "a"); got.ID != s.ID || got.Status != store.ScanRunning || got.FailedAttempts != 0 {
+			t.Fatalf("a after %s = %+v, want scan %d running, no failure counted", day, got, s.ID)
+		}
+	}
+	e.bb.setNoHTTPClone(a, false)
+	e.runDay(e.runner(), tm, "2026-12-19")
+	if got := e.lastScan("t1", "OPS", "a"); got.ID != s.ID || got.Status != store.ScanCompleted {
+		t.Errorf("a = %+v, want scan %d completed", got, s.ID)
+	}
+}
+
+// A clone that still holds the scan's commit needs no fetch: the scan goes
+// on without an HTTP clone URL.
+func TestNoCloneURLCloneKept(t *testing.T) {
+	e := newEnv(t, 2)
+	a := e.addRepo("OPS", "a", goFiles(3))
+	tm := team("t1", whole("OPS"))
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "OPS", "a")
+	if s.Status != store.ScanRunning {
+		t.Fatalf("a after day 1 = %+v, want running", s)
+	}
+	e.bb.setNoHTTPClone(a, true)
+	e.runDay(e.runner(), tm, day2)
+	if got := e.lastScan("t1", "OPS", "a"); got.ID != s.ID || got.Status != store.ScanCompleted {
+		t.Errorf("a = %+v, want scan %d completed", got, s.ID)
 	}
 }
 

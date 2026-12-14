@@ -89,6 +89,12 @@ type Config struct {
 	// with the reason. A slug is in exactly one of the two.
 	Teams    []*Team
 	Disabled map[string]string
+	// Held are the teams disabled for a fault in their block, reduced to
+	// what the block still names (HeldBy): a disabled team still holds its
+	// projects, so no other team can claim them. Only the onboarding's
+	// holder list reads it; the boot checks do not, so a broken block never
+	// aborts the boot.
+	Held []*Team
 }
 
 // DBPath is the SQLite file inside the data dir.
@@ -211,11 +217,11 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	teams, disabled, err := LoadTeams(c.TeamsPath, lookup)
+	teams, disabled, held, err := loadTeams(c.TeamsPath, lookup)
 	if err != nil {
 		return nil, err
 	}
-	c.Teams, c.Disabled = teams, disabled
+	c.Teams, c.Disabled, c.Held = teams, disabled, held
 	return c, nil
 }
 

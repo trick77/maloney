@@ -192,6 +192,29 @@ func TestModelDisabledTeamStillHolds(t *testing.T) {
 	}
 }
 
+// A team disabled for a fault in its block (config.Config.Held) still holds
+// the projects the block names: another team's claim on them is refused, so
+// repairing the block cannot later abort the boot over that claim.
+func TestBlockDisabledTeamStillHolds(t *testing.T) {
+	cfg := testConfig(t, team("ops", "mimo-v2.6-pro"))
+	cfg.PublicURL = "https://maloney.example.invalid"
+	cfg.Disabled["pay"] = "bitbucket.token_env: environment variable PAY_BB_TOKEN is not set"
+	cfg.Held = []*config.Team{{Slug: "pay", Projects: []config.ProjectScope{{Key: "PAY"}},
+		Bitbucket: config.Bitbucket{BaseURL: server}}}
+	a := newApp(t, cfg, &logBuf{})
+	r := httptest.NewRequest(http.MethodPost, "/onboard/ops", strings.NewReader(`{"action":"onboard","projects":[{"key":"PAY"}]}`))
+	r.Header.Set("Authorization", "Bearer secret-ops")
+	r.Header.Set("X-Bitbucket-Token", "admin-token")
+	w := httptest.NewRecorder()
+	a.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"team":"pay"`) {
+		t.Errorf("claim on pay's PAY = %d %s, want 409 naming pay", w.Code, w.Body.String())
+	}
+	if len(cfg.Teams) != 1 {
+		t.Errorf("the holders leaked into the loaded teams: %v", cfg.Teams)
+	}
+}
+
 // Clones a crash left behind are removed at boot; the running scan's stays.
 func TestOrphanClonesRemoved(t *testing.T) {
 	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"))

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,11 +159,13 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 
 	mux := http.NewServeMux()
 	httpx.Health(mux, log, httpx.Check{Name: "db", Run: db.PingContext})
-	// Holders is cfg.Teams, the list checkClaims reads: a team disabled for
-	// its model still holds its teams.yaml projects, so a claim on them,
-	// accepted now, would abort the next boot.
+	// Holders are cfg.Teams, the list checkClaims reads, and cfg.Held: a
+	// team disabled for its model or for a fault in its block still holds
+	// its teams.yaml projects, so a claim on them, accepted now, would abort
+	// the boot once the team is back.
+	holders := append(slices.Clone(cfg.Teams), cfg.Held...)
 	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
-		Teams: served.Teams, Disabled: served.Disabled, Holders: cfg.Teams, PublicURL: cfg.PublicURL,
+		Teams: served.Teams, Disabled: served.Disabled, Holders: holders, PublicURL: cfg.PublicURL,
 		Claims: claims, Log: log,
 		Bitbucket: func(t *config.Team) (api.Bitbucket, error) {
 			c, err := bb.get(t)

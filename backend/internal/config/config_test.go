@@ -3,9 +3,11 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -386,6 +388,46 @@ func TestLoadTeamsWithoutProjects(t *testing.T) {
 	}
 	if teams[0].Slug != "claims-only" || teams[0].Projects != nil {
 		t.Errorf("team = %s, projects %#v; want nil", teams[0].Slug, teams[0].Projects)
+	}
+}
+
+// A block disabled for a fault still holds what it names, as far as that
+// parses: Load lists it in Held. A bad scope is dropped, never widened to
+// its project; a block without a valid url or projects holds nothing; the
+// enabled teams are not in Held.
+func TestLoadKeepsWhatADisabledBlockHolds(t *testing.T) {
+	const rest = "    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
+	const bb = "    bitbucket: {url: https://bitbucket.example.com/, token_env: %s, username: bot}\n"
+	body := "teams:\n" +
+		"  - slug: pay\n    projects:\n" +
+		"      - {key: PAY}\n" +
+		"      - {key: CORE, repos: [ledger, ../x]}\n" +
+		"      - {key: BAD, repos: [../x]}\n" +
+		"      - {key: ODD, repos: ledger}\n" +
+		"      - {key: ../x}\n" +
+		fmt.Sprintf(bb, "UNSET_TOKEN") + rest +
+		"  - slug: nourl\n    projects: [{key: NOURL}]\n" +
+		"    bitbucket: {url: 'ftp://x', token_env: WEB_BB_TOKEN, username: bot}\n" + rest +
+		"  - slug: ok\n    projects: [{key: OK}]\n" + fmt.Sprintf(bb, "WEB_BB_TOKEN") + rest
+	env := map[string]string{EnvTeamsConfig: writeTeams(t, body)}
+	for k, v := range validEnv {
+		env[k] = v
+	}
+	c, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Teams) != 1 || c.Teams[0].Slug != "ok" || len(c.Disabled) != 2 {
+		t.Fatalf("teams = %v, disabled = %v", c.Teams, c.Disabled)
+	}
+	if len(c.Held) != 1 {
+		t.Fatalf("held = %+v, want only pay", c.Held)
+	}
+	h := c.Held[0]
+	want := []ProjectScope{{Key: "PAY"}, {Key: "CORE", Repos: []string{"ledger"}}}
+	if h.Slug != "pay" || h.Bitbucket != (Bitbucket{BaseURL: "https://bitbucket.example.com"}) ||
+		!reflect.DeepEqual(h.Projects, want) {
+		t.Errorf("held = %+v, projects %+v", h, h.Projects)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/trick77/maloney/internal/bitbucket"
@@ -81,7 +82,8 @@ type ClaimResult struct {
 // ClaimAndOnboard takes `projects` with onboard/grant-bot: refuse what
 // another team's teams.yaml holds, prove admin per target, claim what is
 // proven (all or nothing against other teams' claims), then hook exactly
-// those.
+// those. A proven target the team's own teams.yaml covers is hooked but not
+// claimed; its row says so.
 //
 // The hook step runs against a local view of the team: teams.yaml, its
 // claims and the proven scopes, so the ownership check passes for what was
@@ -131,9 +133,14 @@ func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectSc
 		}
 	}
 
+	// What the team's own teams.yaml block covers already is onboarded but
+	// never claimed: a claim row there would count as naming the repo
+	// explicitly (exempt from exclude_repos), and remove could not tell it
+	// from what teams.yaml holds.
+	toClaim, yamlHeld := splitYAMLHeld(req.Team, proven)
 	out := &ClaimResult{Claimed: []string{}}
-	if len(proven) > 0 && !req.Opts.DryRun {
-		claimed, err := req.Claims.AddClaims(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, proven, req.Caller)
+	if len(toClaim) > 0 && !req.Opts.DryRun {
+		claimed, err := req.Claims.AddClaims(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, toClaim, req.Caller)
 		if err != nil {
 			return nil, err
 		}
@@ -162,6 +169,11 @@ func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectSc
 		o := New(req.Admin, req.Bot, &view, req.WebhookURL, req.Opts, log)
 		_, rows, _, _ = Run(ctx, o, actionFor(req.Opts), targets)
 	}
+	for i := range rows {
+		if yamlHeld[strings.ToLower(rows[i].Target.Key())] {
+			rows[i].Detail += "; held through teams.yaml, no claim stored"
+		}
+	}
 	// The unprovable targets come first.
 	out.Results = append(unproven, rows...)
 	if out.Results == nil {
@@ -170,6 +182,37 @@ func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectSc
 	out.Text = RenderResults(out.Results)
 	out.Healthy = ResultsHealthy(out.Results)
 	return out, nil
+}
+
+// splitYAMLHeld splits proven scopes into what is to be claimed and what
+// the team's teams.yaml block covers already: a project it lists whole, or a
+// repo it lists or whose project it lists whole (the hook step skips that
+// one: the project hook covers it). yamlHeld are the latter's target keys,
+// lower-case.
+func splitYAMLHeld(team *config.Team, proven []config.ProjectScope) (toClaim []config.ProjectScope, yamlHeld map[string]bool) {
+	yamlHeld = map[string]bool{}
+	for _, s := range proven {
+		if s.Repos == nil {
+			if claimKind(team, s.Key) == "whole" {
+				yamlHeld[strings.ToLower(s.Key)] = true
+				continue
+			}
+			toClaim = append(toClaim, s)
+			continue
+		}
+		var repos []string
+		for _, r := range s.Repos {
+			if owns(team, s.Key, r) {
+				yamlHeld[strings.ToLower(s.Key+"/"+r)] = true
+				continue
+			}
+			repos = append(repos, r)
+		}
+		if len(repos) > 0 {
+			toClaim = append(toClaim, config.ProjectScope{Key: s.Key, Repos: repos})
+		}
+	}
+	return toClaim, yamlHeld
 }
 
 func actionFor(opts Options) Action {
@@ -290,9 +333,10 @@ type RemoveResult struct {
 //
 // Only claims can be given up: a target the team holds through teams.yaml is
 // the maloney admin's to drop, and is refused with *NoClaim before anything
-// is touched. A whole-project scope means every claim the team has on that
-// project, whether it holds the project or some of its repos. Giving a
-// target up needs the same proof as taking it: admin on it.
+// is touched. A claim teams.yaml covers in full is dropped as a row only,
+// hook and data kept. A whole-project scope means every claim the team has
+// on that project, whether it holds the project or some of its repos.
+// Giving a target up needs the same proof as taking it: admin on it.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
 	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
@@ -337,15 +381,27 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		}
 		wanted = append(wanted, some...)
 	}
+	// A claim that teams.yaml covers in full (shadowed) is only a stored row:
+	// dropping it leaves the hook and the scan data, which teams.yaml still
+	// relies on, and needs no admin proof since Bitbucket is not touched. A
+	// claim teams.yaml covers in part (a whole-project claim over repos it
+	// lists) is refused: its project hook and project-wide purge would take
+	// those repos along.
+	var shadowed, giveUp []Target
 	for _, t := range wanted {
-		if heldByYAML(req.Team, t) {
+		switch {
+		case shadowedByYAML(req.Team, t):
+			shadowed = append(shadowed, t)
+		case heldByYAML(req.Team, t):
 			return nil, yamlHeld(t.Key())
+		default:
+			giveUp = append(giveUp, t)
 		}
 	}
 
 	var proven []Target
 	results := []TargetResult{}
-	for _, target := range wanted {
+	for _, target := range giveUp {
 		ok, err := HasAdmin(ctx, req.Admin, target)
 		if err != nil {
 			return nil, err
@@ -385,9 +441,9 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 				return nil, err
 			}
 		}
-	} else if len(proven) > 0 {
-		drop := make([]config.ProjectScope, 0, len(proven))
-		for _, t := range proven {
+	} else if len(proven)+len(shadowed) > 0 {
+		drop := make([]config.ProjectScope, 0, len(proven)+len(shadowed))
+		for _, t := range append(slices.Clone(proven), shadowed...) {
 			drop = append(drop, scopeOf(t))
 		}
 		unclaimed, purged, err := req.Claims.Unclaim(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, drop, purge)
@@ -408,6 +464,13 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		out.PurgedScans += n
 	}
 	results = append(results, hookResults...)
+	for _, t := range shadowed {
+		detail := "claim dropped; still held through teams.yaml, webhook and scan data kept"
+		if req.Opts.DryRun {
+			detail = "dry-run: would drop the claim; still held through teams.yaml, webhook and scan data kept"
+		}
+		results = append(results, TargetResult{Target: t, Status: "ok", Detail: detail, Diff: []string{}})
+	}
 	log.InfoContext(ctx, "onboard", "by", req.Caller, "action", string(ActionRemove),
 		"unclaimed", strings.Join(out.Unclaimed, ","), "purged_scans", out.PurgedScans, "dry_run", req.Opts.DryRun)
 
@@ -415,6 +478,15 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 	out.Text = RenderResults(results)
 	out.Healthy = ResultsHealthy(results)
 	return out, nil
+}
+
+// shadowedByYAML reports whether the team's teams.yaml block holds all of
+// the target: the project whole, or the repo by name or by its project.
+func shadowedByYAML(team *config.Team, t Target) bool {
+	if t.IsProject() {
+		return claimKind(team, t.Project) == "whole"
+	}
+	return owns(team, t.Project, t.Repo)
 }
 
 // heldByYAML reports whether the team's teams.yaml block holds any of the

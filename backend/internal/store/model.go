@@ -8,6 +8,7 @@ const (
 	ScanRunning   = "running"
 	ScanCompleted = "completed"
 	ScanAbandoned = "abandoned"
+	ScanTooLarge  = "too_large"
 
 	FindingDroppedValidation = "dropped_validation"
 	FindingRepeat            = "repeat"
@@ -42,7 +43,10 @@ type Day struct {
 }
 
 // Scan is one scan of a repo at one commit, worked through in chunks;
-// NextPath/NextLine is where the next chunk starts.
+// NextIndex/NextLine is where the next chunk starts: the index of the file in
+// the scan order (entry points first, with the files they import, recomputed
+// from the tree at CommitID), then the line inside it. A repo over the clone
+// size limit gets a row closed at once with status too_large.
 //
 // Table: scans
 type Scan struct {
@@ -54,10 +58,10 @@ type Scan struct {
 	CommitID  string
 	Status    string
 	EndReason *string
-	// Profile is the repository profile (JSON) the scan's first model call
-	// produced; nil until then.
-	Profile        *string
-	NextPath       string
+	// RepoProfile is the repository profile (JSON) the scan's first model
+	// call produced; nil until then.
+	RepoProfile    *string
+	NextIndex      int
 	NextLine       int
 	FilesTotal     int
 	FilesScanned   int
@@ -69,7 +73,9 @@ type Scan struct {
 }
 
 // Call is one model call (profile, scan or judge), the only ledger of the
-// scan's cost. Cost nil is unpriced, never zero.
+// scan's cost. Cost nil is unpriced, never zero. Round is the judge round
+// within a chunk (1..3) for kind judge, 0 otherwise. Profile is the llmwire
+// profile id the call ran on, not the repository profile.
 //
 // Table: calls
 type Call struct {
@@ -81,6 +87,7 @@ type Call struct {
 	Day                   string
 	Kind                  string
 	Outcome               string
+	Round                 int
 	Profile               *string
 	Model                 *string
 	Deployment            *string
@@ -108,35 +115,38 @@ type Call struct {
 	CreatedAt             time.Time
 }
 
-// Finding is one finding a scan chunk returned, whatever became of it.
+// Finding is one finding a scan chunk returned, whatever became of it. Its
+// identity is overlap: same team, project, repo and file, and at least one
+// shared evidence line hash; Fingerprint is kept as data only.
 //
 // Table: findings
 type Finding struct {
-	ID          int64
-	ScanID      int64
-	TeamSlug    string
-	Project     string
-	Repo        string
-	Day         string
-	File        string
-	Line        int
-	EndLine     int
-	Category    string
-	Headline    string
-	Explanation string
-	Attack      string
-	Evidence    []string
-	Fingerprint string
-	HasSecret   bool
-	Status      string
-	DropReason  *string
-	JudgeReason *string
-	Proof       []string
-	RepeatOf    *int64
-	ScanPRID    *int64
-	CommentID   *int64
-	ReportedAt  *time.Time
-	CreatedAt   time.Time
+	ID             int64
+	ScanID         int64
+	TeamSlug       string
+	Project        string
+	Repo           string
+	Day            string
+	File           string
+	Line           int
+	EndLine        int
+	Category       string
+	Headline       string
+	Explanation    string
+	Attack         string
+	Evidence       []string
+	EvidenceHashes []string
+	Fingerprint    string
+	HasSecret      bool
+	Status         string
+	DropReason     *string
+	JudgeReason    *string
+	Proof          []string
+	RepeatOf       *int64
+	ScanPRID       *int64
+	CommentID      *int64
+	ReportedAt     *time.Time
+	CreatedAt      time.Time
 }
 
 // PR is the PR a scan reports its critical findings in. PRID is nil while

@@ -231,7 +231,9 @@ func endOf(err error) (string, error) {
 
 // resumeChecked resumes the running scan and refuses a resume that changed
 // nothing: no call, no cursor move, no failure counted, the scan still
-// running. The day loop would spin on it.
+// running. The day loop would spin on it. The refusal counts as a failure at
+// the cursor (gitFailure), so a scan stuck that way cannot hold the team's
+// slot for good.
 func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 	db := w.r.d.DB
 	w.tried[keyOf(s.Project, s.Repo)] = true
@@ -253,7 +255,7 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 	}
 	if usedAfter == used && after.NextIndex == s.NextIndex && after.NextLine == s.NextLine &&
 		after.FailedAttempts == s.FailedAttempts && (after.RepoProfile == nil) == (s.RepoProfile == nil) {
-		return fmt.Errorf("scan %d of %s/%s made no progress", s.ID, s.Project, s.Repo)
+		return w.gitFailure(ctx, s, repo, "no_progress", fmt.Errorf("scan %d made no progress", s.ID))
 	}
 	return nil
 }

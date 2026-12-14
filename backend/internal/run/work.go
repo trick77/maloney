@@ -1,0 +1,607 @@
+package run
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/maloney/internal/bitbucket"
+	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/files"
+	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/prompts"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// EndBranchGone is a running scan ended because its branch is no longer on
+// Bitbucket (scans.end_reason has no CHECK; store names the others).
+const EndBranchGone = "branch_gone"
+
+// MaxFailures is the failures in a row at one cursor (failed model calls,
+// clone or read failures) that abandon a scan with EndTooManyFailures.
+const MaxFailures = 3
+
+// The token budgets beside the chunk's: the profile call shows a share of
+// it, a judge call as much.
+const profileShare = 4
+
+// scanRun is a running scan with its clone opened at the scan's commit.
+type scanRun struct {
+	scan *store.Scan
+	repo gitrepo.Repo
+	tree *gitrepo.Tree
+	plan *files.Plan
+}
+
+func (sr *scanRun) close() {
+	if sr.tree != nil {
+		_ = sr.tree.Close()
+	}
+}
+
+// resume works the team's running scan: ended when its repo is no longer
+// the team's or no longer on Bitbucket, or its branch is gone; started over
+// at the new head when the branch moved; refetched when the clone is gone;
+// its cursor reset when the file order hashes differently at the same commit.
+func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
+	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
+	if !w.held[keyOf(s.Project, s.Repo)] {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
+	}
+	info, err := w.bb.RepoInfo(ctx, s.Project, s.Repo)
+	if bitbucket.Status(err) == http.StatusNotFound {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
+	}
+	if err != nil {
+		return fmt.Errorf("repo info %s/%s: %w", s.Project, s.Repo, err)
+	}
+	if info.Archived {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
+	}
+	head, found, err := w.bb.BranchHead(ctx, s.Project, s.Repo, s.Branch)
+	if err != nil {
+		return fmt.Errorf("branch head %s/%s: %w", s.Project, s.Repo, err)
+	}
+	if !found {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+	}
+	if head != s.CommitID {
+		return w.replace(ctx, s, repo, info.CloneURL, head)
+	}
+	if have, err := w.cloneHead(ctx, repo); err != nil || have != s.CommitID {
+		commit, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
+		switch {
+		case errors.Is(err, gitrepo.ErrTooLarge):
+			return w.endScan(ctx, s, repo, store.ScanTooLarge, store.EndTooLarge)
+		case errors.Is(err, gitrepo.ErrBranchNotFound):
+			return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+		case err != nil:
+			return w.gitFailure(ctx, s, repo, "fetch", err)
+		case commit != s.CommitID:
+			// Moved between Bitbucket's answer and the fetch.
+			return w.replace(ctx, s, repo, info.CloneURL, commit)
+		}
+	}
+	sr, err := w.open(ctx, repo, s.CommitID)
+	if err != nil {
+		return w.gitFailure(ctx, s, repo, "open", err)
+	}
+	if hash := sr.plan.Hash(); hash != s.OrderHash {
+		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.plan.Files), w.r.now()); err != nil {
+			sr.close()
+			return err
+		}
+		w.r.log.InfoContext(ctx, "scan_order_changed", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+		if s, err = store.GetScan(ctx, w.r.d.DB, s.ID); err != nil || s == nil {
+			sr.close()
+			return cmp.Or(err, errors.New("running scan vanished"))
+		}
+	}
+	sr.scan = s
+	w.r.log.InfoContext(ctx, "scan_resumed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+		"next_index", s.NextIndex)
+	return w.work(ctx, sr)
+}
+
+// replace ends the running scan, its branch moved to head, and starts one at
+// the commit fetched in its place.
+func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo, cloneURL, head string) error {
+	db := w.r.d.DB
+	commit, err := w.fetch(ctx, repo, cloneURL, s.Branch)
+	switch {
+	case errors.Is(err, gitrepo.ErrTooLarge):
+		if err := store.EndScan(ctx, db, s.ID, store.ScanAbandoned, store.EndHeadMoved, w.r.now()); err != nil {
+			return err
+		}
+		return w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Branch: s.Branch, CommitID: head})
+	case errors.Is(err, gitrepo.ErrBranchNotFound):
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+	case err != nil:
+		return w.gitFailure(ctx, s, repo, "fetch", err)
+	}
+	sr, err := w.open(ctx, repo, commit)
+	if err != nil {
+		return w.gitFailure(ctx, s, repo, "open", err)
+	}
+	id, err := store.ReplaceScan(ctx, db, s.ID, store.EndHeadMoved, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project,
+		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files)}, w.r.now())
+	if err != nil {
+		sr.close()
+		return err
+	}
+	if sr.scan, err = store.GetScan(ctx, db, id); err != nil || sr.scan == nil {
+		sr.close()
+		return cmp.Or(err, fmt.Errorf("scan %d vanished", id))
+	}
+	w.worked = true
+	w.r.log.InfoContext(ctx, "scan_replaced", "project", s.Project, "repo", s.Repo, "old_scan", s.ID, "scan", id,
+		"commit", shortSHA(commit))
+	return w.work(ctx, sr)
+}
+
+// work scans the running scan from its cursor while calls remain: the
+// profile first, then chunk by chunk. At the last chunk it completes the
+// scan; when the calls run out first, it judges what was found so far and
+// leaves the scan running.
+func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
+	defer sr.close()
+	r, s := w.r, sr.scan
+	db := r.d.DB
+	if err := store.SetDayScan(ctx, db, w.team.Slug, w.day, s.ID); err != nil {
+		return err
+	}
+	if s.RepoProfile == nil {
+		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
+		if err != nil || left == 0 {
+			return err
+		}
+		if err := w.profile(ctx, sr); err != nil || s.RepoProfile == nil {
+			return err
+		}
+	}
+	profileText := storedProfile(s)
+	paths := sr.plan.Paths()
+	cost := chunk.RenderedCost(r.count)
+	cur := chunk.Cursor{Index: s.NextIndex, Line: s.NextLine}
+	for {
+		if cur.Index >= len(paths) {
+			return w.complete(ctx, sr)
+		}
+		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
+		if err != nil {
+			return err
+		}
+		if left == 0 {
+			return w.judgeAll(ctx, sr, false)
+		}
+		ch, err := chunk.Build(ctx, paths, cur, r.d.Scan.ChunkTokens, cost, chunk.SourceReader(sr.tree), 0)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			sr.close()
+			return w.gitFailure(ctx, s, sr.repo, "read", err)
+		}
+		if len(ch.Files) == 0 {
+			// Only skipped files were left: nothing to ask about, and
+			// CommitChunk takes a call row. Their skips go uncounted.
+			if ch.Done {
+				return w.complete(ctx, sr)
+			}
+			cur = ch.Next
+			continue
+		}
+		repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
+		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, profileText,
+			sr.plan.Ecosystems(chunkPaths(ch.Files)), ch.Files)
+		res := scanChunk(ctx, w.asker, prompt)
+		w.worked = true
+		site := w.callSite(s)
+		call := store.ScanCall(site, res)
+		if ctx.Err() != nil {
+			// Shutdown: the call goes in the ledger, but counts as no failure.
+			_, _ = store.InsertCall(context.WithoutCancel(ctx), db, call)
+			return ctx.Err()
+		}
+		if res.Outcome != llm.OutcomeOK {
+			n, err := store.FailChunk(ctx, db, s.ID, &call, r.now())
+			if err != nil {
+				return err
+			}
+			r.log.WarnContext(ctx, "scan_call_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"outcome", res.Outcome.String(), "attempt", n, logging.Err(res.Err))
+			if n >= MaxFailures {
+				sr.close()
+				return w.endScan(ctx, s, sr.repo, store.ScanAbandoned, store.EndTooManyFailures)
+			}
+			continue
+		}
+		ans := scan.Settle(res.Findings, scan.IndexFiles(ch.Files))
+		marks, err := w.marks(ctx, s, ans.Kept)
+		if err != nil {
+			return err
+		}
+		if _, err := store.CommitChunk(ctx, db, store.ChunkWrite{
+			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day},
+			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
+		}, r.now()); err != nil {
+			return err
+		}
+		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
+			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))
+		if ch.Done {
+			return w.complete(ctx, sr)
+		}
+		cur = ch.Next
+	}
+}
+
+func (w *dayWork) callSite(s *store.Scan) store.CallSite {
+	id := s.ID
+	return store.CallSite{TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, ScanID: &id, Day: w.day}
+}
+
+// storedProfile is the scan's repository profile as prompt text, "" for
+// none or an empty one.
+func storedProfile(s *store.Scan) string {
+	if s.RepoProfile == nil {
+		return ""
+	}
+	p, ok := scan.ParseProfile(*s.RepoProfile)
+	if !ok {
+		return ""
+	}
+	return scan.RenderProfile(p)
+}
+
+func chunkPaths(fs []chunk.File) []string {
+	var out []string
+	for _, f := range fs {
+		if !slices.Contains(out, f.Path) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// scanChunk is scan.Scan on an Asker: scan.Scan takes the concrete
+// *llm.Client.
+func scanChunk(ctx context.Context, asker scan.Asker, prompt string) scan.Result {
+	content, cost, outcome, err := asker.Ask(ctx, scan.SystemMessage, prompt, scan.Schema())
+	if outcome != llm.OutcomeOK {
+		return scan.Result{Outcome: outcome, Cost: cost, Err: err}
+	}
+	findings, ok := scan.ParseSecurityScan(content)
+	if !ok {
+		return scan.Result{Outcome: llm.OutcomeUnparseable, Cost: cost}
+	}
+	return scan.Result{Outcome: llm.OutcomeOK, Findings: findings, Cost: cost}
+}
+
+// profile makes the scan's first call, the repository profile, and stores it
+// with its call row in one transaction. A failed call stores the empty
+// profile: the scan goes on without one, and no later resume asks again.
+func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
+	r, s := w.r, sr.scan
+	shown, err := scan.SelectProfileFiles(ctx, sr.plan, sr.tree, max(1, r.d.Scan.ChunkTokens/profileShare), r.count)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		sr.close()
+		return w.gitFailure(ctx, s, sr.repo, "profile_read", err)
+	}
+	repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
+	res := scan.Profile(ctx, w.asker, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, shown)})
+	w.worked = true
+	call := store.ProfileCall(w.callSite(s), res)
+	if ctx.Err() != nil {
+		_, _ = store.InsertCall(context.WithoutCancel(ctx), r.d.DB, call)
+		return ctx.Err()
+	}
+	profile := res.JSON
+	if res.Outcome != llm.OutcomeOK || profile == "" {
+		r.log.WarnContext(ctx, "profile_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"outcome", res.Outcome.String(), logging.Err(res.Err))
+		profile = scan.RepoProfile{}.JSON()
+	}
+	tx, err := r.d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := store.InsertCall(ctx, tx, call); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := store.SetRepoProfile(ctx, tx, s.ID, profile); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.RepoProfile = &profile
+	return nil
+}
+
+// marks matches an answer's kept findings against what the repo already
+// knows: a mute makes one muted; else an earlier finding of the same file
+// makes it a repeat of that row. Earlier means judged in any scan, or
+// unjudged in this one (a window's overlap, a cursor reset, a later chunk
+// quoting the same lines): the judge rates that row once, and the repeat
+// follows it. An unjudged row of an ended scan is never judged, so it is
+// none.
+func (w *dayWork) marks(ctx context.Context, s *store.Scan, kept []scan.Finding) (store.AnswerMarks, error) {
+	var marks store.AnswerMarks
+	if len(kept) == 0 {
+		return marks, nil
+	}
+	db := w.r.d.DB
+	mutes, err := store.RepoMutes(ctx, db, w.team.Slug, s.Project, s.Repo)
+	if err != nil {
+		return marks, err
+	}
+	var known []store.Finding
+	var seen []string
+	for _, f := range kept {
+		if slices.Contains(seen, f.File) {
+			continue
+		}
+		seen = append(seen, f.File)
+		rows, err := store.FileFindings(ctx, db, w.team.Slug, s.Project, s.Repo, f.File, store.FindingCritical,
+			store.FindingNotCritical, store.FindingJudgedDropped, store.FindingUnjudged)
+		if err != nil {
+			return marks, err
+		}
+		for _, row := range rows {
+			if row.Status != store.FindingUnjudged || row.ScanID == s.ID {
+				known = append(known, row)
+			}
+		}
+	}
+	muted := scan.MatchKnown(kept, store.KnownMutes(mutes))
+	repeats := scan.MatchKnown(kept, store.KnownFindings(known))
+	for i := range kept {
+		switch {
+		case len(muted[i]) > 0:
+			marks.Muted = append(marks.Muted, i)
+		case len(repeats[i]) > 0:
+			if marks.RepeatOf == nil {
+				marks.RepeatOf = map[int]int64{}
+			}
+			marks.RepeatOf[i] = repeats[i][0]
+		}
+	}
+	return marks, nil
+}
+
+// complete judges the scan's unjudged findings, ends it completed, reports
+// it and deletes its clone.
+func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
+	r, s := w.r, sr.scan
+	if err := w.judgeAll(ctx, sr, true); err != nil {
+		return err
+	}
+	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, "", r.now()); err != nil {
+		return err
+	}
+	w.worked = true
+	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+	var reportErr error
+	if r.d.Reporter != nil {
+		reportErr = r.d.Reporter.Report(ctx, w.team, s.ID)
+	}
+	sr.close()
+	w.removeClone(ctx, sr.repo)
+	if reportErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.log.ErrorContext(ctx, "report_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, logging.Err(reportErr))
+	}
+	return nil
+}
+
+// judgeAll judges the scan's unjudged findings with scan.Judge, run after
+// run: the candidates a run left unjudged (not shown, or after a failed
+// call) go to the next. A run that shows nothing means the first candidate
+// files fit no call; the first file's candidates then move to the back, so
+// files beyond the judge's file cap get their turn, until every file was in
+// front once without progress. A failed call ends the judging of the day;
+// at the scan's end (final) it is a failure at the cursor (judgeFailure). A
+// broken reader stops the day: the next start opens a fresh tree.
+func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) error {
+	r, s := w.r, sr.scan
+	db := r.d.DB
+	rows, err := store.ScanFindings(ctx, db, s.ID, store.FindingUnjudged)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	cands, rowOf := store.CandidatesOf(rows)
+	deps := scan.JudgeDeps{Asker: w.asker, Plan: sr.plan, Read: chunk.SourceReader(sr.tree), Count: r.count}
+	profile := storedProfile(s)
+	site := w.callSite(s)
+	pending := cands
+	stalls := 0
+	for len(pending) > 0 {
+		run := r.judge(ctx, deps, scan.JudgeRequest{Candidates: pending, Profile: profile,
+			Ecosystems: sr.plan.Ecosystems(candidateFiles(pending)), Budget: r.d.Scan.ChunkTokens})
+		if len(run.Calls) > 0 {
+			if err := store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if run.Err != nil {
+			return fmt.Errorf("judge scan %d: %w", s.ID, run.Err)
+		}
+		left := unjudged(pending, run)
+		if n := len(run.Calls); n > 0 && run.Calls[n-1].Outcome != llm.OutcomeOK {
+			last := run.Calls[n-1]
+			r.log.WarnContext(ctx, "judge_call_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"outcome", last.Outcome.String(), "unjudged", len(left), logging.Err(last.Err))
+			if !final {
+				return nil
+			}
+			return w.judgeFailure(ctx, s, len(left))
+		}
+		if len(run.Calls) == 0 || len(left) >= len(pending) {
+			stalls++
+			if stalls >= len(candidateFiles(pending)) {
+				r.log.WarnContext(ctx, "judge_left_unfit", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+					"unjudged", len(pending))
+				return nil
+			}
+			pending = rotateFirstFile(pending)
+			continue
+		}
+		stalls = 0
+		pending = left
+	}
+	return nil
+}
+
+// judgeFailure records a failed judge call at the scan's end as a failure at
+// the cursor (FailChunk without a call row: CommitJudgeRun wrote it) and
+// stops the day; the scan stays running at the end of its order, so the
+// next start judges again. The MaxFailures-th in a row lets the scan
+// complete with those findings unjudged: abandoning it would throw away
+// every verdict and the whole scan with them.
+func (w *dayWork) judgeFailure(ctx context.Context, s *store.Scan, unjudged int) error {
+	n, err := store.FailChunk(ctx, w.r.d.DB, s.ID, nil, w.r.now())
+	if err != nil {
+		return err
+	}
+	if n >= MaxFailures {
+		w.r.log.WarnContext(ctx, "judge_incomplete", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"unjudged", unjudged, "attempt", n)
+		return nil
+	}
+	return fmt.Errorf("judge scan %d: call failed (attempt %d)", s.ID, n)
+}
+
+// unjudged are the candidates of pending the run gave no verdict, in
+// pending's order.
+func unjudged(pending []scan.Candidate, run scan.JudgeRun) []scan.Candidate {
+	judged := map[int]bool{}
+	for _, j := range run.Judged {
+		if j.Judged {
+			judged[j.Candidate.ID] = true
+		}
+	}
+	var out []scan.Candidate
+	for _, c := range pending {
+		if !judged[c.ID] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// candidateFiles are the distinct files of the candidates, in order.
+func candidateFiles(cands []scan.Candidate) []string {
+	var out []string
+	for _, c := range cands {
+		if !slices.Contains(out, c.Finding.File) {
+			out = append(out, c.Finding.File)
+		}
+	}
+	return out
+}
+
+// rotateFirstFile moves the candidates of the first candidate's file behind
+// the others, each group keeping its order.
+func rotateFirstFile(cands []scan.Candidate) []scan.Candidate {
+	if len(cands) == 0 {
+		return cands
+	}
+	first := cands[0].Finding.File
+	var front, back []scan.Candidate
+	for _, c := range cands {
+		if c.Finding.File == first {
+			back = append(back, c)
+		} else {
+			front = append(front, c)
+		}
+	}
+	return append(front, back...)
+}
+
+// gitFailure records a clone or read failure at the scan's cursor
+// (FailChunk without a call). The MaxFailures-th in a row abandons the scan
+// and the day goes on; before that the day stops, as the running scan holds
+// the team's only slot, and the next start retries with a fresh fetch.
+func (w *dayWork) gitFailure(ctx context.Context, s *store.Scan, repo gitrepo.Repo, what string, cause error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	n, err := store.FailChunk(ctx, w.r.d.DB, s.ID, nil, w.r.now())
+	if err != nil {
+		return err
+	}
+	w.r.log.WarnContext(ctx, "scan_git_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "step", what,
+		"attempt", n, logging.Err(cause))
+	if n >= MaxFailures {
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndTooManyFailures)
+	}
+	return fmt.Errorf("%s %s/%s: %w", what, s.Project, s.Repo, cause)
+}
+
+// endScan ends the running scan as it did not complete and deletes its
+// clone.
+func (w *dayWork) endScan(ctx context.Context, s *store.Scan, repo gitrepo.Repo, status, reason string) error {
+	if err := store.EndScan(ctx, w.r.d.DB, s.ID, status, reason, w.r.now()); err != nil {
+		return err
+	}
+	w.worked = true
+	w.r.log.WarnContext(ctx, "scan_ended", "project", s.Project, "repo", s.Repo, "scan", s.ID, "status", status,
+		"reason", reason)
+	w.removeClone(ctx, repo)
+	return nil
+}
+
+// fetch brings branch into repo's clone under the clone's lock.
+func (w *dayWork) fetch(ctx context.Context, repo gitrepo.Repo, cloneURL, branch string) (string, error) {
+	defer w.r.locks.lock(repo.String())()
+	return w.r.d.Git.Fetch(ctx, repo, cloneURL, w.team.Bitbucket.Token, branch)
+}
+
+// cloneHead is the commit repo's clone holds, under its lock.
+func (w *dayWork) cloneHead(ctx context.Context, repo gitrepo.Repo) (string, error) {
+	defer w.r.locks.lock(repo.String())()
+	return w.r.d.Git.Head(ctx, repo)
+}
+
+// removeClone deletes repo's clone under its lock; a failure is logged.
+func (w *dayWork) removeClone(ctx context.Context, repo gitrepo.Repo) {
+	unlock := w.r.locks.lock(repo.String())
+	err := w.r.d.Git.Remove(repo)
+	unlock()
+	if err != nil {
+		w.r.log.WarnContext(ctx, "clone_remove_failed", "project", repo.Project, "repo", repo.Slug, logging.Err(err))
+	}
+}
+
+// open opens repo's clone at commit and orders its files.
+func (w *dayWork) open(ctx context.Context, repo gitrepo.Repo, commit string) (*scanRun, error) {
+	tree, err := w.r.d.Git.Open(ctx, repo, commit)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := files.Order(ctx, tree)
+	if err != nil {
+		_ = tree.Close()
+		return nil, err
+	}
+	return &scanRun{repo: repo, tree: tree, plan: plan}, nil
+}

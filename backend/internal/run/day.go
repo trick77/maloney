@@ -270,7 +270,9 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 // logged and left out for the day (unlisted); only when every project of the
 // team failed so is the day failed.
 func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
-	claims, err := store.NewClaims(w.r.d.DB).ListClaims(ctx, w.team.Slug)
+	// On the team's current server only: a claim proved on another server
+	// says nothing about a project of the same key here.
+	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Bitbucket.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +345,7 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 // not united (onboarding.Effective): the union folds an explicit name into
 // its whole project and loses it.
 func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, error) {
-	claims, err := store.NewClaims(w.r.d.DB).ListClaims(ctx, w.team.Slug)
+	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Bitbucket.BaseURL)
 	if err != nil {
 		return false, err
 	}

@@ -55,7 +55,11 @@ CREATE TABLE scans (
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     started_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    finished_at     TEXT
+    finished_at     TEXT,
+    -- Set once a completed scan's report went through with every critical
+    -- finding posted at least once. NULL on a completed scan: the report
+    -- failed or was cut off, and the runner retries it.
+    reported_at     TEXT
 ) STRICT;
 
 -- At most one running scan per team.

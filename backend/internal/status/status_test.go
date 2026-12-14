@@ -149,6 +149,37 @@ func TestPageLeaksNothing(t *testing.T) {
 	}
 }
 
+// A repo the team holds but never scanned shows as such, once; a scanned
+// one keeps its scan row whatever the spelling Repos gives.
+func TestNotScannedYet(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, nil)
+	s := seeder{t: t, db: d.DB}
+	s.day("alpha", "2026-12-11", t0.Add(-80*time.Hour), store.DayInterrupted, t0.Add(-56*time.Hour))
+	s.ended("alpha", "PAY", "api", "a1b2c3d4e5f60718", store.ScanCompleted, "", t0.Add(-31*time.Hour), t0.Add(-3*time.Hour))
+	s.ended("alpha", "OPS", "gone", "0123456789", store.ScanAbandoned, store.EndBranchGone, t0.Add(-4*time.Hour), t0.Add(-4*time.Hour))
+	d.Repos = func(team string) []store.RepoRef {
+		if team != "alpha" {
+			return nil
+		}
+		return []store.RepoRef{{Project: "pay", Repo: "API"}, {Project: "PAY", Repo: "fresh"}, {Project: "PAY", Repo: "fresh"}}
+	}
+	_, body := get(t, Routes(d), "/")
+	if n := strings.Count(body, "not scanned yet"); n != 1 {
+		t.Errorf("not scanned yet shown %d times, want once (PAY/fresh)", n)
+	}
+	if !strings.Contains(body, `<span class="name">fresh</span>`) {
+		t.Error("PAY/fresh missing")
+	}
+	if strings.Count(body, `<span class="name">api</span>`) != 1 || strings.Contains(body, `<span class="name">API</span>`) {
+		t.Error("PAY/api listed again under Repos' spelling")
+	}
+	for _, want := range []string{">interrupted<", "the branch is gone"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+}
+
 func TestNoTeams(t *testing.T) {
 	_, body := get(t, Routes(deps(t, nil, nil)), "/")
 	if !strings.Contains(body, "No teams are configured.") {

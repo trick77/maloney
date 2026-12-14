@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
 	"github.com/trick77/maloney/internal/tokens"
 )
 
@@ -92,6 +94,10 @@ type Runner struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 	count func(string) int
 	locks *keyedLocks
+	// known is each team's repo list as its last scan day listed it, for
+	// the status page (Repos).
+	knownMu sync.Mutex
+	known   map[string][]store.RepoRef
 	// judge is scan.Judge; tests replace it.
 	judge func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun
 }
@@ -105,7 +111,8 @@ func New(d Deps) (*Runner, error) {
 		return nil, fmt.Errorf("run: max calls per day %d and chunk tokens %d must be positive",
 			d.Scan.MaxCallsPerDay, d.Scan.ChunkTokens)
 	}
-	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(), judge: scan.Judge}
+	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(),
+		known: map[string][]store.RepoRef{}, judge: scan.Judge}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
 	}
@@ -165,6 +172,22 @@ func (r *Runner) safeRunDay(ctx context.Context, team *config.Team, day string) 
 		}
 	}()
 	return r.RunDay(ctx, team, day)
+}
+
+// Repos are the team's repos as its latest scan day in this process listed
+// them (teams.yaml and claims, exclusions applied), in listing order; nil
+// before the team's first day since the start. In memory only: the store
+// has rows for scanned repos alone.
+func (r *Runner) Repos(team string) []store.RepoRef {
+	r.knownMu.Lock()
+	defer r.knownMu.Unlock()
+	return slices.Clone(r.known[team])
+}
+
+func (r *Runner) setKnown(team string, refs []store.RepoRef) {
+	r.knownMu.Lock()
+	defer r.knownMu.Unlock()
+	r.known[team] = refs
 }
 
 // dayFormat is a scan day's name, as days.day stores it.

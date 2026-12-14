@@ -20,13 +20,22 @@ import (
 
 const dayFailed = store.DayFailed
 
-// RunDay runs the team's scan day: claimed on first call, then the running
-// scan resumed and repos tried in rotation until the day's calls are used up
-// or no repo is left, then finished with the matching outcome. A finished
+// RunDay runs the team's scan day: older days still open finished as
+// interrupted, the day claimed on first call, the reports that never went
+// through retried, then the running scan resumed and repos tried in rotation
+// until the day's calls are used up or no repo is left, then finished with
+// the matching outcome. A finished
 // day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
 	ctx = logging.With(ctx, "team", team.Slug)
+	// A day a shutdown left open past the next day's start is never resumed:
+	// only the current day is. Its running scan goes on in this one.
+	if n, err := store.FinishDaysBefore(ctx, r.d.DB, team.Slug, day, store.DayInterrupted, r.now()); err != nil {
+		return err
+	} else if n > 0 {
+		r.log.WarnContext(ctx, "scan_days_interrupted", "before", day, "days", n)
+	}
 	d, created, err := store.ClaimDay(ctx, r.d.DB, team.Slug, day, r.now())
 	if err != nil {
 		return err
@@ -106,8 +115,14 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 	if w.repos, err = w.listRepos(ctx); err != nil {
 		return "", err
 	}
+	refs := make([]store.RepoRef, 0, len(w.repos))
 	for _, c := range w.repos {
 		w.held[keyOf(c.ref.Project, c.ref.Repo)] = true
+		refs = append(refs, c.ref)
+	}
+	r.setKnown(team.Slug, refs)
+	if err := w.retryReports(ctx); err != nil {
+		return "", err
 	}
 	for {
 		left, err := store.RemainingBudget(ctx, r.d.DB, team.Slug, day, r.d.Scan.MaxCallsPerDay)

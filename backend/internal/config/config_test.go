@@ -1,7 +1,9 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -517,6 +519,53 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A token pasted into a *_env key, or into the slug, is never repeated: not
+// in the reason (the status page shows it) and not in the log line.
+func TestDisableReasonNeverQuotesAValue(t *testing.T) {
+	const pasted = "BBDC-NzQ2MjSECRET/x+y=="
+	const mixed = "NzQ2MjSECRETxy"
+	rest := "    projects: [{key: PAY}]\n    model: mimo-v2.6-pro\n"
+	body := "teams:\n" +
+		"  - slug: tok\n    bitbucket: {url: https://b.example.com, token_env: '" + pasted + "', username: bot}\n" +
+		"    webhook_secret_env: WEB_HOOK\n" + rest +
+		"  - slug: hook\n    bitbucket: {url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
+		"    webhook_secret_env: '" + pasted + "'\n" + rest +
+		"  - slug: key\n    bitbucket: {url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
+		"    webhook_secret_env: WEB_HOOK\n    api_key_env: " + mixed + "\n" + rest +
+		"  - slug: '" + pasted + "'\n    bitbucket: {url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot}\n" +
+		"    webhook_secret_env: WEB_HOOK\n" + rest
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	teams, disabled, err := LoadTeams(writeTeams(t, body), mapLookup(validEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(teams) != 0 || len(disabled) != 4 {
+		t.Fatalf("enabled %d, disabled %v", len(teams), disabled)
+	}
+	for slug, want := range map[string]string{
+		"tok":      "bitbucket.token_env: the value is not a variable name",
+		"hook":     "webhook_secret_env: the value is not a variable name",
+		"key":      "api_key_env: the environment variable named there is not set",
+		"teams[3]": "slug: Value error, slug must match",
+	} {
+		if !strings.Contains(disabled[slug], want) {
+			t.Errorf("%s: reason %q, want %q", slug, disabled[slug], want)
+		}
+	}
+	for slug, reason := range disabled {
+		if strings.Contains(slug+reason, "SECRET") {
+			t.Errorf("disabled[%q] = %q quotes the value", slug, reason)
+		}
+	}
+	if strings.Contains(logs.String(), "SECRET") || !strings.Contains(logs.String(), "team_disabled team=tok") {
+		t.Errorf("log = %s", logs.String())
 	}
 }
 

@@ -197,7 +197,7 @@ func mappingGet(m *yaml.Node, key string) *yaml.Node {
 
 // rawScalar is the block's value under key as written, "" when absent or not
 // a scalar. The slug is read this way so a team failing validation is still
-// logged under its own name.
+// logged under its own name, when that name is a slug.
 func rawScalar(block *yaml.Node, key string) string {
 	n := mappingGet(block, key)
 	if n == nil || n.Kind != yaml.ScalarNode {
@@ -235,8 +235,10 @@ func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 	disabled := map[string]string{}
 	var disabledOrder []string
 	for i, b := range blocks {
+		// A slug off the format is not repeated: the log line and the status
+		// page name the block by position instead.
 		slug := rawScalar(b, "slug")
-		if slug == "" {
+		if !TeamSlugRE.MatchString(slug) {
 			slug = fmt.Sprintf("teams[%d]", i)
 		}
 		team, err := ResolveTeam(b, lookup)
@@ -423,7 +425,7 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 
 	if slug, ok := e.scalar(m, "", "slug", true); ok {
 		if !TeamSlugRE.MatchString(slug) {
-			e.add("slug", fmt.Sprintf("Value error, slug '%s' must match %s", slug, TeamSlugRE.String()))
+			e.add("slug", "Value error, slug must match "+TeamSlugRE.String())
 		}
 		tb.slug = slug
 	}
@@ -536,15 +538,34 @@ func baseURL(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
+// envNameRE is a variable name; anything else in a *_env key is refused.
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// quotableEnvRE is a name conventional enough to be quoted in an error.
+// A mixed-case token without `+` or `/` passes envNameRE; it does not pass
+// this.
+var quotableEnvRE = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+
 // secretFromEnv resolves a *_env reference. Unset or blank is refused: an
 // empty token or webhook secret is a misconfiguration, never a value.
+//
+// The reason reaches the log and the status page, and the value may be the
+// secret itself, pasted in place of the name: one that is no variable name
+// is refused unquoted, and only an upper-case name is ever quoted.
 func secretFromEnv(field, variable string, lookup func(string) (string, bool)) (string, error) {
+	if !envNameRE.MatchString(variable) {
+		return "", teamErrorf("%s: the value is not a variable name; name the environment variable that holds the secret", field)
+	}
+	named := "the environment variable named there"
+	if quotableEnvRE.MatchString(variable) {
+		named = "environment variable " + variable
+	}
 	value, ok := lookup(variable)
 	if !ok {
-		return "", teamErrorf("%s: environment variable %s is not set", field, variable)
+		return "", teamErrorf("%s: %s is not set", field, named)
 	}
 	if strings.TrimSpace(value) == "" {
-		return "", teamErrorf("%s: environment variable %s is empty", field, variable)
+		return "", teamErrorf("%s: %s is empty", field, named)
 	}
 	return value, nil
 }

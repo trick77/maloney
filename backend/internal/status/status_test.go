@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -148,6 +150,30 @@ func TestPageLeaksNothing(t *testing.T) {
 	}
 	if !strings.Contains(body, "<b>2</b>critical") {
 		t.Error("seeded findings not counted: the leak check saw no data")
+	}
+}
+
+// A token pasted into teams.yaml in place of a variable name does not reach
+// the page through the disabled team's reason, as config builds it.
+func TestPageLeaksNoPastedSecret(t *testing.T) {
+	const pasted = "BBDC-NzQ2MjLEAKCHECK/x+y=="
+	path := filepath.Join(t.TempDir(), "teams.yaml")
+	if err := os.WriteFile(path, []byte("teams:\n"+
+		"  - slug: pasted\n    projects: [{key: PAY}]\n    model: mimo-v2.6-pro\n"+
+		"    bitbucket: {url: https://b.example.com, token_env: '"+pasted+"', username: bot}\n"+
+		"    webhook_secret_env: HOOK\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, disabled, err := config.LoadTeams(path, func(string) (string, bool) { return "x", true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body := get(t, Routes(deps(t, []*config.Team{alpha()}, disabled)), "/")
+	if !strings.Contains(body, "<h2>pasted</h2>") || !strings.Contains(body, "is not a variable name") {
+		t.Fatalf("page lacks the disabled team and its reason: %s", body)
+	}
+	if strings.Contains(body, "LEAKCHECK") {
+		t.Error("page carries the pasted token")
 	}
 }
 

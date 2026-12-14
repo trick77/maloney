@@ -51,8 +51,10 @@ func (sr *scanRun) close() {
 // pushed to daily still gets scanned to the end (the next scan takes the new
 // head). The clone is fetched only when it no longer holds that commit: a
 // fetch prunes the old commit. When the fetch brings another commit the scan
-// can no longer go on and is replaced by one at it (EndHeadMoved). Its
-// cursor is reset when the file order hashes differently at the same commit.
+// can no longer go on and is replaced by one at it (EndHeadMoved). A fetch
+// needed while the repo has no HTTP clone URL ends the day as
+// errBitbucketFailed, counted as no failure. Its cursor is reset when the
+// file order hashes differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
 	if !w.held[keyOf(s.Project, s.Repo)] && !w.unlisted[strings.ToUpper(s.Project)] {
@@ -81,6 +83,14 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
 	}
 	if have, err := w.cloneHead(ctx, repo); err != nil || have != s.CommitID {
+		if info.CloneURL == "" {
+			// Bitbucket offers no HTTP clone URL right now: nothing the scan
+			// did, so no failure is counted; the day ends and the next one
+			// tries again.
+			w.r.log.WarnContext(ctx, "scan_bitbucket_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"step", "clone_url", logging.Err(bitbucket.ErrNoHTTPClone))
+			return errBitbucketFailed
+		}
 		commit, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
 		switch {
 		case errors.Is(err, gitrepo.ErrTooLarge):

@@ -211,6 +211,23 @@ func TestUnclaimedRepoNotStarted(t *testing.T) {
 	}
 }
 
+// A claim made on another Bitbucket server does not follow the team to its
+// current one: the project of the same key here is not scanned.
+func TestClaimOnAnotherServerNotScanned(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("AAA", "x", goFiles(1))
+	e.addRepo("OPS", "a", goFiles(1))
+	if _, err := store.NewClaims(e.db).AddClaims(t.Context(), "t1", "https://bb-old.example.com",
+		[]config.ProjectScope{whole("OPS")}, "team:t1"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.runDay(e.runner(), team("t1", whole("AAA")), day1)
+	if got := e.scannedRepos("t1"); !equalRepos(got, "x") {
+		t.Errorf("scans = %v, want x only", got)
+	}
+}
+
 // A running scan whose claim went between the listing and its resume is
 // ended as gone, its clone removed.
 func TestUnclaimedBeforeResume(t *testing.T) {

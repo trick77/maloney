@@ -1,0 +1,6 @@
+target                    owned  write  webhook
+-----------------------------------------------
+PROJ (project)            yes    yes    ok  stray repo hooks: PROJ/x
+PROJ/my-repo              yes    no     missing
+OTHER (project)           no     -      not held by this team; claim it first (projects in the body)
+LONGPROJECTKEY (project)  yes    yes    stale: url: None -> 'https://m.test/webhooks/bitbucket/p'; active: False -> True  stray repo hooks: A/b, A/c  foreign hooks: A/d -> https://old.test/webhooks/bitbucket/p

@@ -53,6 +53,25 @@ func TestLoadEnvValues(t *testing.T) {
 	}
 }
 
+// The public URL is optional; set, it keeps scheme and host and loses one
+// trailing slash, so a webhook path appends cleanly.
+func TestLoadEnvPublicURL(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", ""},
+		{"https://maloney.example.com", "https://maloney.example.com"},
+		{"https://maloney.example.com/", "https://maloney.example.com"},
+		{"http://10.0.0.5:8080", "http://10.0.0.5:8080"},
+	} {
+		c, err := LoadEnv(mapLookup(map[string]string{EnvPublicURL: tc.value}))
+		if err != nil {
+			t.Fatalf("%q: %v", tc.value, err)
+		}
+		if c.PublicURL != tc.want {
+			t.Errorf("%q: PublicURL = %q, want %q", tc.value, c.PublicURL, tc.want)
+		}
+	}
+}
+
 // Every invalid value aborts and the error names the variable.
 func TestLoadEnvInvalid(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
@@ -70,6 +89,14 @@ func TestLoadEnvInvalid(t *testing.T) {
 		{EnvScanChunkTokens, "1.5"},
 		{EnvCloneMaxBytes, "0"},
 		{EnvCloneMaxBytes, "2GiB"},
+		{EnvPublicURL, "maloney.example.com"},
+		{EnvPublicURL, "ftp://maloney.example.com"},
+		{EnvPublicURL, "https://"},
+		{EnvPublicURL, "https://user:pw@maloney.example.com"},
+		{EnvPublicURL, "https://maloney.example.com/sub"},
+		{EnvPublicURL, "https://maloney.example.com?x=1"},
+		{EnvPublicURL, "https://maloney.example.com#top"},
+		{EnvPublicURL, "https://maloney.example.com:port"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			_, err := LoadEnv(mapLookup(map[string]string{tc.name: tc.value}))

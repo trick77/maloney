@@ -1,0 +1,262 @@
+package status
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// t0 is the fixed clock: 10:00 UTC on a Monday.
+var t0 = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+func alpha() *config.Team {
+	return &config.Team{Slug: "alpha", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
+		Bitbucket:     config.Bitbucket{BaseURL: "https://bitbucket.example.com/bb", Token: markToken, Username: "bot"},
+		WebhookSecret: markWebhook, APIKey: markAPIKey}
+}
+
+func deps(t *testing.T, teams []*config.Team, disabled map[string]string) Deps {
+	return Deps{DB: openDB(t), Teams: teams, Disabled: disabled, Version: "1.2.3",
+		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3},
+		Now:  func() time.Time { return t0 }}
+}
+
+func get(t *testing.T, h http.Handler, path string) (*http.Response, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	res := rec.Result()
+	b, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, string(b)
+}
+
+// seedAlpha gives alpha one repo in every scan state, findings in every
+// status, two scan days and a live report PR.
+func seedAlpha(t *testing.T, db *Deps) {
+	s := seeder{t: t, db: db.DB}
+	s.day("alpha", "2026-12-13", t0.Add(-32*time.Hour), store.DayBudgetSpent, t0.Add(-30*time.Hour))
+	s.call("alpha", "2026-12-13", store.CallProfile, nano(0.25))
+	s.call("alpha", "2026-12-13", store.CallScan, nano(1.5))
+	s.call("alpha", "2026-12-13", store.CallJudge, nil)
+	s.day("alpha", "2026-12-14", t0.Add(-8*time.Hour), "", time.Time{})
+	s.day("alpha", "2026-12-12", t0.Add(-56*time.Hour), store.DayFailed, t0.Add(-55*time.Hour))
+
+	api := s.ended("alpha", "PAY", "api", "a1b2c3d4e5f60718", store.ScanCompleted, "", t0.Add(-31*time.Hour), t0.Add(-3*time.Hour))
+	s.findings(api, "alpha", "PAY", "api", store.FindingCritical, 2)
+	s.findings(api, "alpha", "PAY", "api", store.FindingMuted, 1)
+	s.findings(api, "alpha", "PAY", "api", store.FindingNotCritical, 4)
+	s.findings(api, "alpha", "PAY", "api", store.FindingDroppedValidation, 3)
+	s.pr("alpha", "PAY", "api", 42, t0.Add(-3*time.Hour))
+	s.ended("alpha", "PAY", "legacy", "ffff0000", store.ScanAbandoned, store.EndHeadMoved, t0.Add(-50*time.Hour), t0.Add(-49*time.Hour))
+	s.pr("alpha", "PAY", "legacy", 0, t0.Add(-49*time.Hour))
+	s.tooLarge("alpha", "OPS", "monorepo", t0.Add(-5*time.Hour))
+	s.running("alpha", "PAY", "web", "deadbeefcafe1234", 40, 10, 2, t0.Add(-2*time.Hour), t0.Add(-25*time.Minute))
+}
+
+func TestPage(t *testing.T) {
+	beta := &config.Team{Slug: "beta", Model: "claude-x", Language: config.DE, Bitbucket: config.Bitbucket{BaseURL: "https://b.example"}}
+	d := deps(t, []*config.Team{alpha(), beta}, map[string]string{
+		"zeta":  "bitbucket.token_env: environment variable ZETA_TOKEN is not set",
+		"gamma": "model: <script>alert(1)</script>",
+	})
+	seedAlpha(t, &d)
+	res, body := get(t, Routes(d), "/")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", res.StatusCode, body)
+	}
+	for _, want := range []string{
+		// header
+		"version <b>1.2.3</b>", "Tue 2026-12-15 02:00, in 16h",
+		// team facts, the middot spaced
+		`<h2>alpha</h2>`, `<span class="code">gpt-5.5</span>&ensp;·&ensp;English`, `<span class="pill on">scanning on</span>`,
+		`<h2>beta</h2>`, `German`, `<span class="pill off">scanning off</span>`,
+		// days
+		`<td title="started 2026-12-13 02:00 UTC, finished 2026-12-13 04:00 UTC"><span class="yr">2026-</span>12-13</td>`,
+		`<span class="pill on" title="the day&#39;s calls are used up">budget spent</span>`,
+		`<td class="num">2<span class="of"> / 3</span></td><td class="num">3</td><td class="num">$1.75<div class="sub">&#43; 1 unpriced</div></td>`,
+		// today: the running scan's one unpriced call, no cost to show
+		`<span class="pill run">in progress</span></td><td class="num">1<span class="of"> / 3</span></td><td class="num">1</td><td class="num">–<div class="sub">&#43; 1 unpriced</div></td>`,
+		`<span class="pill bad" title="the day ended on an error; the log says which">failed</span></td><td class="num">0<span class="of"> / 3</span></td><td class="num">0</td><td class="num">–</td>`,
+		`<span class="pill bad" title="the day ended on an error; the log says which">failed</span>`,
+		// repos: every state
+		`<span class="pill on">completed</span>`,
+		`<span class="pill bad">abandoned</span>`, `<span class="why">the branch head moved</span>`,
+		`<span class="pill warn">too large</span>`,
+		`<span class="pill run">running</span><progress value="12" max="40" aria-label="files done">12 of 40</progress><span class="why">12 of 40 files</span>`,
+		`<span class="code" title="main">deadbeefca</span>`, `<span title="2026-12-14 09:35 UTC">25m ago</span>`,
+		`<span title="2026-12-14 07:00 UTC">3h ago</span>`,
+		// counters, muted included, zeros left out
+		`<span class="c crit" title="judged critical"><b>2</b>critical</span>`,
+		`<b>4</b>not critical`, `<b>3</b>invalid`, `<span class="c muted" title="marked a false positive in a report PR"><b>1</b>muted</span>`,
+		// report PR: the link, and an opening one without
+		`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a>`,
+		`<span class="sub">opening</span>`,
+		// empty states of a team with no scan yet
+		"No scan day yet.", "No repository scanned yet.",
+		// disabled teams, sorted, reasons escaped
+		`<h2>gamma</h2><span class="pill bad">disabled</span>`, `model: &lt;script&gt;alert(1)&lt;/script&gt;`,
+		"ZETA_TOKEN is not set",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "<script") {
+		t.Error("page carries a script element")
+	}
+	if strings.Index(body, "<h2>gamma</h2>") > strings.Index(body, "<h2>zeta</h2>") ||
+		strings.Index(body, "<h2>beta</h2>") > strings.Index(body, "<h2>gamma</h2>") {
+		t.Error("teams out of order: enabled in config order, then disabled by slug")
+	}
+	// The repo rows of alpha: by project, then slug.
+	order := []string{">monorepo<", ">api<", ">legacy<", ">web<"}
+	for i := 1; i < len(order); i++ {
+		if strings.Index(body, order[i-1]) > strings.Index(body, order[i]) {
+			t.Errorf("%s after %s", order[i-1], order[i])
+		}
+	}
+	if n := strings.Count(body, "<a "); n != 1 {
+		t.Errorf("%d links, want the one report PR", n)
+	}
+}
+
+// Nothing of a finding's text, its file, the repo profile or a team's
+// secrets reaches the page.
+func TestPageLeaksNothing(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, map[string]string{"off": "webhook_secret_env: environment variable X is empty"})
+	seedAlpha(t, &d)
+	_, body := get(t, Routes(d), "/")
+	for _, m := range []string{markHeadline, markExplain, markAttack, markEvidence, markFile, markCategory, markJudge,
+		markProof, markRelated, markProfile, markToken, markWebhook, markAPIKey, "LEAK"} {
+		if strings.Contains(body, m) {
+			t.Errorf("page carries %s", m)
+		}
+	}
+	if !strings.Contains(body, "<b>2</b>critical") {
+		t.Error("seeded findings not counted: the leak check saw no data")
+	}
+}
+
+func TestNoTeams(t *testing.T) {
+	_, body := get(t, Routes(deps(t, nil, nil)), "/")
+	if !strings.Contains(body, "No teams are configured.") {
+		t.Errorf("no empty state: %s", body)
+	}
+}
+
+var styleRE = regexp.MustCompile(`(?s)<style>(.*?)</style>`)
+
+func TestHeaders(t *testing.T) {
+	res, body := get(t, Routes(deps(t, nil, nil)), "/")
+	h := res.Header
+	if got := h.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	if got := h.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	csp := h.Get("Content-Security-Policy")
+	if csp != CSP {
+		t.Errorf("CSP = %q", csp)
+	}
+	for _, want := range []string{"default-src 'none'", "font-src 'self'", "img-src 'self'", "frame-ancestors 'none'",
+		"base-uri 'none'", "form-action 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP lacks %s", want)
+		}
+	}
+	if strings.Contains(csp, "unsafe") || strings.Contains(csp, "script-src") || strings.Contains(csp, "http") {
+		t.Errorf("CSP too loose: %s", csp)
+	}
+	// The hash in the header is the hash of the style the browser gets.
+	m := styleRE.FindStringSubmatch(body)
+	if len(m) != 2 || strings.Count(body, "<style") != 1 {
+		t.Fatal("want exactly one style element")
+	}
+	sum := sha256.Sum256([]byte(m[1]))
+	if !strings.Contains(csp, "'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'") {
+		t.Error("CSP hash does not match the served style")
+	}
+	if strings.Contains(body, " style=") {
+		t.Error("a style attribute: the CSP blocks it")
+	}
+	for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"} {
+		if got := h.Get(k); got != want {
+			t.Errorf("%s = %q", k, got)
+		}
+	}
+	// No reference off this host: every src and href is relative, but the PR link.
+	if regexp.MustCompile(`(src|href)="(https?:)?//`).MatchString(body) {
+		t.Error("the page references another host")
+	}
+}
+
+func TestAssets(t *testing.T) {
+	h := Routes(deps(t, nil, nil))
+	res, body := get(t, h, "/fonts/SansWebVariable-TextRegular.woff2")
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "font/woff2" || len(body) < 1000 ||
+		!strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+		t.Errorf("font: %d %v, %d bytes", res.StatusCode, res.Header, len(body))
+	}
+	for _, p := range []string{"/fonts/nope.woff2", "/fonts/..%2Fpage.html", "/elsewhere"} {
+		if res, _ := get(t, h, p); res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s = %d, want 404", p, res.StatusCode)
+		}
+	}
+	res, body = get(t, h, "/icon.svg")
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(body, "<svg") {
+		t.Errorf("icon: %d %v", res.StatusCode, res.Header)
+	}
+	_, page := get(t, h, "/")
+	for _, f := range []string{"SansWebVariable-TextRegular", "SerifWebVariable-TextRegular", "MonoVariableVariable-Regular"} {
+		if !strings.Contains(page, "fonts/"+f+".woff2?v="+fontVersion) {
+			t.Errorf("page does not load %s", f)
+		}
+	}
+}
+
+func TestStoreErrorIs500(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, nil)
+	_ = d.DB.Close()
+	res, body := get(t, Routes(d), "/")
+	if res.StatusCode != http.StatusInternalServerError || strings.Contains(body, "sql") {
+		t.Errorf("closed db: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestNextDay(t *testing.T) {
+	s := config.Scan{DayStartHour: 2, DayStartMinute: 30}
+	for _, c := range []struct {
+		now  time.Time
+		want string
+	}{
+		{time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC), "Mon 2026-12-14 02:30, in 1h 30m"},
+		{time.Date(2026, 12, 14, 2, 30, 0, 0, time.UTC), "Tue 2026-12-15 02:30, in 24h"},
+		{time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC), "Fri 2027-01-01 02:30, in 3h 30m"},
+	} {
+		if got := nextDay(s, c.now).Text; got != c.want {
+			t.Errorf("nextDay(%v) = %q, want %q", c.now, got, c.want)
+		}
+	}
+}
+
+func TestUSD(t *testing.T) {
+	for in, want := range map[int64]string{0: "$0.00", 1: "< $0.01", 9_999_999: "< $0.01", 10_000_000: "$0.01",
+		1_234_000_000: "$1.23", 1_235_000_000: "$1.24", 120_000_000_000: "$120.00"} {
+		if got := usd(in); got != want {
+			t.Errorf("usd(%d) = %q, want %q", in, got, want)
+		}
+	}
+}

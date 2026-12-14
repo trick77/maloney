@@ -364,6 +364,8 @@ type fakeModel struct {
 	failJudges int
 	// onScan runs before the n-th scan call (1-based) answers.
 	onScan func(n int)
+	// onProfile runs before a profile call answers.
+	onProfile func()
 	// critical makes the judge rate every candidate critical, its evidence
 	// as proof; else not critical.
 	critical bool
@@ -392,7 +394,7 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		m.failProfiles--
 		fail = true
 	}
-	onScan, failOutcome, failErr := m.onScan, m.failOutcome, m.failErr
+	onScan, onProfile, failOutcome, failErr := m.onScan, m.onProfile, m.failOutcome, m.failErr
 	m.mu.Unlock()
 	if failErr == nil {
 		failOutcome, failErr = llm.OutcomeError, errors.New("gateway down")
@@ -400,6 +402,9 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 	cost := llm.CallCost{Answered: true, Profile: "test"}
 	switch schema.Name {
 	case scan.ProfileSchemaName:
+		if onProfile != nil {
+			onProfile()
+		}
 		if fail {
 			return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("profile timed out")
 		}

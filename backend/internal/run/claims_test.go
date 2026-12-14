@@ -6,6 +6,7 @@ import (
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -66,6 +67,69 @@ func TestClaimRemovedMidScan(t *testing.T) {
 	if n := e.budgetUsed("t1", day1); n != 4 {
 		t.Errorf("budget calls = %d, want 4", n)
 	}
+}
+
+// callRows are the team's calls rows of kind.
+func (e *env) callRows(teamSlug, kind string) int {
+	e.t.Helper()
+	var n int
+	if err := e.db.QueryRowContext(e.t.Context(), `SELECT count(*) FROM calls WHERE team_slug = ? AND kind = ?`,
+		teamSlug, kind).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// The scan's rows are purged while a model call is out: whatever path the
+// call's row takes (a failed call, the profile, a judge run), the paid call
+// stays in the ledger and the scan ends cleanly.
+func TestPurgedMidCallKeepsLedger(t *testing.T) {
+	t.Run("failed scan call", func(t *testing.T) {
+		e := newEnv(t, 10)
+		e.addRepo("OPS", "a", goFiles(2))
+		e.claim("t1", whole("OPS"))
+		e.model.failScans = 1
+		e.model.onScan = func(n int) {
+			if n == 1 {
+				e.unclaim(t.Context(), "t1", true, whole("OPS"))
+			}
+		}
+		e.runDay(e.runner(), team("t1"), day1)
+		if got := e.callRows("t1", store.CallScan); got != 1 {
+			t.Errorf("scan call rows = %d, want the failed call", got)
+		}
+	})
+	t.Run("profile", func(t *testing.T) {
+		e := newEnv(t, 10)
+		e.addRepo("OPS", "a", goFiles(2))
+		e.claim("t1", whole("OPS"))
+		e.model.onProfile = func() { e.unclaim(t.Context(), "t1", true, whole("OPS")) }
+		e.runDay(e.runner(), team("t1"), day1)
+		if got := e.callRows("t1", store.CallProfile); got != 1 {
+			t.Errorf("profile call rows = %d, want the profile call", got)
+		}
+		if e.hasClone("t1", "OPS", "a") {
+			t.Error("purged scan's clone is still on disk")
+		}
+	})
+	t.Run("judge", func(t *testing.T) {
+		e := newEnv(t, 10)
+		e.addRepo("OPS", "a", goFiles(1))
+		e.claim("t1", whole("OPS"))
+		r := e.runner()
+		r.judge = func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun {
+			e.unclaim(ctx, "t1", true, whole("OPS"))
+			return scan.Judge(ctx, deps, req)
+		}
+		e.runDay(r, team("t1"), day1)
+		asked := e.model.calls(scan.JudgeSchemaName)
+		if asked == 0 {
+			t.Fatal("no judge call was made")
+		}
+		if got := e.callRows("t1", store.CallJudge); got != asked {
+			t.Errorf("judge call rows = %d, want %d", got, asked)
+		}
+	})
 }
 
 // A scan left running overnight is purged with its claim: nothing ends it in

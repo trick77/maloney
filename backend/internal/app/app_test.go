@@ -1,0 +1,235 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
+	"github.com/trick77/maloney/internal/store"
+)
+
+func TestMain(m *testing.M) {
+	gittest.Isolate()
+	os.Exit(m.Run())
+}
+
+const (
+	server = "https://bitbucket.example.invalid"
+	// teamKey is a team's own gateway key: it must never reach a log.
+	teamKey = "team-gateway-key-LEAKCHECK"
+)
+
+// gatewayEnv routes mimo-v2.6-pro through a gateway nobody dials: llm.New
+// builds a client without the network.
+func gatewayEnv(name string) (string, bool) {
+	v, ok := map[string]string{
+		"LLMWIRE_LITELLM_BASE_URL": "http://127.0.0.1:1/v1",
+		"LLMWIRE_LITELLM_MODELS":   "mimo-v2.6-pro",
+	}[name]
+	return v, ok
+}
+
+func team(slug, model string, projects ...config.ProjectScope) *config.Team {
+	return &config.Team{Slug: slug, Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
+		Bitbucket:     config.Bitbucket{BaseURL: server, Token: "bot-token", Username: "bot"},
+		WebhookSecret: "secret-" + slug, Model: model, APIKey: teamKey, ReasoningEffort: "high",
+		Language: config.EN}
+}
+
+func testConfig(t *testing.T, teams ...*config.Team) *config.Config {
+	t.Helper()
+	return &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(),
+		Scan:  config.Scan{DayStartHour: 2, MaxCallsPerDay: 3, ChunkTokens: 1000, CloneMaxBytes: 1 << 20},
+		Teams: teams, Disabled: map[string]string{"old": "bitbucket.url: host required"}}
+}
+
+// logBuf is a concurrency-safe log sink.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func newApp(t *testing.T, cfg *config.Config, logs *logBuf) *App {
+	t.Helper()
+	a, err := New(t.Context(), cfg, Options{Lookup: gatewayEnv, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		GitBin: gittest.Bin(t), Count: func(s string) int { return len(s) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	return a
+}
+
+func call(h http.Handler, method, path string) int {
+	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	r.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+// A team whose model client cannot be built (a model the gateway does not
+// serve, so the team key cannot be used) is disabled like a teams.yaml
+// fault: onboarding and webhook answer 503 for it, the key is never logged.
+func TestModelFaultDisablesTeam(t *testing.T) {
+	var logs logBuf
+	cfg := testConfig(t, team("good", "mimo-v2.6-pro"), team("bad", "glm-5.3-flash"))
+	a := newApp(t, cfg, &logs)
+	if len(a.Config.Teams) != 1 || a.Config.Teams[0].Slug != "good" {
+		t.Errorf("served teams = %v", a.Config.Teams)
+	}
+	if r := a.Config.Disabled["bad"]; !strings.HasPrefix(r, "model: ") {
+		t.Errorf("bad's reason = %q", r)
+	}
+	if a.Config.Disabled["old"] == "" || len(cfg.Teams) != 2 {
+		t.Error("the loaded config was changed, or its disabled teams lost")
+	}
+	if !strings.Contains(logs.String(), "team_disabled team=bad") || strings.Contains(logs.String(), teamKey) {
+		t.Errorf("log = %s", logs.String())
+	}
+	for path, want := range map[string]int{
+		"/webhooks/bitbucket/bad":  http.StatusServiceUnavailable,
+		"/onboard/bad":             http.StatusServiceUnavailable,
+		"/webhooks/bitbucket/good": http.StatusUnauthorized,
+		"/webhooks/bitbucket/none": http.StatusNotFound,
+	} {
+		if got := call(a.Handler, http.MethodPost, path); got != want {
+			t.Errorf("POST %s = %d, want %d", path, got, want)
+		}
+	}
+}
+
+func TestRoutes(t *testing.T) {
+	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
+	for path, want := range map[string]int{
+		"/":         http.StatusOK,
+		"/icon.svg": http.StatusOK,
+		"/healthz":  http.StatusOK,
+		"/readyz":   http.StatusOK,
+		"/nope":     http.StatusNotFound,
+	} {
+		if got := call(a.Handler, http.MethodGet, path); got != want {
+			t.Errorf("GET %s = %d, want %d", path, got, want)
+		}
+	}
+	_ = a.DB.Close()
+	if got := call(a.Handler, http.MethodGet, "/readyz"); got != http.StatusServiceUnavailable {
+		t.Errorf("/readyz with the store closed = %d, want 503", got)
+	}
+}
+
+// A stored claim that another team's teams.yaml block now holds aborts the
+// boot, naming both teams and the target.
+func TestClaimOverlapAbortsBoot(t *testing.T) {
+	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"), team("beta", "mimo-v2.6-pro"))
+	a := newApp(t, cfg, &logBuf{})
+	if _, err := store.NewClaims(a.DB).AddClaims(t.Context(), "alpha", server,
+		[]config.ProjectScope{{Key: "PAY", Repos: []string{"api"}}}, "team:alpha"); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Close()
+
+	cfg.Teams[1].Projects = []config.ProjectScope{{Key: "PAY"}}
+	_, err := New(t.Context(), cfg, Options{Lookup: gatewayEnv, GitBin: gittest.Bin(t)})
+	var fe *config.TeamsFileError
+	if err == nil || !errors.As(err, &fe) || !strings.Contains(err.Error(), "alpha") ||
+		!strings.Contains(err.Error(), "beta") || !strings.Contains(err.Error(), "PAY/api") {
+		t.Errorf("boot = %v, want a teams file fault naming alpha, beta and PAY/api", err)
+	}
+}
+
+// Clones a crash left behind are removed at boot; the running scan's stays.
+func TestOrphanClonesRemoved(t *testing.T) {
+	cfg := testConfig(t, team("alpha", "mimo-v2.6-pro"))
+	a := newApp(t, cfg, &logBuf{})
+	if _, err := store.InsertScan(t.Context(), a.DB, store.NewScan{TeamSlug: "alpha", Project: "PAY", Repo: "api",
+		Branch: "main", CommitID: "c1"}, time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Close()
+	clones := filepath.Join(cfg.DataDir, ClonesDir)
+	for _, d := range []string{"alpha/PAY/api.git", "alpha/PAY/old.git", "beta/X/y.git", "alpha/PAY/api"} {
+		if err := os.MkdirAll(filepath.Join(clones, d, "objects"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(clones, "stray"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newApp(t, cfg, &logBuf{})
+	for d, want := range map[string]bool{"alpha/PAY/api.git": true, "alpha/PAY/old.git": false,
+		"beta/X/y.git": false, "alpha/PAY/api": false} {
+		_, err := os.Stat(filepath.Join(clones, d))
+		if got := err == nil; got != want {
+			t.Errorf("%s kept = %v, want %v", d, got, want)
+		}
+	}
+}
+
+// Serve runs the server and the runner together; ctx ending stops both and
+// Serve returns nil.
+func TestServe(t *testing.T) {
+	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	done := make(chan error, 1)
+	go func() { done <- a.Serve(ctx, httpx.NewServer(addr, a.Handler)) }()
+	waittest.For(t, "readiness or Serve's exit", func() bool {
+		if len(done) > 0 {
+			return true
+		}
+		return httpx.Healthcheck(httpx.LocalURL(addr, "/readyz")) == 0
+	})
+	if len(done) > 0 {
+		t.Fatalf("Serve returned early: %v", <-done)
+	}
+	cancel()
+	if err := waittest.Recv(t, "Serve to return", done); err != nil {
+		t.Errorf("Serve = %v", err)
+	}
+}
+
+// A listener that cannot bind ends Serve with its error, the runner stopped.
+func TestServeBindFails(t *testing.T) {
+	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	if err := a.Serve(waittest.Context(t), httpx.NewServer(ln.Addr().String(), a.Handler)); err == nil {
+		t.Error("Serve on a taken port = nil")
+	}
+}

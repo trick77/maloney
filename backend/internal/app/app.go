@@ -1,0 +1,354 @@
+// Package app builds the service from its configuration: the store, the
+// boot checks, one Bitbucket and one model client per team, the daily scan
+// runner and the HTTP surface (onboarding, webhook, status page, probes).
+// main serves it; the end-to-end test builds it the same way.
+package app
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/ship/kit/version"
+
+	"github.com/trick77/maloney/internal/api"
+	"github.com/trick77/maloney/internal/bitbucket"
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/onboarding"
+	"github.com/trick77/maloney/internal/report"
+	"github.com/trick77/maloney/internal/run"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/status"
+	"github.com/trick77/maloney/internal/store"
+	"github.com/trick77/maloney/internal/webhook"
+)
+
+// ShutdownTimeout bounds the drain of in-flight requests after SIGTERM.
+const ShutdownTimeout = 15 * time.Second
+
+// ClonesDir is the clones' directory inside the data dir.
+const ClonesDir = "clones"
+
+// Options are what the process supplies besides the configuration. The zero
+// value is production.
+type Options struct {
+	// Lookup is the environment llmwire reads (the gateway's URL, models
+	// and shared key); nil is the process environment.
+	Lookup func(string) (string, bool)
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Sleep is the runner's wait between scan days; nil is kit's run.Sleep.
+	Sleep func(ctx context.Context, d time.Duration) bool
+	// Log nil is slog.Default().
+	Log *slog.Logger
+	// GitBin is the git binary; "" looks git up on PATH.
+	GitBin string
+	// Count counts tokens; nil is the tiktoken counter.
+	Count func(string) int
+}
+
+// App is the built service.
+type App struct {
+	// Config is the configuration as served: a team whose model client
+	// could not be built has moved from Teams to Disabled.
+	Config *config.Config
+	DB     *sql.DB
+	Runner *run.Runner
+	// Handler is the one mux: probes, onboarding, webhook, status page.
+	Handler http.Handler
+	log     *slog.Logger
+}
+
+// New opens and migrates the store under cfg.DataDir, runs the boot checks,
+// builds every team's clients and wires the runner and the handler. A team
+// whose model client cannot be built is disabled (team_disabled, as a
+// teams.yaml fault); a claim another team's teams.yaml block holds aborts.
+// Close releases the store.
+func New(ctx context.Context, cfg *config.Config, opt Options) (*App, error) {
+	log := opt.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	now := opt.Now
+	if now == nil {
+		now = time.Now
+	}
+	gitBin := opt.GitBin
+	if gitBin == "" {
+		var err error
+		if gitBin, err = exec.LookPath("git"); err != nil {
+			return nil, fmt.Errorf("git binary: %w", err)
+		}
+	}
+	// 0750: the directory holds the database and the clones.
+	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+		return nil, err
+	}
+	db, err := store.Open(cfg.DBPath())
+	if err != nil {
+		return nil, err
+	}
+	a, err := build(ctx, cfg, db, opt, log, now, gitBin)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return a, nil
+}
+
+func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log *slog.Logger, now func() time.Time,
+	gitBin string) (*App, error) {
+	if err := store.Migrate(ctx, db); err != nil {
+		return nil, err
+	}
+	claims := store.NewClaims(db)
+	if err := checkClaims(ctx, claims, cfg.Teams); err != nil {
+		return nil, err
+	}
+	served, models := buildModels(cfg, opt.Lookup, log)
+
+	clones := filepath.Join(cfg.DataDir, ClonesDir)
+	git := gitrepo.New(gitBin, clones, cfg.Scan.CloneMaxBytes).WithCAFile(cfg.GitCAFile)
+	if err := pruneClones(ctx, db, clones, log); err != nil {
+		return nil, err
+	}
+
+	bb := newClients(log)
+	reporter := report.New(report.Deps{
+		DB:        db,
+		Bitbucket: func(t *config.Team) (report.Bitbucket, error) { return bb.get(t) },
+		Clock:     clock(now),
+		Log:       log,
+	})
+	runner, err := run.New(run.Deps{
+		DB:        db,
+		Teams:     served.Teams,
+		Scan:      cfg.Scan,
+		Git:       git,
+		Bitbucket: func(t *config.Team) (run.Bitbucket, error) { return bb.get(t) },
+		Model: func(t *config.Team) (scan.Asker, error) {
+			if m, ok := models[t.Slug]; ok {
+				return m, nil
+			}
+			return nil, fmt.Errorf("team %s has no model client", t.Slug)
+		},
+		Reporter: reporter,
+		Log:      log,
+		Now:      now,
+		Sleep:    opt.Sleep,
+		Count:    opt.Count,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	mux := http.NewServeMux()
+	httpx.Health(mux, log, httpx.Check{Name: "db", Run: db.PingContext})
+	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
+		Teams: served.Teams, Disabled: served.Disabled, PublicURL: cfg.PublicURL, Claims: claims, Log: log,
+		Bitbucket: func(t *config.Team) (api.Bitbucket, error) {
+			c, err := bb.get(t)
+			if err != nil {
+				return nil, err
+			}
+			return api.Wrap(c), nil
+		},
+	}))
+	mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
+		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims, IsMute: report.IsMuteReply,
+		Now: now, Log: log,
+		Bitbucket: func(t *config.Team) (webhook.Replier, error) { return bb.get(t) },
+	}))
+	page := status.Routes(status.Deps{
+		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
+		Now: now, Repos: runner.Repos,
+	})
+	for _, route := range []string{status.RoutePage, status.RouteFont, status.RouteIcon} {
+		mux.Handle(route, page)
+	}
+	handler := httpx.Chain(mux, httpx.Recover(log), httpx.AccessLog(log, httpx.AccessLogOptions{}))
+	return &App{Config: served, DB: db, Runner: runner, Handler: handler, log: log}, nil
+}
+
+// Close releases the store.
+func (a *App) Close() error { return a.DB.Close() }
+
+// Serve serves the handler on srv and runs the daily scan beside it until
+// ctx ends or a shutdown signal arrives; then both stop and Serve returns
+// once the runner is done. Either one ending on its own stops the other: a
+// listener that cannot bind stops the runner, a runner that returns early
+// stops the server, and Serve returns the cause.
+func (a *App) Serve(ctx context.Context, srv *http.Server) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ran := make(chan error, 1)
+	go func() {
+		err := a.Runner.Run(ctx)
+		if err == nil && ctx.Err() == nil {
+			err = errors.New("scan runner stopped")
+		}
+		if ctx.Err() == nil {
+			a.log.Error("scan_runner_stopped", logging.Err(err))
+		}
+		ran <- err
+		cancel()
+	}()
+	err := httpx.Serve(ctx, srv, ShutdownTimeout)
+	cancel()
+	runErr := <-ran
+	if errors.Is(err, context.DeadlineExceeded) {
+		a.log.Warn("shutdown deadline passed, open connections cut")
+		err = nil
+	}
+	return errors.Join(err, runErr)
+}
+
+// checkClaims refuses a stored claim that another team's teams.yaml block
+// holds on the claim's server: both teams would scan it. A claim is refused
+// when made against teams.yaml, so this is teams.yaml changed since, and as
+// for two blocks claiming one repo the file is at fault.
+func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team) error {
+	all, err := claims.All(ctx)
+	if err != nil {
+		return err
+	}
+	overlaps := onboarding.YAMLOverlaps(all, teams)
+	if len(overlaps) == 0 {
+		return nil
+	}
+	msgs := make([]string, len(overlaps))
+	for i, o := range overlaps {
+		msgs[i] = o.String()
+	}
+	return &config.TeamsFileError{Msg: "teams.yaml overlaps stored claims: " + strings.Join(msgs, "; ") +
+		" (remove the claim with POST /onboard remove, or the scope from teams.yaml)"}
+}
+
+// buildModels builds every enabled team's model client. A team whose client
+// cannot be built (a model the gateway does not serve, no key) is disabled
+// with the reason, logged as teams.yaml faults are; the error names
+// variables, never a key's value.
+func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *slog.Logger) (*config.Config, map[string]*llm.Client) {
+	served := *cfg
+	served.Teams = nil
+	served.Disabled = maps.Clone(cfg.Disabled)
+	if served.Disabled == nil {
+		served.Disabled = map[string]string{}
+	}
+	models := map[string]*llm.Client{}
+	for _, t := range cfg.Teams {
+		c, err := llm.New(llm.Options{Model: t.Model, ReasoningEffort: t.ReasoningEffort, APIKey: t.APIKey,
+			Env: lookup, Logger: log.With("team", t.Slug)})
+		if err != nil {
+			reason := "model: " + err.Error()
+			served.Disabled[t.Slug] = reason
+			log.Error("team_disabled team="+t.Slug+" reason="+reason, "team", t.Slug)
+			continue
+		}
+		models[t.Slug] = c
+		served.Teams = append(served.Teams, t)
+	}
+	return &served, models
+}
+
+// pruneClones removes the clones under root that belong to no running scan:
+// a crash leaves the clone of a scan it was working on, or of one it was
+// fetching. Layout as gitrepo keeps it: <team>/<project>/<slug>.git.
+func pruneClones(ctx context.Context, db *sql.DB, root string, log *slog.Logger) error {
+	teams, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("clones: %w", err)
+	}
+	for _, t := range teams {
+		if !t.IsDir() {
+			continue
+		}
+		keep := ""
+		running, err := store.RunningScan(ctx, db, t.Name())
+		if err != nil {
+			return err
+		}
+		if running != nil {
+			keep = gitrepo.Repo{Team: running.TeamSlug, Project: running.Project, Slug: running.Repo}.String()
+		}
+		projects, err := os.ReadDir(filepath.Join(root, t.Name()))
+		if err != nil {
+			return fmt.Errorf("clones: %w", err)
+		}
+		for _, p := range projects {
+			if !p.IsDir() {
+				continue
+			}
+			repos, err := os.ReadDir(filepath.Join(root, t.Name(), p.Name()))
+			if err != nil {
+				return fmt.Errorf("clones: %w", err)
+			}
+			for _, r := range repos {
+				repo := gitrepo.Repo{Team: t.Name(), Project: p.Name(), Slug: strings.TrimSuffix(r.Name(), ".git")}
+				if repo.String() == keep && strings.HasSuffix(r.Name(), ".git") {
+					continue
+				}
+				if err := os.RemoveAll(filepath.Join(root, t.Name(), p.Name(), r.Name())); err != nil {
+					return fmt.Errorf("clones: %w", err)
+				}
+				log.Info("clone_orphan_removed", "team", t.Name(), "project", p.Name(), "repo", repo.Slug)
+			}
+		}
+	}
+	return nil
+}
+
+// clients holds one Bitbucket client per team, shared by the runner, the
+// report, the webhook and onboarding: each holds a connection pool.
+type clients struct {
+	mu  sync.Mutex
+	log *slog.Logger
+	by  map[string]clientEntry
+}
+
+type clientEntry struct {
+	cfg    config.Bitbucket
+	client *bitbucket.Client
+}
+
+func newClients(log *slog.Logger) *clients {
+	return &clients{log: log, by: map[string]clientEntry{}}
+}
+
+// get is the team's client, built on first use and kept while the team's
+// Bitbucket settings stay the same.
+func (c *clients) get(t *config.Team) (*bitbucket.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.by[t.Slug]; ok && e.cfg == t.Bitbucket {
+		return e.client, nil
+	}
+	b, err := bitbucket.New(t.Slug, t.Bitbucket, c.log)
+	if err != nil {
+		return nil, err
+	}
+	c.by[t.Slug] = clientEntry{cfg: t.Bitbucket, client: b}
+	return b, nil
+}
+
+// clock is a func as report's Clock.
+type clock func() time.Time
+
+func (c clock) Now() time.Time { return c() }

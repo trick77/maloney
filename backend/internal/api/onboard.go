@@ -56,10 +56,14 @@ func BitbucketClients(log *slog.Logger) BitbucketFactory {
 		if err != nil {
 			return nil, err
 		}
-		clients[team.Slug] = bitbucketClient{c}
+		clients[team.Slug] = Wrap(c)
 		return clients[team.Slug], nil
 	}
 }
+
+// Wrap is c as onboarding's Bitbucket, for a caller that keeps its own
+// client per team and shares it with the other packages.
+func Wrap(c *bitbucket.Client) Bitbucket { return bitbucketClient{c} }
 
 // bitbucketClient adapts *bitbucket.Client, whose WithToken returns its own
 // concrete type, to Bitbucket.

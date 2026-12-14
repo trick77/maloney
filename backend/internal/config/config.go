@@ -11,7 +11,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -36,7 +35,7 @@ const (
 	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
 	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile         = "BACKEND_GIT_CA_FILE"
-	EnvPublicURL         = "BACKEND_PUBLIC_URL"
+	EnvPublicFQDN        = "BACKEND_PUBLIC_FQDN"
 	DefaultAddr          = ":8080"
 	DefaultDataDir       = "/data"
 	DefaultTeamsConfig   = "teams.yaml"
@@ -76,7 +75,8 @@ type Config struct {
 	// proxy's CA reaches it only this way. Empty: git's own store.
 	GitCAFile string
 	// PublicURL is how Bitbucket reaches this instance, the webhook URLs'
-	// base: scheme and host, no trailing slash. "" leaves onboarding off.
+	// base: https://<BACKEND_PUBLIC_FQDN>, no trailing slash. "" (no host
+	// name set) leaves onboarding off.
 	PublicURL string
 	Scan      Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
@@ -131,9 +131,10 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 	if _, err := logging.ParseLevel(c.LogLevel); err != nil {
 		r.Fail("%s: %v", EnvLogLevel, err)
 	}
-	if raw := r.String(EnvPublicURL, ""); raw != "" {
-		if u, err := publicURL(raw); err != nil {
-			r.Fail("%s: %v, got %q", EnvPublicURL, err, raw)
+	if fqdn := r.String(EnvPublicFQDN, ""); fqdn != "" {
+		if u, ok := publicURL(fqdn); !ok {
+			r.Fail("%s: want a bare host name such as maloney.example.com (no scheme, port, path or trailing dot), got %q",
+				EnvPublicFQDN, fqdn)
 		} else {
 			c.PublicURL = u
 		}
@@ -177,27 +178,24 @@ func readableFile(path string) error {
 	return nil
 }
 
-// publicURL validates BACKEND_PUBLIC_URL: http(s), a host, and nothing a
-// webhook path could not be appended to (a path, a query, a fragment) or
-// that would carry a credential. One trailing slash is dropped.
-func publicURL(raw string) (string, error) {
-	trimmed := strings.TrimSuffix(raw, "/")
-	u, err := url.Parse(trimmed)
-	switch {
-	case err != nil:
-		return "", errors.New("not a URL")
-	case u.Scheme != "https" && u.Scheme != "http":
-		return "", errors.New("scheme must be http or https")
-	case u.Host == "":
-		return "", errors.New("host required")
-	case u.User != nil:
-		return "", errors.New("must not carry userinfo")
-	case u.Path != "" || u.RawPath != "":
-		return "", errors.New("must not carry a path")
-	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return "", errors.New("must not carry a query or fragment")
+// hostLabelRE is one DNS label: letters, digits and inner hyphens.
+var hostLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// publicURL is https://<fqdn> for a bare host name. Judged by the parsed
+// host, so a scheme, a port, a path or a trailing dot (which would boot and
+// then write webhook URLs Bitbucket cannot reach) is a startup error.
+func publicURL(fqdn string) (string, bool) {
+	u, err := url.Parse("https://" + fqdn)
+	if err != nil || u.Hostname() != fqdn || len(fqdn) > 253 {
+		return "", false
 	}
-	return trimmed, nil
+	host := strings.ToLower(fqdn)
+	for label := range strings.SplitSeq(host, ".") {
+		if !hostLabelRE.MatchString(label) {
+			return "", false
+		}
+	}
+	return "https://" + host, true
 }
 
 // Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.

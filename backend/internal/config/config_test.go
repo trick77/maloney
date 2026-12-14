@@ -53,16 +53,15 @@ func TestLoadEnvValues(t *testing.T) {
 	}
 }
 
-// The public URL is optional; set, it keeps scheme and host and loses one
-// trailing slash, so a webhook path appends cleanly.
-func TestLoadEnvPublicURL(t *testing.T) {
+// The public host name is optional; set, the public URL is https on it.
+func TestLoadEnvPublicFQDN(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"", ""},
-		{"https://maloney.example.com", "https://maloney.example.com"},
-		{"https://maloney.example.com/", "https://maloney.example.com"},
-		{"http://10.0.0.5:8080", "http://10.0.0.5:8080"},
+		{"maloney.example.com", "https://maloney.example.com"},
+		{"Maloney.Example.COM", "https://maloney.example.com"},
+		{"maloney", "https://maloney"},
 	} {
-		c, err := LoadEnv(mapLookup(map[string]string{EnvPublicURL: tc.value}))
+		c, err := LoadEnv(mapLookup(map[string]string{EnvPublicFQDN: tc.value}))
 		if err != nil {
 			t.Fatalf("%q: %v", tc.value, err)
 		}
@@ -89,14 +88,14 @@ func TestLoadEnvInvalid(t *testing.T) {
 		{EnvScanChunkTokens, "1.5"},
 		{EnvCloneMaxBytes, "0"},
 		{EnvCloneMaxBytes, "2GiB"},
-		{EnvPublicURL, "maloney.example.com"},
-		{EnvPublicURL, "ftp://maloney.example.com"},
-		{EnvPublicURL, "https://"},
-		{EnvPublicURL, "https://user:pw@maloney.example.com"},
-		{EnvPublicURL, "https://maloney.example.com/sub"},
-		{EnvPublicURL, "https://maloney.example.com?x=1"},
-		{EnvPublicURL, "https://maloney.example.com#top"},
-		{EnvPublicURL, "https://maloney.example.com:port"},
+		{EnvPublicFQDN, "https://maloney.example.com"},
+		{EnvPublicFQDN, "maloney.example.com:8443"},
+		{EnvPublicFQDN, "maloney.example.com/sub"},
+		{EnvPublicFQDN, "maloney.example.com."},
+		{EnvPublicFQDN, "user:pw@maloney.example.com"},
+		{EnvPublicFQDN, "maloney.example.com?x=1"},
+		{EnvPublicFQDN, "-maloney.example.com"},
+		{EnvPublicFQDN, "maloney..example.com"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			_, err := LoadEnv(mapLookup(map[string]string{tc.name: tc.value}))

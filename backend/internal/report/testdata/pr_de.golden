@@ -1,0 +1,7 @@
+Security-Scan-Befunde 2026-12-14
+
+Der tägliche Security-Scan von maloney hat in diesem Repository 3 kritische Befunde ergeben (gescannter Commit `0123456789`). Jeder Befund ist ein Kommentar in diesem Pull Request.
+
+Fehlalarm? Auf den Kommentar des Befunds mit genau `Fehlalarm` antworten: Der Befund wird stummgeschaltet und nicht mehr gemeldet.
+
+Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `.maloney/security-scan-2026-12-14-1.md` hinzu. Mergen oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. Den Pull Request ablehnen, sobald die Befunde erledigt sind.

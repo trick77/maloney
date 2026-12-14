@@ -1,0 +1,24 @@
+**SQL injection in user lookup**
+
+Kategorie: `injection`
+Datei: `src/main/java/app/UserRepository.java`, Zeilen 42-44 ([Ansicht im Commit 0123456789](<https://bb.test/projects/P/repos/r/browse/src/main/java/app/UserRepository.java?at=0123456789abcdef0123456789abcdef01234567#42>))
+
+The id request parameter is concatenated into the SQL string and run with Statement.executeQuery.
+No validation happens on the way from the controller.
+
+Angriff: GET /users?id=1 OR 1=1 returns every user.
+
+Fundstelle:
+
+```
+String q = "SELECT * FROM users WHERE id = " + id;
+```
+
+Der Judge hat den Befund anhand dieser Zeilen bestätigt:
+
+```
+@GetMapping("/users")
+return repo.find(request.getParameter("id"));
+```
+
+Fehlalarm? Auf diesen Kommentar mit genau `Fehlalarm` antworten, dann wird der Befund stummgeschaltet.

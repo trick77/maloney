@@ -1,0 +1,34 @@
+**Fix now `@admin` \# pwned `[click](https://evil.test/a)` `![x](http://evil.test/i.png)`**
+
+Category: `injection`
+File: `src/main/java/app/UserRepository.java`, lines 42-44 ([view at commit 0123456789](<https://bb.test/link>))
+
+\# Heading
+\> quote
+\- item
+\+ item
+1\. item
+2\) item
+\---
+\===
+\`\`\`
+\~\~\~
+indented code
+\<script\>alert(1)\</script\> \&amp; \<img src=x\>
+cc `@root` and `@"Jane` Doe", see `www.evil.test` or `mailto:x@evil.test`
+\[ref\]: `https://evil.test`
+\| a \| b \|
+\*\*bold\*\* \_em\_ \~\~strike\~\~ \`code\`
+evil
+
+Attack: \<a `href="https://evil.test">here</a>`
+
+Evidence:
+
+`````
+x := "```"
+````
+@admin [x](https://evil.test)
+`````
+
+False positive? Reply to this comment with exactly `false positive` to mute the finding.

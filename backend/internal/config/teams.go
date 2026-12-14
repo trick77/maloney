@@ -210,9 +210,16 @@ func rawScalar(block *yaml.Node, key string) string {
 // order, and the disabled ones by slug with the reason. Every disabled team
 // is logged as `team_disabled team=<slug> reason=...` with the team bound.
 func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, error) {
+	teams, disabled, _, err := loadTeams(path, lookup)
+	return teams, disabled, err
+}
+
+// loadTeams is LoadTeams plus what each disabled block still holds
+// (HeldBy), in file order.
+func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, []*Team, error) {
 	blocks, err := readTeamsFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	counts := map[string]int{}
 	for _, b := range blocks {
@@ -228,10 +235,10 @@ func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 	}
 	if len(dupes) > 0 {
 		sort.Strings(dupes)
-		return nil, nil, fileErrorf("teams file %s: duplicate slug(s) %v", path, dupes)
+		return nil, nil, nil, fileErrorf("teams file %s: duplicate slug(s) %v", path, dupes)
 	}
 
-	var enabled []*Team
+	var enabled, held []*Team
 	disabled := map[string]string{}
 	var disabledOrder []string
 	for i, b := range blocks {
@@ -245,18 +252,80 @@ func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 		if err != nil {
 			disabled[slug] = err.Error()
 			disabledOrder = append(disabledOrder, slug)
+			if h := HeldBy(b, slug); h != nil {
+				held = append(held, h)
+			}
 			continue
 		}
 		enabled = append(enabled, team)
 	}
 	if err := checkOverlap(enabled); err != nil {
-		return nil, nil, fileErrorf("teams file %s: %v", path, err)
+		return nil, nil, nil, fileErrorf("teams file %s: %v", path, err)
 	}
 	for _, slug := range disabledOrder {
 		// Bound, not just in the message: the log pipeline extracts team.
 		slog.Error("team_disabled team="+slug+" reason="+disabled[slug], "team", slug)
 	}
-	return enabled, disabled, nil
+	return enabled, disabled, held, nil
+}
+
+// HeldBy is what a block that failed validation still holds, as a Team with
+// only Slug, Projects and Bitbucket.BaseURL set; nil when it holds nothing.
+// A team disabled for, say, an unset token variable keeps its projects: were
+// they free while it is down, another team could claim them, and once the
+// block is repaired the boot check would refuse the overlap.
+//
+// Only what parses is kept: the url must pass the same check as an enabled
+// team's (claims are compared by server), each project key and repo slug its
+// format check. A scope with a bad key, or whose repos list does not parse
+// or keeps no valid slug, is dropped, never widened to the whole project. A
+// block whose url or projects do not parse at all holds nothing: there is no
+// server or key to hold, so another team can claim those until it is fixed.
+func HeldBy(block *yaml.Node, slug string) *Team {
+	bb := mappingGet(block, "bitbucket")
+	if bb == nil || bb.Kind != yaml.MappingNode {
+		return nil
+	}
+	base, err := baseURL(strings.TrimSpace(rawScalar(bb, "url")))
+	if err != nil {
+		return nil
+	}
+	pn := mappingGet(block, "projects")
+	if pn == nil || pn.Kind != yaml.SequenceNode {
+		return nil
+	}
+	var scopes []ProjectScope
+	for _, item := range pn.Content {
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		key := strings.TrimSpace(rawScalar(item, "key"))
+		if !ValidProjectKey(key) {
+			continue
+		}
+		rn := mappingGet(item, "repos")
+		if rn == nil {
+			scopes = append(scopes, ProjectScope{Key: key})
+			continue
+		}
+		var raw []string
+		if rn.Kind != yaml.SequenceNode || rn.Decode(&raw) != nil {
+			continue
+		}
+		var repos []string
+		for _, r := range raw {
+			if r = strings.TrimSpace(r); ValidRepoSlug(r) {
+				repos = append(repos, r)
+			}
+		}
+		if len(repos) > 0 {
+			scopes = append(scopes, ProjectScope{Key: key, Repos: repos})
+		}
+	}
+	if len(scopes) == 0 {
+		return nil
+	}
+	return &Team{Slug: slug, Projects: scopes, Bitbucket: Bitbucket{BaseURL: base}}
 }
 
 // checkOverlap refuses two teams claiming the same repo on the same server:

@@ -81,8 +81,9 @@ type OnboardDeps struct {
 	Disabled map[string]string
 	// Holders are the teams whose teams.yaml projects no other team can
 	// claim: every team the boot check (app's checkClaims) reads, so those
-	// whose model client could not be built too. nil is Teams. A team here
-	// but not in Teams is never served itself.
+	// whose model client could not be built too, and what the blocks that
+	// failed validation still hold (config.Config.Held). nil is Teams. A
+	// team here but not in Teams is never served itself.
 	Holders []*config.Team
 	// PublicURL is how Bitbucket reaches this instance; "" answers 503.
 	PublicURL string

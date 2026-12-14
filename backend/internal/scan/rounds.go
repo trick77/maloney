@@ -73,6 +73,14 @@ type JudgeCall struct {
 // its file was not shown (NotShown) or a call failed before it got a
 // verdict.
 //
+// NotShown are the candidates round 1 left out, in input order: their file
+// was beyond maxJudgeFiles or unreadable, they did not fit the budget beside
+// the candidates before them, or their own lines alone do not fit it. A run
+// shows every candidate that fits alone, or at least one of them, so pass
+// NotShown to the next Judge call and repeat; once a run's NotShown is all
+// of its input, it made no call and the rest fit no call at this budget:
+// leave them unjudged.
+//
 // Err is a source that answers no read any more (gitrepo.ErrReaderBroken):
 // the run stopped at the read, verdicts given before it stand, every other
 // candidate is Judged false. Run them again on a fresh source.
@@ -90,9 +98,12 @@ type JudgeRun struct {
 // judgeContext lines around each candidate), then the neighbours each
 // candidate's related names resolve to (files.Plan.Resolve from its file),
 // every candidate's first hit before any second one, each whole or cut to
-// its first lines, within the budget. A candidate whose file is beyond the cap or unreadable, or every
-// candidate when their own files alone exceed the budget, is NotShown and
-// never asked about.
+// its first lines, within the budget. A candidate whose file is beyond the
+// cap or unreadable is NotShown and never asked about. When the candidates'
+// own windows exceed the budget, a candidate too large alone is shown with
+// less context, down to its line and evidence lines; one that does not fit
+// even so is NotShown. Then the last file's last candidate is left out
+// (NotShown) until the rest fit.
 //
 // A verdict is final. A candidate the judge leaves without one and with a
 // need goes on, if its names resolve to files not shown yet: the next round
@@ -132,7 +143,10 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 		}
 	}
 	in = slices.DeleteFunc(in, func(c Candidate) bool { _, ok := contents[c.Finding.File]; return !ok })
-	base, baseCost := candidateFiles(paths, contents, in, req.Budget, cost, deps.Count)
+	own := newOwnFiles(contents, req.Budget, cost, deps.Count)
+	in, around := own.fit(paths, in)
+	live := livePaths(paths, in)
+	base, baseCost := own.show(live, in, around)
 	if len(in) == 0 || baseCost > req.Budget {
 		in = nil
 	}
@@ -147,7 +161,9 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 
 	nb := &neighbours{deps: deps, cost: cost, room: req.Budget - baseCost, perFile: req.Budget / neighbourShare,
 		tried: map[string]bool{}}
-	for p := range contents {
+	// Only the files shown as a candidate's own: one whose candidates were
+	// left out may still be a neighbour.
+	for _, p := range live {
 		nb.tried[p] = true
 	}
 	// Interleaved: every candidate's best hit first, then every second one,
@@ -238,39 +254,185 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 	}
 }
 
-// candidateFiles is what round 1 shows of the candidates' own files, in
-// paths order: whole when all of them take at most half the budget, else
-// windows of judgeContext lines around the candidates' spans; and what it
-// costs.
-func candidateFiles(paths []string, contents map[string]string, in []Candidate, budget int, cost chunk.Cost, count func(string) int) ([]ShownFile, int) {
+// floorContext is a candidate shown at its smallest: its line and its
+// evidence lines, no context, no span.
+const floorContext = -1
+
+// fit is the candidates round 1 can show of in within budget, in
+// input order, and the context lines each is shown with where it is not
+// judgeContext. A candidate whose own windows alone exceed the budget gets
+// the most context that fits half of it, so it leaves room for the others;
+// failing that its floor (floorContext) within the whole budget; one that
+// does not fit even so is left out. Then, while the rest exceed the budget
+// together, the last file's last candidate is left out. Every candidate kept
+// fits alone, so one is always left when any fits: a run never makes no
+// progress while a later one could.
+func (o *ownFiles) fit(paths []string, in []Candidate) ([]Candidate, map[int]int) {
+	budget := o.budget
+	around := map[int]int{}
+	solo := func(c Candidate, k, limit int) bool {
+		_, t := o.show([]string{c.Finding.File}, []Candidate{c}, map[int]int{c.ID: k})
+		return t <= limit
+	}
+	var fit []Candidate
+	for _, c := range in {
+		switch {
+		case solo(c, judgeContext, budget):
+		case solo(c, 0, budget/2):
+			// The most context that fits: cost grows with it.
+			lo, hi := 0, judgeContext
+			for lo < hi {
+				if mid := (lo + hi + 1) / 2; solo(c, mid, budget/2) {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			around[c.ID] = lo
+		case solo(c, floorContext, budget):
+			around[c.ID] = floorContext
+		default:
+			continue
+		}
+		fit = append(fit, c)
+	}
+	for len(fit) > 1 {
+		live := livePaths(paths, fit)
+		if _, t := o.show(live, fit, around); t <= budget {
+			break
+		}
+		last := live[len(live)-1]
+		for i := len(fit) - 1; i >= 0; i-- {
+			if fit[i].Finding.File == last {
+				fit = slices.Delete(fit, i, i+1)
+				break
+			}
+		}
+	}
+	return fit, around
+}
+
+// livePaths is paths without the ones no candidate of in sits in.
+func livePaths(paths []string, in []Candidate) []string {
+	var out []string
+	for _, p := range paths {
+		if slices.ContainsFunc(in, func(c Candidate) bool { return c.Finding.File == p }) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ownFiles are the candidates' own files of one judge run, as read.
+type ownFiles struct {
+	contents map[string]string
+	// whole is each file's cost shown whole, counted once: fit asks for it
+	// over and over.
+	whole  map[string]int
+	lines  map[string][]string
+	budget int
+	cost   chunk.Cost
+	count  func(string) int
+}
+
+func newOwnFiles(contents map[string]string, budget int, cost chunk.Cost, count func(string) int) *ownFiles {
+	o := &ownFiles{contents: contents, whole: map[string]int{}, lines: map[string][]string{}, budget: budget, cost: cost, count: count}
+	for p, text := range contents {
+		o.lines[p] = splitLines(text)
+		if text != "" {
+			o.whole[p] = cost.File(p, text)
+		}
+	}
+	return o
+}
+
+// show is what round 1 shows of the candidates' own files, in paths order:
+// whole when all of them take at most half the budget, else windows around
+// the candidates' spans, judgeContext lines each side unless around says
+// otherwise (candidateSpans); and what it costs.
+func (o *ownFiles) show(paths []string, in []Candidate, around map[int]int) ([]ShownFile, int) {
 	var whole []ShownFile
 	total := 0
 	for _, p := range paths {
-		if text, ok := contents[p]; ok && text != "" {
-			f := ShownFile{File: chunk.File{Path: p, Content: text, StartLine: 1}}
-			whole = append(whole, f)
-			total += shownCost(f, cost, count)
+		if t, ok := o.whole[p]; ok {
+			whole = append(whole, ShownFile{File: chunk.File{Path: p, Content: o.contents[p], StartLine: 1}})
+			total += t
 		}
 	}
-	if total <= budget/2 {
+	if total <= o.budget/2 {
 		return whole, total
 	}
 	var out []ShownFile
 	total = 0
 	for _, p := range paths {
-		var spans [][2]int
+		lines := o.lines[p]
+		var spans []judgeSpan
 		for _, c := range in {
 			if c.Finding.File == p {
-				spans = append(spans, [2]int{c.Finding.Line, c.Finding.EndLine})
+				k, ok := around[c.ID]
+				if !ok {
+					k = judgeContext
+				}
+				spans = append(spans, candidateSpans(c.Finding, lines, k)...)
 			}
 		}
-		for _, w := range judgeWindows(p, contents[p], spans, judgeContext) {
+		for _, w := range spanWindows(p, lines, spans) {
 			f := ShownFile{File: w}
 			out = append(out, f)
-			total += shownCost(f, cost, count)
+			total += shownCost(f, o.cost, o.count)
 		}
 	}
 	return out, total
+}
+
+// candidateSpans is what a candidate shows of its file's lines with k
+// context lines: its span. Below judgeContext its evidence lines too, so a
+// shrunk window still holds what it quotes; at floorContext only its line
+// and those.
+func candidateSpans(f Finding, lines []string, k int) []judgeSpan {
+	end, n := f.EndLine, k
+	if k == floorContext {
+		end, n = f.Line, 0
+	}
+	spans := []judgeSpan{{line: f.Line, end: end, n: n}}
+	if k < judgeContext {
+		for _, at := range evidenceLines(f, lines) {
+			spans = append(spans, judgeSpan{line: at, end: at, n: n})
+		}
+	}
+	return spans
+}
+
+// evidenceLines is, per non-blank evidence line, the line of lines it
+// hashes like that is nearest f.Line, the lower on a tie; none for one that
+// is nowhere.
+func evidenceLines(f Finding, lines []string) []int {
+	var hashes []uint64
+	for _, e := range f.Evidence {
+		if normalize(e) != "" {
+			hashes = append(hashes, hashLine(e))
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	best := make([]int, len(hashes))
+	for i, l := range lines {
+		h, n := hashLine(l), i+1
+		for j, want := range hashes {
+			if h == want && (best[j] == 0 || abs(n-f.Line) < abs(best[j]-f.Line)) {
+				best[j] = n
+			}
+		}
+	}
+	return slices.DeleteFunc(best, func(n int) bool { return n == 0 })
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 // shownPaths is the distinct paths of the shown files, in order.

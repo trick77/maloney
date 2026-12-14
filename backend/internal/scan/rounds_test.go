@@ -429,6 +429,155 @@ func TestJudgeBrokenSource(t *testing.T) {
 	})
 }
 
+// tenFiles is a repository of ten small files, f00.go to f09.go, with one
+// candidate each (ids 1 to 10, in file order).
+func tenFiles(t *testing.T) (memSource, *files.Plan, []Candidate) {
+	t.Helper()
+	extra := map[string]string{}
+	var cands []Candidate
+	for i := range 10 {
+		p := fmt.Sprintf("f%02d.go", i)
+		extra[p] = fmt.Sprintf("package app\n\nfunc F%02d(id string) {\n\tdanger(id)\n}\n", i)
+		cands = append(cands, Candidate{ID: i + 1, Finding: Finding{File: p, Line: 4, EndLine: 4, Category: "injection",
+			Headline: "h", Evidence: []string{"danger(id)"}}})
+	}
+	src, plan := judgeRepo(t, extra)
+	return src, plan, cands
+}
+
+// dropAll is an answer dropping the candidates ids, needing nothing.
+func dropAll(ids ...int) string {
+	var vs []string
+	for _, id := range ids {
+		vs = append(vs, fmt.Sprintf(`{"id":%d,"verdict":"dropped","reason":"not_a_vulnerability","proof":[]}`, id))
+	}
+	return `{"verdicts":[` + strings.Join(vs, ",") + `],"needs":[]}`
+}
+
+// Candidate files over the budget: the leading ones that fit are judged,
+// the rest NotShown; a second run with those judges them.
+func TestJudgeWhatFitsOfTheCandidateFiles(t *testing.T) {
+	src, plan, cands := tenFiles(t)
+	answer := dropAll(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	cost := chunk.RenderedCost(byteCount)
+	one := cost.File("f00.go", src["f00.go"])
+	budget := 5*one + one/2
+
+	s := &script{replies: []reply{ok(answer)}}
+	run := Judge(t.Context(), judgeDeps(src, plan, s), JudgeRequest{Candidates: cands, Budget: budget})
+	checkCalls(t, run, s, 1)
+	if want := []int{1, 2, 3, 4, 5}; !slices.Equal(run.Calls[0].Asked, want) {
+		t.Fatalf("asked %v, want %v", run.Calls[0].Asked, want)
+	}
+	if want := []int{6, 7, 8, 9, 10}; !slices.Equal(run.NotShown, want) {
+		t.Fatalf("not shown %v, want %v", run.NotShown, want)
+	}
+	got := verdicts(run)
+	for id := 1; id <= 10; id++ {
+		if judged := got[id] != "unjudged"; judged != (id <= 5) {
+			t.Errorf("candidate %d: %s", id, got[id])
+		}
+	}
+
+	// The next run gets only what was not shown, and judges it.
+	var rest []Candidate
+	for _, c := range cands {
+		if slices.Contains(run.NotShown, c.ID) {
+			rest = append(rest, c)
+		}
+	}
+	s = &script{replies: []reply{ok(answer)}}
+	run = Judge(t.Context(), judgeDeps(src, plan, s), JudgeRequest{Candidates: rest, Budget: budget})
+	checkCalls(t, run, s, 1)
+	if !slices.Equal(run.Calls[0].Asked, []int{6, 7, 8, 9, 10}) || run.NotShown != nil {
+		t.Errorf("second run asked %v, not shown %v", run.Calls[0].Asked, run.NotShown)
+	}
+	for id, v := range verdicts(run) {
+		if v != "dropped/not_a_vulnerability" {
+			t.Errorf("second run: candidate %d %s", id, v)
+		}
+	}
+}
+
+// A file whose candidates were left out for room may still be shown as a
+// judged candidate's neighbour.
+func TestJudgeLeftOutFileIsANeighbour(t *testing.T) {
+	src, plan, cands := tenFiles(t)
+	cands[0].Finding.Related = []string{"F09"}
+	cost := chunk.RenderedCost(byteCount)
+	one := cost.File("f00.go", src["f00.go"])
+	s := &script{replies: []reply{ok(dropAll(1, 2, 3, 4, 5))}}
+	// Room for five files and the first lines of a sixth.
+	run := Judge(t.Context(), judgeDeps(src, plan, s), JudgeRequest{Candidates: cands, Budget: 5*one + one*9/10})
+	checkCalls(t, run, s, 1)
+	if !slices.Contains(run.NotShown, 10) || slices.Contains(run.Calls[0].Asked, 10) {
+		t.Fatalf("asked %v, not shown %v; want candidate 10 left out", run.Calls[0].Asked, run.NotShown)
+	}
+	if !slices.Contains(run.Calls[0].Files, "f09.go") {
+		t.Errorf("files %v, want f09.go shown as candidate 1's neighbour", run.Calls[0].Files)
+	}
+}
+
+// A candidate whose own window alone exceeds the budget is shown shrunk
+// around its line and evidence; one whose evidence alone does not fit is
+// NotShown alone. Neither keeps the others from being judged.
+func TestJudgeOversizedCandidate(t *testing.T) {
+	src, plan, cands := tenFiles(t)
+	pad := strings.Repeat("\t// a padding line to make the window around the candidate large\n", 200)
+	src["big.go"] = "package app\n\nfunc Big(id string) {\n" + pad + "\tdanger(id)\n" + pad + "}\n" // danger at line 204
+	src["huge.go"] = "package app\n\nvar s = \"" + strings.Repeat("x", 5000) + "\"\n"
+	big := Candidate{ID: 11, Finding: Finding{File: "big.go", Line: 204, EndLine: 204, Category: "injection",
+		Headline: "h", Evidence: []string{"danger(id)"}}}
+	huge := Candidate{ID: 12, Finding: Finding{File: "huge.go", Line: 3, EndLine: 3, Category: "injection",
+		Headline: "h", Evidence: []string{"var s"}}}
+	// Room for six small files: far below the 150 lines each side of
+	// big.go's candidate, far above its line alone.
+	cost := chunk.RenderedCost(byteCount)
+	budget := 6 * cost.File("f00.go", src["f00.go"])
+
+	s := &script{replies: []reply{ok(dropAll(1, 2, 11, 12))}}
+	req := JudgeRequest{Candidates: []Candidate{big, huge, cands[0], cands[1]}, Budget: budget}
+	run := Judge(t.Context(), judgeDeps(src, plan, s), req)
+	checkCalls(t, run, s, 1)
+	if !slices.Equal(run.Calls[0].Asked, []int{11, 1, 2}) || !slices.Equal(run.NotShown, []int{12}) {
+		t.Fatalf("asked %v, not shown %v", run.Calls[0].Asked, run.NotShown)
+	}
+	p := s.prompts[0]
+	if !strings.Contains(p, "  204  \tdanger(id)\n") || strings.Contains(p, "  150  \t// a padding") ||
+		strings.Contains(p, "    3  func Big") {
+		t.Errorf("big.go is not shown shrunk around its line:\n%s", p)
+	}
+	if got := verdicts(run); got[11] != "dropped/not_a_vulnerability" || got[1] == "unjudged" || got[2] == "unjudged" || got[12] != "unjudged" {
+		t.Errorf("verdicts = %v", got)
+	}
+
+	// Alone, the one that fits nowhere makes no call: the caller stops.
+	s = &script{}
+	run = Judge(t.Context(), judgeDeps(src, plan, s), JudgeRequest{Candidates: []Candidate{huge}, Budget: budget})
+	checkCalls(t, run, s, 0)
+	if !slices.Equal(run.NotShown, []int{12}) {
+		t.Errorf("not shown %v", run.NotShown)
+	}
+}
+
+// Shrunk below judgeContext, a candidate's window still holds an evidence
+// line that sits far from its line.
+func TestCandidateSpansKeepTheEvidence(t *testing.T) {
+	lines := splitLines(strings.Repeat("filler\n", 99) + "\tdanger(id)\n" + strings.Repeat("filler\n", 100))
+	f := Finding{Line: 10, EndLine: 12, Evidence: []string{"danger(id)", "", "nowhere()"}}
+	if got := candidateSpans(f, lines, judgeContext); len(got) != 1 {
+		t.Errorf("at full context: %+v, want the span alone", got)
+	}
+	want := []judgeSpan{{line: 10, end: 12, n: 3}, {line: 100, end: 100, n: 3}}
+	if got := candidateSpans(f, lines, 3); !slices.Equal(got, want) {
+		t.Errorf("shrunk: %+v, want %+v", got, want)
+	}
+	want = []judgeSpan{{line: 10, end: 10}, {line: 100, end: 100}}
+	if got := candidateSpans(f, lines, floorContext); !slices.Equal(got, want) {
+		t.Errorf("floor: %+v, want %+v", got, want)
+	}
+}
+
 // A large candidate file shows windows; a large neighbour its first lines,
 // with a note saying so.
 func TestJudgeLargeFilesAreCut(t *testing.T) {

@@ -281,13 +281,15 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 		return
 	}
 
-	// parent is a Bitbucket comment id; f.ID is the findings row.
-	f, err := store.FindingByComment(ctx, d.DB, ev.team.Slug, ev.project, ev.repo, prID, parent)
+	// parent is a Bitbucket comment id. One comment can stand for several
+	// findings: the report links an overlapping finding to the comment that
+	// holds it instead of posting it again. The reply mutes them all.
+	fs, err := store.FindingsByComment(ctx, d.DB, ev.team.Slug, ev.project, ev.repo, prID, parent)
 	if err != nil {
 		httpx.ServerError(w, r, fmt.Errorf("webhook: finding lookup: %w", err), "Internal Server Error")
 		return
 	}
-	if f == nil {
+	if len(fs) == 0 {
 		d.Log.DebugContext(ctx, "webhook_ignored", "project", ev.project, "repo", ev.repo, "pr", prID,
 			"comment", c.ID, "parent", parent, "reason", "parent is no finding comment")
 		httpx.WriteJSON(w, http.StatusOK, ignored("not a reply to a finding"))
@@ -298,14 +300,18 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 		mutedBy = c.Author.Name
 	}
 	now := d.Now()
-	_, created, err := store.InsertMute(ctx, d.DB, f.ID, prID, c.ID, mutedBy, now)
+	ids := make([]int64, len(fs))
+	for i, f := range fs {
+		ids[i] = f.ID
+	}
+	created, err := store.InsertMutes(ctx, d.DB, ids, prID, c.ID, mutedBy, now)
 	if err != nil {
-		httpx.ServerError(w, r, fmt.Errorf("webhook: mute finding %d: %w", f.ID, err), "Internal Server Error")
+		httpx.ServerError(w, r, fmt.Errorf("webhook: mute findings of comment %d: %w", parent, err), "Internal Server Error")
 		return
 	}
-	if created {
+	for _, id := range created {
 		d.Log.InfoContext(ctx, "finding_muted", "project", ev.project, "repo", ev.repo, "pr", prID,
-			"finding", f.ID, "comment", c.ID)
+			"finding", id, "comment", c.ID)
 	}
 
 	// One confirmation per thread, keyed on the finding's comment. Gated on

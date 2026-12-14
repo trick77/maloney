@@ -155,17 +155,18 @@ func TestReportAndMute(t *testing.T) {
 		t.Errorf("in PR = %+v, %v", in, err)
 	}
 
-	f, err := FindingByComment(ctx, db, "a", "P", "r", 17, 501)
-	if err != nil || f == nil || f.ID != crit[0] {
-		t.Fatalf("by comment = %+v, %v", f, err)
+	fs, err := FindingsByComment(ctx, db, "a", "P", "r", 17, 501)
+	if err != nil || len(fs) != 1 || fs[0].ID != crit[0] {
+		t.Fatalf("by comment = %+v, %v", fs, err)
 	}
+	f := &fs[0]
 	for _, miss := range []struct {
 		team string
 		pr   int
 		c    int64
 	}{{"b", 17, 501}, {"a", 18, 501}, {"a", 17, 502}} {
-		if f, err := FindingByComment(ctx, db, miss.team, "P", "r", miss.pr, miss.c); f != nil || err != nil {
-			t.Errorf("%+v = %+v, %v", miss, f, err)
+		if fs, err := FindingsByComment(ctx, db, miss.team, "P", "r", miss.pr, miss.c); len(fs) != 0 || err != nil {
+			t.Errorf("%+v = %+v, %v", miss, fs, err)
 		}
 	}
 
@@ -189,9 +190,9 @@ func TestReportAndMute(t *testing.T) {
 	if err != nil || len(ms) != 1 || ms[0].ID != m.ID {
 		t.Errorf("repo mutes = %+v, %v", ms, err)
 	}
-	f, _ = FindingByComment(ctx, db, "a", "P", "r", 17, 501)
-	if f.Status != FindingMuted {
-		t.Errorf("muted finding's status = %s", f.Status)
+	fs, _ = FindingsByComment(ctx, db, "a", "P", "r", 17, 501)
+	if fs[0].Status != FindingMuted {
+		t.Errorf("muted finding's status = %s", fs[0].Status)
 	}
 
 	// Declined: the scan's critical findings go to its next PR again, the
@@ -204,6 +205,54 @@ func TestReportAndMute(t *testing.T) {
 	}
 	if got, _ := UnreportedCritical(ctx, db, scanID); !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("after decline = %v, want %v", findingIDs(got), crit[1:])
+	}
+}
+
+// Every finding a comment stands for is returned and muted together; a
+// missing one writes nothing, a redelivery creates nothing.
+func TestInsertMutesCoversEveryFindingOfAComment(t *testing.T) {
+	db, _, crit := reportFixture(t)
+	ctx := t.Context()
+	row, err := InsertPR(ctx, db, newPR("a"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, row, 17); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range crit {
+		if err := MarkReported(ctx, db, id, row, 501, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, err := FindingsByComment(ctx, db, "a", "P", "r", 17, 501)
+	if err != nil || !slices.Equal(findingIDs(fs), crit) {
+		t.Fatalf("by comment = %v, %v; want %v", findingIDs(fs), err, crit)
+	}
+
+	if _, err := InsertMutes(ctx, db, append(slices.Clone(crit), 999), 17, 601, "alice", t0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing finding: %v", err)
+	}
+	if ms, _ := RepoMutes(ctx, db, "a", "P", "r"); len(ms) != 0 {
+		t.Fatalf("a failed InsertMutes wrote %+v", ms)
+	}
+
+	created, err := InsertMutes(ctx, db, crit, 17, 601, "alice", t0)
+	if err != nil || !slices.Equal(created, crit) {
+		t.Fatalf("created = %v, %v; want %v", created, err, crit)
+	}
+	ms, err := RepoMutes(ctx, db, "a", "P", "r")
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("mutes = %+v, %v", ms, err)
+	}
+	fs, _ = FindingsByComment(ctx, db, "a", "P", "r", 17, 501)
+	for i, f := range fs {
+		if f.Status != FindingMuted || ms[i].FindingID != f.ID || !slices.Equal(ms[i].EvidenceHashes, f.EvidenceHashes) {
+			t.Errorf("finding %d = %s, mute %+v", f.ID, f.Status, ms[i])
+		}
+	}
+	if again, err := InsertMutes(ctx, db, crit, 17, 602, "bob", t0); err != nil || len(again) != 0 {
+		t.Errorf("redelivery created %v, %v", again, err)
 	}
 }
 

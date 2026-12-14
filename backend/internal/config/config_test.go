@@ -213,13 +213,47 @@ func TestLoad(t *testing.T) {
 		t.Errorf("exclude_repos = %v", p.ExcludeRepos)
 	}
 	w := c.Teams[1]
-	if w.Language != DefaultLang || w.SecurityScan || w.ExcludeRepos == nil || len(w.ExcludeRepos) != 0 ||
+	if w.Language != DefaultLang || w.SecurityScan || strings.Join(w.ExcludeRepos, ",") != "*-infra,*_infra" ||
 		w.APIKey != "" || w.ReasoningEffort != DefaultReasoningEffort {
 		t.Errorf("web defaults = %+v", w)
 	}
 }
 
 // The example file loads as it stands, once its variables are set.
+func TestExcluded(t *testing.T) {
+	def := &Team{ExcludeRepos: DefaultExcludeRepos()}
+	for slug, want := range map[string]bool{
+		"shop-infra": true, "shop_infra": true, "Shop-INFRA": true, "infra": false,
+		"infra-tools": false, "shop-infrastructure": false, "shop": false,
+	} {
+		if got := def.Excluded(slug); got != want {
+			t.Errorf("default Excluded(%q) = %v, want %v", slug, got, want)
+		}
+	}
+	if (&Team{ExcludeRepos: []string{}}).Excluded("shop-infra") {
+		t.Error("an empty list excludes nothing")
+	}
+	own := &Team{ExcludeRepos: []string{"Legacy-*"}}
+	if !own.Excluded("legacy-api") || own.Excluded("shop-infra") {
+		t.Error("an own list replaces the default and matches without case")
+	}
+}
+
+func TestExcludeReposEmptyList(t *testing.T) {
+	body := strings.Replace(validTeams, `exclude_repos: ["*-infra"]`, "exclude_repos: []", 1)
+	env := map[string]string{EnvTeamsConfig: writeTeams(t, body)}
+	for k, v := range validEnv {
+		env[k] = v
+	}
+	c, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Teams[0].ExcludeRepos; got == nil || len(got) != 0 {
+		t.Errorf("exclude_repos = %v, want an empty list", got)
+	}
+}
+
 func TestTeamsExample(t *testing.T) {
 	teams, disabled, err := LoadTeams(filepath.Join("..", "..", "..", "teams.example.yaml"), mapLookup(map[string]string{
 		"PAYMENTS_BITBUCKET_TOKEN": "t", "PAYMENTS_WEBHOOK_SECRET": "h", "PAYMENTS_LLM_KEY": "k",
@@ -349,6 +383,7 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"repos not list", map[string]string{"projects": "[{key: BAD, repos: a}]"}, "projects.0.repos: Input should be a valid list"},
 		{"repos blank entry", map[string]string{"projects": `[{key: BAD, repos: [""]}]`}, "projects.0.repos.0: Value error"},
 		{"exclude_repos not list", map[string]string{"exclude_repos": "x"}, "exclude_repos: Input should be a valid list"},
+		{"exclude_repos bad glob", map[string]string{"exclude_repos": `["a[", ok]`}, "exclude_repos.0: Value error, not a valid glob"},
 		{"bitbucket missing", map[string]string{"bitbucket": ""}, "bitbucket: Field required"},
 		{"bitbucket not mapping", map[string]string{"bitbucket": "x"}, "bitbucket: Input should be a valid dictionary"},
 		{"bitbucket unknown key", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot, token: x}"}, "bitbucket.token: Extra inputs"},

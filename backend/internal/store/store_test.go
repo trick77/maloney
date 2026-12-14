@@ -122,6 +122,12 @@ func TestSchemaConstraints(t *testing.T) {
 	mustFail("unknown scan status", `INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
 		VALUES ('a', 'P', 'r3', 'master', 'def', 'paused')`)
 	mustFail("negative next_index", `UPDATE scans SET next_index = -1 WHERE id = 1`)
+	var orderHash string
+	if err := db.QueryRow(`SELECT order_hash FROM scans WHERE id = 1`).Scan(&orderHash); err != nil || orderHash != "" {
+		t.Errorf("order_hash = %q, %v; want empty by default", orderHash, err)
+	}
+	mustExec(`UPDATE scans SET order_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' WHERE id = 1`)
+	mustFail("NULL order_hash", `UPDATE scans SET order_hash = NULL WHERE id = 1`)
 
 	mustExec(`INSERT INTO days (team_slug, day, scan_id) VALUES ('a', '2026-12-14', 1)`)
 	mustFail("day not YYYY-MM-DD", `INSERT INTO days (team_slug, day) VALUES ('a', '14.12.2026')`)

@@ -25,7 +25,6 @@ const (
 	ReasonEmpty      = "empty"
 	ReasonTooLarge   = "too_large"
 	ReasonUnreadable = "unreadable" // Read failed while ordering
-	ReasonNotUTF8    = "not_utf8"
 )
 
 // buildDirs are directory names whose whole subtree is skipped, at any depth.

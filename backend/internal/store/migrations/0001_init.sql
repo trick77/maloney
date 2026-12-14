@@ -44,6 +44,10 @@ CREATE TABLE scans (
     repo_profile    TEXT,
     next_index      INTEGER NOT NULL DEFAULT 0 CHECK (next_index >= 0),
     next_line       INTEGER NOT NULL DEFAULT 0,
+    -- The hash of the order the cursor counts in. The order also depends on
+    -- pattern tables in code, so a release can change it mid-scan: a scan
+    -- whose recomputed order hashes differently restarts from index 0.
+    order_hash      TEXT NOT NULL DEFAULT '',
     files_total     INTEGER NOT NULL DEFAULT 0,
     files_scanned   INTEGER NOT NULL DEFAULT 0,
     files_skipped   INTEGER NOT NULL DEFAULT 0,

@@ -45,8 +45,11 @@ type Day struct {
 // Scan is one scan of a repo at one commit, worked through in chunks;
 // NextIndex/NextLine is where the next chunk starts: the index of the file in
 // the scan order (entry points first, with the files they import, recomputed
-// from the tree at CommitID), then the line inside it. A repo over the clone
-// size limit gets a row closed at once with status too_large.
+// from the tree at CommitID), then the line inside it. OrderHash is the hash
+// of the order the cursor counts in; a scan whose recomputed order hashes
+// differently (a release changed the ordering rules) restarts from index 0.
+// A repo over the clone size limit gets a row closed at once with status
+// too_large.
 //
 // Table: scans
 type Scan struct {
@@ -63,6 +66,7 @@ type Scan struct {
 	RepoProfile    *string
 	NextIndex      int
 	NextLine       int
+	OrderHash      string
 	FilesTotal     int
 	FilesScanned   int
 	FilesSkipped   int

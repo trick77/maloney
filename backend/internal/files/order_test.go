@@ -519,6 +519,9 @@ func TestOrderDeterministic(t *testing.T) {
 				if !reflect.DeepEqual(got.Files, base.Files) || !reflect.DeepEqual(got.Skipped, base.Skipped) {
 					t.Errorf("order %q: plan differs:\n got %q\nwant %q", order, got.Paths(), base.Paths())
 				}
+				if got.Hash() != base.Hash() {
+					t.Errorf("order %q: hash %s, want %s", order, got.Hash(), base.Hash())
+				}
 				if !reflect.DeepEqual(src.Entries(), before) {
 					t.Error("entries changed")
 				}
@@ -551,11 +554,11 @@ func TestOrderSkipsByContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := plan.Paths(), []string{".github/workflows/ci.yaml", "Makefile", "a.go", "handwritten.go", "late.go"}; !slices.Equal(got, want) {
+	if got, want := plan.Paths(), []string{".github/workflows/ci.yaml", "Makefile", "a.go", "handwritten.go", "late.go", "latin1.java"}; !slices.Equal(got, want) {
 		t.Errorf("paths %q, want %q", got, want)
 	}
 	want := map[string]int{
-		ReasonBinary: 2, ReasonNotUTF8: 1, ReasonGenerated: 2, ReasonUnreadable: 1, ReasonNotRegular: 1,
+		ReasonBinary: 2, ReasonGenerated: 2, ReasonUnreadable: 1, ReasonNotRegular: 1,
 	}
 	if !maps.Equal(plan.SkippedByReason, want) {
 		t.Errorf("by reason %v, want %v", plan.SkippedByReason, want)

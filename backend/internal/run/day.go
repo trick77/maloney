@@ -23,8 +23,8 @@ const dayFailed = store.DayFailed
 // RunDay runs the team's scan day: older days still open finished as
 // interrupted, the day claimed on first call, the reports that never went
 // through retried, then the running scan resumed and repos tried in rotation
-// until the day's calls are used up or no repo is left, then finished with
-// the matching outcome. A finished
+// until the day's calls are used up, Scan.MaxReposPerDay repos got scan work
+// or no repo is left, then finished with the matching outcome. A finished
 // day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
@@ -81,6 +81,10 @@ type dayWork struct {
 	held  map[repoKey]bool
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
+	// scanned are the repos that got scan work today (work ran on their
+	// scan), held against Scan.MaxReposPerDay; seeded from the store, so a
+	// restart within the day counts them too. A repo only skipped is not.
+	scanned map[repoKey]bool
 	// worked is set once a scan made a call or ended today; failed counts
 	// the repos passed over on an error.
 	worked bool
@@ -111,9 +115,17 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 	if err != nil {
 		return "", fmt.Errorf("model client: %w", err)
 	}
-	w := &dayWork{r: r, team: team, day: day, bb: bb, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{}}
+	w := &dayWork{r: r, team: team, day: day, bb: bb, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{},
+		scanned: map[repoKey]bool{}}
 	if w.repos, err = w.listRepos(ctx); err != nil {
 		return "", err
+	}
+	done, err := store.DayRepos(ctx, r.d.DB, team.Slug, day)
+	if err != nil {
+		return "", err
+	}
+	for _, ref := range done {
+		w.scanned[keyOf(ref.Project, ref.Repo)] = true
 	}
 	refs := make([]store.RepoRef, 0, len(w.repos))
 	for _, c := range w.repos {
@@ -152,6 +164,11 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 				return dayFailed, nil
 			}
 			return store.DayNothingToScan, nil
+		}
+		// The running scan always goes on; a new one only while the day has
+		// a repo left: each scanned repo can open a report PR.
+		if len(w.scanned) >= r.d.Scan.MaxReposPerDay {
+			return store.DayRepoLimit, nil
 		}
 		w.tried[keyOf(c.ref.Project, c.ref.Repo)] = true
 		if err := w.start(ctx, c); err != nil {

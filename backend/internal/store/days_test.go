@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -77,5 +78,49 @@ func TestBudget(t *testing.T) {
 	}
 	if n, err := RemainingBudget(ctx, db, "a", "2026-12-14", 2); err != nil || n != 0 {
 		t.Errorf("overspent remaining = %d, %v; want 0", n, err)
+	}
+}
+
+// A day's repos: those with a call that day, any kind, and the day's scan's
+// repo, each once; another day's or team's do not count.
+func TestDayRepos(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	const day = "2026-12-14"
+	if _, _, err := ClaimDay(ctx, db, "a", day, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DayRepos(ctx, db, "a", day); err != nil || len(got) != 0 {
+		t.Fatalf("fresh day = %v, %v", got, err)
+	}
+	for _, s := range []CallSite{
+		{TeamSlug: "a", Project: "P", Repo: "r", Day: day, Kind: CallProfile},
+		{TeamSlug: "a", Project: "P", Repo: "r", Day: day, Kind: CallScan},
+		{TeamSlug: "a", Project: "P", Repo: "j", Day: day, Kind: CallJudge},
+		{TeamSlug: "a", Project: "P", Repo: "old", Day: "2026-12-13", Kind: CallScan},
+		{TeamSlug: "b", Project: "P", Repo: "other", Day: day, Kind: CallScan},
+	} {
+		if _, err := InsertCall(ctx, db, CallOf(s, llm.OutcomeOK, llm.CallCost{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := InsertScan(ctx, db, newScan("a", "quiet", "c1"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetDayScan(ctx, db, "a", day, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DayRepos(ctx, db, "a", day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repos []string
+	for _, r := range got {
+		repos = append(repos, r.Project+"/"+r.Repo)
+	}
+	slices.Sort(repos)
+	if want := []string{"P/j", "P/quiet", "P/r"}; !slices.Equal(repos, want) {
+		t.Errorf("day repos = %v, want %v", repos, want)
 	}
 }

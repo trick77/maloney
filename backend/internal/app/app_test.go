@@ -54,7 +54,7 @@ func team(slug, model string, projects ...config.ProjectScope) *config.Team {
 func testConfig(t *testing.T, teams ...*config.Team) *config.Config {
 	t.Helper()
 	return &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(),
-		Scan:  config.Scan{DayStartHour: 2, MaxCallsPerDay: 3, ChunkTokens: 1000, CloneMaxBytes: 1 << 20},
+		Scan:  config.Scan{DayStartHour: 2, MaxCallsPerDay: 3, MaxReposPerDay: 3, ChunkTokens: 1000, CloneMaxBytes: 1 << 20},
 		Teams: teams, Disabled: map[string]string{"old": "bitbucket.url: host required"}}
 }
 

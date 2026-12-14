@@ -14,7 +14,7 @@
   <div class="meta">
     <span>version <b>{{.Version}}</b></span>
     <span>next scan day <b title="{{.NextDay.Title}}">{{.NextDay.Text}}</b></span>
-    <span>{{.MaxCalls}} budget calls per team and day</span>
+    <span>{{.MaxCalls}} budget calls and {{.MaxRepos}} {{if eq .MaxRepos 1}}repository{{else}}repositories{{end}} per team and day</span>
   </div>
 </header>
 <main>

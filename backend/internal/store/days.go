@@ -13,6 +13,9 @@ import (
 const (
 	// DayBudgetSpent: the day's calls are used up.
 	DayBudgetSpent = "budget_spent"
+	// DayRepoLimit: the day's repos (config.Scan.MaxReposPerDay) got their
+	// scan work, calls left over.
+	DayRepoLimit = "repo_limit"
 	// DayNothingToScan: every repo was skipped (unchanged head, open report
 	// PR, excluded) before the budget ran out.
 	DayNothingToScan = "nothing_to_scan"
@@ -128,6 +131,31 @@ func BudgetCallsUsed(ctx context.Context, q Querier, team, day string) (int, err
 		return 0, fmt.Errorf("count budget calls: %w", err)
 	}
 	return n, nil
+}
+
+// DayRepos are the repos the team's scan day worked on: those with a model
+// call of the day, of any kind, and the repo of the day's last scan
+// (days.scan_id, set before its first call), which covers a scan that
+// completed without one. A restart counts them again from here.
+func DayRepos(ctx context.Context, q Querier, team, day string) ([]RepoRef, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT project_key, repo_slug FROM calls WHERE team_slug = ? AND day = ?
+		UNION
+		SELECT s.project_key, s.repo_slug FROM days d JOIN scans s ON s.id = d.scan_id
+		WHERE d.team_slug = ? AND d.day = ?`, team, day, team, day)
+	if err != nil {
+		return nil, fmt.Errorf("day repos: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RepoRef
+	for rows.Next() {
+		var project, repo string
+		if err := rows.Scan(&project, &repo); err != nil {
+			return nil, fmt.Errorf("day repos: %w", err)
+		}
+		out = append(out, RepoRef{Project: project, Repo: repo})
+	}
+	return out, rows.Err()
 }
 
 // RemainingBudget is maxCalls less BudgetCallsUsed, never below 0.

@@ -153,6 +153,7 @@ func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 	if err := store.SetDayScan(ctx, db, w.team.Slug, w.day, s.ID); err != nil {
 		return err
 	}
+	w.scanned[keyOf(s.Project, s.Repo)] = true
 	if s.RepoProfile == nil {
 		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
 		if err != nil || left == 0 {

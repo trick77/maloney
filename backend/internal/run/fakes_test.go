@@ -77,8 +77,9 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		model:    &fakeModel{},
 		reporter: &fakeReporter{db: db, reports: map[int64]int{}},
 		// Each fixture file (5 lines) costs about 8 under lineCount: one file
-		// per chunk.
-		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, ChunkTokens: 10},
+		// per chunk. Repos per day high enough for the tests that scan
+		// several in a day; the repo limit's tests set their own.
+		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, MaxReposPerDay: 10, ChunkTokens: 10},
 	}
 }
 

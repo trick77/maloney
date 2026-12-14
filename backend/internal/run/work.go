@@ -3,6 +3,7 @@ package run
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -236,11 +237,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day},
 			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
 		}, r.now()); err != nil {
-			if left, gerr := store.GetScan(ctx, db, s.ID); gerr == nil && left == nil {
-				// The scan's rows were purged: the rollback took the paid
-				// call's row with it, and the ledger keeps every call.
-				_, _ = store.InsertCall(ctx, db, call)
-			}
+			w.keepCalls(ctx, s.ID, call)
 			return err
 		}
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
@@ -296,6 +293,7 @@ func (w *dayWork) modelFailure(ctx context.Context, s *store.Scan, call store.Ca
 	if countsAsFailure(o, cause) {
 		var err error
 		if n, err = store.FailChunk(ctx, w.r.d.DB, s.ID, &call, w.r.now()); err != nil {
+			w.keepCalls(ctx, s.ID, call)
 			return 0, err
 		}
 	} else if _, err := store.InsertCall(ctx, w.r.d.DB, call); err != nil {
@@ -362,7 +360,18 @@ func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 		r.log.WarnContext(ctx, "profile_given_up", "project", s.Project, "repo", s.Repo, "scan", s.ID, "attempt", n)
 		return errModelFailed
 	}
-	tx, err := r.d.DB.BeginTx(ctx, nil)
+	if err := storeProfile(ctx, r.d.DB, s.ID, call, profile); err != nil {
+		w.keepCalls(ctx, s.ID, call)
+		return err
+	}
+	s.RepoProfile = &profile
+	return nil
+}
+
+// storeProfile stores the profile call's row and the scan's profile in one
+// transaction.
+func storeProfile(ctx context.Context, db *sql.DB, scanID int64, call store.Call, profile string) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -370,15 +379,27 @@ func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 		_ = tx.Rollback()
 		return err
 	}
-	if err := store.SetRepoProfile(ctx, tx, s.ID, profile); err != nil {
+	if err := store.SetRepoProfile(ctx, tx, scanID, profile); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	return tx.Commit()
+}
+
+// keepCalls records the calls on their own after the write that held them
+// failed because the scan's rows were purged meanwhile (its claim removed):
+// the rollback took the paid calls' rows with it, and the ledger keeps every
+// call. calls holds no key on scans, so the rows keep the purged scan's id.
+// When the scan is still there the failure was another, and nothing is
+// written.
+func (w *dayWork) keepCalls(ctx context.Context, scanID int64, calls ...store.Call) {
+	ctx = context.WithoutCancel(ctx)
+	if s, err := store.GetScan(ctx, w.r.d.DB, scanID); err != nil || s != nil {
+		return
 	}
-	s.RepoProfile = &profile
-	return nil
+	if err := store.InsertCalls(ctx, w.r.d.DB, calls); err != nil {
+		w.r.log.ErrorContext(ctx, "calls_lost", "scan", scanID, "calls", len(calls), logging.Err(err))
+	}
 }
 
 // marks matches an answer's kept findings against what the repo already
@@ -530,6 +551,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended 
 			Ecosystems: sr.plan.Ecosystems(candidateFiles(pending)), Budget: r.d.Scan.ChunkTokens})
 		if len(run.Calls) > 0 {
 			if err := store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf); err != nil {
+				w.keepCalls(ctx, s.ID, store.JudgeCalls(site, run)...)
 				return false, err
 			}
 		}

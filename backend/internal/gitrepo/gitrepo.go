@@ -360,6 +360,40 @@ func (c *Client) Remove(r Repo) error {
 	return nil
 }
 
+// Clones are the team's clones on disk, every <project>/<slug>.git under
+// its directory; none when it has none. Other entries are left out: Remove
+// could not name them.
+func (c *Client) Clones(team string) ([]Repo, error) {
+	if err := checkSegment(team); err != nil {
+		return nil, err
+	}
+	projects, err := os.ReadDir(filepath.Join(c.root, team))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list clones of %s: %w", team, err)
+	}
+	var out []Repo
+	for _, p := range projects {
+		if !p.IsDir() || checkSegment(p.Name()) != nil {
+			continue
+		}
+		repos, err := os.ReadDir(filepath.Join(c.root, team, p.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("list clones of %s: %w", team, err)
+		}
+		for _, r := range repos {
+			slug, ok := strings.CutSuffix(r.Name(), ".git")
+			if !r.IsDir() || !ok || checkSegment(slug) != nil {
+				continue
+			}
+			out = append(out, Repo{Team: team, Project: p.Name(), Slug: slug})
+		}
+	}
+	return out, nil
+}
+
 // baseConfig goes in front of every command. Nothing in it is secret, so it
 // can stand in argv: no hooks, no credential helper (the token is the only
 // credential), http(s) only, no redirect (the header would follow it to

@@ -1,0 +1,237 @@
+package report
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+const commit = "0123456789abcdef0123456789abcdef01234567"
+
+func sampleFinding() store.Finding {
+	f := finding(1, "src/main/java/app/UserRepository.java", "SQL injection in user lookup",
+		`String q = "SELECT * FROM users WHERE id = " + id;`)
+	f.Line, f.EndLine = 42, 44
+	f.Explanation = "The id request parameter is concatenated into the SQL string and run with Statement.executeQuery.\n" +
+		"No validation happens on the way from the controller."
+	f.Attack = "GET /users?id=1 OR 1=1 returns every user."
+	f.Proof = []string{`@GetMapping("/users")`, `return repo.find(request.getParameter("id"));`}
+	return f
+}
+
+func TestCommentGolden(t *testing.T) {
+	f := sampleFinding()
+	link := newFakeBB().BrowseURL("P", "r", f.File, commit, f.Line)
+	golden(t, "comment_de.golden", renderComment(config.DE, f, link, commit))
+	golden(t, "comment_en.golden", renderComment(config.EN, f, link, commit))
+}
+
+func TestPRDescriptionGolden(t *testing.T) {
+	marker := ".maloney/security-scan-2026-12-14-1.md"
+	for _, lang := range []config.Lang{config.DE, config.EN} {
+		got := prTitle(lang, "2026-12-14") + "\n\n" + prDescription(lang, 3, commit, marker) + "\n"
+		golden(t, "pr_"+string(lang)+".golden", got)
+	}
+	if got := prDescription(config.EN, 1, commit, marker); !strings.Contains(got, "1 critical finding in") {
+		t.Errorf("singular: %s", got)
+	}
+	if got := prDescription(config.DE, 1, commit, marker); !strings.Contains(got, "1 kritischen Befund ergeben") {
+		t.Errorf("Singular: %s", got)
+	}
+}
+
+func TestNoSharpS(t *testing.T) {
+	f := sampleFinding()
+	f.HasSecret = true
+	all := renderComment(config.DE, f, "u", commit) + prDescription(config.DE, 2, commit, "m") +
+		prTitle(config.DE, "d") + string(markerContent(config.DE, "d"))
+	if strings.ContainsRune(all, 'ß') {
+		t.Errorf("German text holds a sharp s:\n%s", all)
+	}
+}
+
+// Model text that tries to leave its place: a mention, links, an image, raw
+// HTML, block structure at line start, a fence in the evidence.
+func TestHostileTextIsInert(t *testing.T) {
+	f := sampleFinding()
+	f.Headline = "Fix now @admin\n# pwned [click](https://evil.test/a) ![x](http://evil.test/i.png)"
+	f.Explanation = strings.Join([]string{
+		"# Heading", "> quote", "- item", "+ item", "1. item", "2) item", "---", "===", "```", "~~~",
+		"    indented code", "<script>alert(1)</script> &amp; <img src=x>",
+		"cc @root and @\"Jane Doe\", see www.evil.test or mailto:x@evil.test",
+		"[ref]: https://evil.test", "| a | b |", "**bold** _em_ ~~strike~~ `code`",
+		"\u202Eevil\u202C",
+	}, "\n")
+	f.Attack = "<a href=\"https://evil.test\">here</a>"
+	f.Evidence = []string{"x := \"```\"", "````", "@admin [x](https://evil.test)"}
+	f.Proof = nil
+	got := renderComment(config.EN, f, "https://bb.test/link", commit)
+	golden(t, "comment_hostile.golden", got)
+
+	// Outside code, every '@' and URL sits in a code span, and the only link
+	// is ours.
+	prose := strings.Replace(outsideCode(got), "(<https://bb.test/link>)", "(OURS)", 1)
+	for _, bad := range []string{"@", "://", "www.", "\u202E"} {
+		if strings.Contains(prose, bad) {
+			t.Errorf("%q outside code in:\n%s", bad, prose)
+		}
+	}
+	// Raw HTML: every '<' escaped.
+	if strings.Contains(strings.ReplaceAll(prose, `\<`, ""), "<") {
+		t.Errorf("unescaped '<' outside code in:\n%s", prose)
+	}
+	if n := strings.Count(prose, "]("); n != 1 {
+		t.Errorf("%d link targets outside code, want only ours:\n%s", n, prose)
+	}
+	for _, line := range strings.Split(prose, "\n") {
+		for _, start := range []string{"#", ">", "- ", "+ ", "1. ", "2) ", "---", "===", "~~~", "    ", "["} {
+			if strings.HasPrefix(line, start) {
+				t.Errorf("line %q starts a block (%q)", line, start)
+			}
+		}
+	}
+	// The evidence fence is longer than the four-backtick line inside it.
+	if !strings.Contains(got, "\n`````\n") {
+		t.Errorf("evidence fence not longer than its content:\n%s", got)
+	}
+}
+
+// outsideCode is s with fenced blocks and code spans removed.
+func outsideCode(s string) string {
+	var out []string
+	fence := ""
+	for _, line := range strings.Split(s, "\n") {
+		if fence != "" {
+			if line == fence {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "```") && strings.Trim(line, "`") == "" {
+			fence = line
+			continue
+		}
+		out = append(out, stripSpans(line))
+	}
+	return strings.Join(out, "\n")
+}
+
+// stripSpans drops code spans from a line: a run of n backticks up to the
+// next run of exactly n, as CommonMark pairs them. An escaped backtick is
+// literal text.
+func stripSpans(line string) string {
+	var b strings.Builder
+	for i := 0; i < len(line); {
+		if line[i] == '\\' && i+1 < len(line) {
+			b.WriteString(line[i : i+2])
+			i += 2
+			continue
+		}
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(line) && line[i+n] == '`' {
+			n++
+		}
+		end := closingRun(line, i+n, n)
+		if end < 0 {
+			b.WriteString(line[i : i+n])
+			i += n
+			continue
+		}
+		i = end + n
+	}
+	return b.String()
+}
+
+func closingRun(line string, from, n int) int {
+	for j := from; j < len(line); {
+		if line[j] != '`' {
+			j++
+			continue
+		}
+		m := 0
+		for j+m < len(line) && line[j+m] == '`' {
+			m++
+		}
+		if m == n {
+			return j
+		}
+		j += m
+	}
+	return -1
+}
+
+func TestSecretMasked(t *testing.T) {
+	f := sampleFinding()
+	f.Category = "hardcoded_secret"
+	f.HasSecret = true
+	f.Evidence = []string{`    db.password = "Zx9!kQ2#pLm7"`, `-----BEGIN RSA PRIVATE KEY-----`, `AKIAABCDEFGHIJKLMNOP`} // ship:allow-secret: fake key shape
+	f.Proof = []string{`String token = "Zx9!kQ2#pLm7";`}
+	got := renderComment(config.DE, f, "u", commit)
+	for _, secret := range []string{"Zx9!kQ2#pLm7", "BEGIN RSA", "AKIA"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("secret %q in comment:\n%s", secret, got)
+		}
+	}
+	for _, kept := range []string{"    db.password = ****", "String token = ****", "\n****\n", "sind maskiert."} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("missing %q in:\n%s", kept, got)
+		}
+	}
+
+	// A proof line the scan's shapes call a secret is masked even when the
+	// evidence carries none: validation never looks at proof.
+	f = sampleFinding()
+	f.Proof = []string{`key := "ghp_abcdefghijklmnopqrstuvwxyz0123"`}
+	got = renderComment(config.EN, f, "u", commit)
+	if strings.Contains(got, "ghp_") || !strings.Contains(got, "key := ****") {
+		t.Errorf("proof secret not masked:\n%s", got)
+	}
+}
+
+func TestMaskLine(t *testing.T) {
+	cases := map[string]string{
+		`  apiKey: "x"`:            `  apiKey: ****`,
+		`password=hunter2`:         `password= ****`,
+		`AKIAABCDEFGHIJKLMNOP`:     `****`, // ship:allow-secret: fake key shape
+		`=leading`:                 `****`,
+		`String token = "abc";`:    `String token = ****`,
+		`final String pw := "abc"`: `final String pw := ****`,
+		`creds = {"u": "a"}`:       `creds = ****`,
+		// A literal before the separator: nothing is kept.
+		`login("admin", "hunter2", timeout=5)`:     `****`,
+		`if (pw.equals("hunter2")) { ok = true; }`: `****`,
+		`"sk-abcdefghijklmnopqrstuv": 1`:           `****`, // ship:allow-secret: fake key shape
+	}
+	for in, want := range cases {
+		if got := maskLine(in); got != want {
+			t.Errorf("maskLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIsMuteReply(t *testing.T) {
+	yes := []string{"false positive", "False Positive", "  false positive.  ", "FALSE POSITIVE.\n",
+		"Fehlalarm", "fehlalarm.", "\tFEHLALARM "}
+	no := []string{"", "false", "false  positive", "false positive!", "false positive..", "is this a false positive?",
+		"**false positive**", "`false positive`", "Fehlalarm, sorry", "false-positive", "kein Fehlalarm"}
+	for _, s := range yes {
+		if !IsMuteReply(s) {
+			t.Errorf("IsMuteReply(%q) = false", s)
+		}
+	}
+	for _, s := range no {
+		if IsMuteReply(s) {
+			t.Errorf("IsMuteReply(%q) = true", s)
+		}
+	}
+	if MutePhrase(config.DE) != MutePhraseDE || MutePhrase(config.EN) != MutePhraseEN || MutePhrase("") != MutePhraseDE {
+		t.Error("MutePhrase by language")
+	}
+}

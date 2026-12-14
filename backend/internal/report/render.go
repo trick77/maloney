@@ -1,0 +1,348 @@
+package report
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// The reply that mutes a finding: one fixed phrase per team language, as the
+// finding's comment and the PR description spell it. IsMuteReply accepts
+// either, whatever the team's language: a reviewer may answer in the other
+// one.
+const (
+	MutePhraseDE = "Fehlalarm"
+	MutePhraseEN = "false positive"
+)
+
+// MutePhrase is the phrase the comments of a team in lang ask for.
+func MutePhrase(lang config.Lang) string {
+	if lang == config.EN {
+		return MutePhraseEN
+	}
+	return MutePhraseDE
+}
+
+// IsMuteReply reports whether a reply's text is a mute phrase: either
+// language's, ignoring case, surrounding whitespace and one trailing period.
+// Nothing fuzzier: a reply that discusses whether the finding is a false
+// positive must not mute it.
+func IsMuteReply(text string) bool {
+	t := strings.TrimSpace(text)
+	t = strings.TrimSpace(strings.TrimSuffix(t, "."))
+	return strings.EqualFold(t, MutePhraseDE) || strings.EqualFold(t, MutePhraseEN)
+}
+
+// texts is one language's fixed wording of the PR and its comments.
+type texts struct {
+	title, category, file, line, lines, view, attack, evidence, proof, masked, mute string
+	description                                                                     string
+	marker                                                                          string
+}
+
+// textsOf is lang's wording; German unless the team writes English. German
+// texts: Swiss spelling (never the sharp s), no gender forms.
+func textsOf(lang config.Lang) texts {
+	if lang == config.EN {
+		return texts{
+			title:    "Security scan findings %s",
+			category: "Category",
+			file:     "File",
+			line:     "line %d",
+			lines:    "lines %d-%d",
+			view:     "view at commit %s",
+			attack:   "Attack",
+			evidence: "Evidence:",
+			proof:    "The judge confirmed the finding with these lines:",
+			masked:   "Lines that may hold a secret are masked.",
+			mute:     "False positive? Reply to this comment with exactly `%s` to mute the finding.",
+			description: "maloney's daily security scan found %d critical %s in this repository " +
+				"(scanned commit `%s`). Each finding is a comment on this pull request.\n\n" +
+				"False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
+				"and not reported again.\n\n" +
+				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
+				"it has no other effect on the code, and declining mutes nothing. Decline it once the " +
+				"findings are handled.",
+			marker: "# maloney security scan\n\n" +
+				"Report date: %s\n\n" +
+				"This file only gives the security scan's report pull request a change; the findings are " +
+				"comments on that pull request. Decline the pull request once they are handled; do not merge it.\n",
+		}
+	}
+	return texts{
+		title:    "Security-Scan-Befunde %s",
+		category: "Kategorie",
+		file:     "Datei",
+		line:     "Zeile %d",
+		lines:    "Zeilen %d-%d",
+		view:     "Ansicht im Commit %s",
+		attack:   "Angriff",
+		evidence: "Fundstelle:",
+		proof:    "Der Judge hat den Befund anhand dieser Zeilen bestätigt:",
+		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
+		mute:     "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet.",
+		description: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
+			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.\n\n" +
+			"Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
+			"stummgeschaltet und nicht mehr gemeldet.\n\n" +
+			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
+			"oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. " +
+			"Den Pull Request ablehnen, sobald die Befunde erledigt sind.",
+		marker: "# maloney Security-Scan\n\n" +
+			"Berichtsdatum: %s\n\n" +
+			"Diese Datei gibt dem Pull Request des Security-Scans nur eine Änderung; die Befunde sind " +
+			"Kommentare in diesem Pull Request. Den Pull Request ablehnen, sobald sie erledigt sind; nicht mergen.\n",
+	}
+}
+
+// findingsWord is "critical finding(s)" in lang, for n.
+func findingsWord(lang config.Lang, n int) string {
+	switch {
+	case lang == config.EN && n == 1:
+		return "finding"
+	case lang == config.EN:
+		return "findings"
+	case n == 1:
+		return "kritischen Befund"
+	}
+	return "kritische Befunde"
+}
+
+// prTitle is the report PR's title for the report day.
+func prTitle(lang config.Lang, date string) string {
+	return fmt.Sprintf(textsOf(lang).title, date)
+}
+
+// prDescription is the report PR's description: what it is, how to mute,
+// what merging or declining does. Counts only, never finding text.
+func prDescription(lang config.Lang, n int, commit, marker string) string {
+	return fmt.Sprintf(textsOf(lang).description, n, findingsWord(lang, n), shortSHA(commit), MutePhrase(lang), marker)
+}
+
+// markerContent is the marker file: fixed text, no finding details.
+func markerContent(lang config.Lang, date string) []byte {
+	return []byte(fmt.Sprintf(textsOf(lang).marker, date))
+}
+
+// renderComment is one finding's PR comment in lang. link is the file at
+// the scanned commit, commit that commit.
+//
+// The finding's texts come from a model that read untrusted repository
+// content, so none of it can leave the place it is put in:
+//   - prose (headline, explanation, attack) goes through prose: Markdown
+//     punctuation backslash-escaped, line-start block markers escaped, and
+//     every word that could be a mention or an autolink (an '@', "://",
+//     "www.") turned into a code span, where Bitbucket neither links nor
+//     mentions;
+//   - the category and the file are code spans;
+//   - evidence and proof lines are a fenced block whose fence is longer than
+//     any backtick run inside, so no line can close it; lines that may hold a
+//     secret are masked first (maskLine).
+func renderComment(lang config.Lang, f store.Finding, link, commit string) string {
+	tx := textsOf(lang)
+	var b strings.Builder
+	b.WriteString("**" + prose(strings.Join(strings.Fields(f.Headline), " ")) + "**\n\n")
+
+	where := fmt.Sprintf(tx.line, f.Line)
+	if f.EndLine > f.Line {
+		where = fmt.Sprintf(tx.lines, f.Line, f.EndLine)
+	}
+	b.WriteString(tx.category + ": " + codeSpan(f.Category) + "\n")
+	fmt.Fprintf(&b, "%s: %s, %s ([%s](<%s>))\n\n", tx.file, codeSpan(f.File), where,
+		fmt.Sprintf(tx.view, shortSHA(commit)), link)
+
+	if s := prose(f.Explanation); s != "" {
+		b.WriteString(s + "\n\n")
+	}
+	if s := prose(f.Attack); s != "" {
+		b.WriteString(tx.attack + ": " + s + "\n\n")
+	}
+
+	masked := false
+	block := func(label string, lines []string) {
+		var out []string
+		for _, l := range lines {
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			if f.HasSecret || scan.SecretLike(l) {
+				l, masked = maskLine(l), true
+			}
+			out = append(out, clean(l))
+		}
+		if len(out) == 0 {
+			return
+		}
+		body := strings.Join(out, "\n")
+		fence := strings.Repeat("`", max(3, longestRun(body, '`')+1))
+		b.WriteString(label + "\n\n" + fence + "\n" + body + "\n" + fence + "\n\n")
+	}
+	block(tx.evidence, f.Evidence)
+	// A critical verdict's reason is always "critical"; its proof is what
+	// the judge actually said.
+	block(tx.proof, f.Proof)
+	if masked {
+		b.WriteString(tx.masked + "\n\n")
+	}
+	b.WriteString(fmt.Sprintf(tx.mute, MutePhrase(lang)) + "\n")
+	return b.String()
+}
+
+// secretMask stands in for whatever a masked line held.
+const secretMask = "****"
+
+// plainKeyRE is the left side of an assignment that names a key and holds
+// no value: words, dots, dashes, spaces, the key optionally quoted. Anything
+// else (a call, a comparison, a list) may carry a literal before the
+// separator.
+var plainKeyRE = regexp.MustCompile(`^(?:["']?[A-Za-z_$][\w.$-]*["']?\s*)+$`)
+
+// maskLine keeps a line's indentation and its key (the plain part before the
+// first '=' or ':': password, apiKey, String token) and masks the rest. A
+// line with no separator or no plain key before it is masked whole: the
+// scan's secret shapes say a secret is there, not where.
+func maskLine(l string) string {
+	indent := l[:len(l)-len(strings.TrimLeftFunc(l, unicode.IsSpace))]
+	rest := l[len(indent):]
+	i := strings.IndexAny(rest, "=:")
+	if i <= 0 {
+		return indent + secretMask
+	}
+	key := rest[:i]
+	for i+1 < len(rest) && strings.IndexByte("=:", rest[i+1]) >= 0 {
+		i++ // ":=", "=="
+	}
+	if !plainKeyRE.MatchString(key) || scan.SecretLike(key) || len(key) > 80 {
+		return indent + secretMask
+	}
+	return indent + strings.TrimRight(rest[:i+1], " ") + " " + secretMask
+}
+
+// prose renders model text as inert Markdown: one output line per non-blank
+// input line (Bitbucket shows a single newline as a break), runs of blank
+// lines kept as one paragraph break.
+func prose(s string) string {
+	var out []string
+	blank := false
+	for _, line := range strings.Split(clean(s), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			blank = len(out) > 0
+			continue
+		}
+		if blank {
+			out = append(out, "")
+			blank = false
+		}
+		out = append(out, proseLine(line))
+	}
+	return strings.Join(out, "\n")
+}
+
+// proseLine escapes one trimmed line word by word.
+func proseLine(line string) string {
+	words := strings.Fields(line)
+	for i, w := range words {
+		if linkish(w) {
+			words[i] = codeSpan(w)
+			continue
+		}
+		words[i] = escapeInline(w)
+	}
+	out := strings.Join(words, " ")
+	// A line starting like a block (heading, quote, list, thematic break,
+	// setext underline, ordered item) gets its first character escaped;
+	// the inline escapes cover '#', '>', '*', '`' and '~' already.
+	if out != "" && strings.ContainsRune("-+=", rune(out[0])) {
+		out = `\` + out
+	}
+	if j := leadingDigits(out); j > 0 && j < len(out) && (out[j] == '.' || out[j] == ')') {
+		out = out[:j] + `\` + out[j:]
+	}
+	return out
+}
+
+// linkish is a word Bitbucket could turn into a mention or a link.
+func linkish(w string) bool {
+	lw := strings.ToLower(w)
+	return strings.Contains(w, "@") || strings.Contains(w, "://") || strings.Contains(lw, "www.") ||
+		strings.HasPrefix(lw, "mailto:")
+}
+
+// inlineSpecial are the characters that start Markdown inline structure
+// (emphasis, code, links and images by their brackets, raw HTML, entities,
+// tables, strikethrough) or a block at line start (heading, quote). A
+// parenthesis is no link without the brackets before it.
+const inlineSpecial = "\\`*_[]<>!&|~#"
+
+func escapeInline(w string) string {
+	var b strings.Builder
+	for _, r := range w {
+		if strings.ContainsRune(inlineSpecial, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func leadingDigits(s string) int {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i
+}
+
+// clean drops control and bidi-override characters (tabs and newlines
+// stay): they can hide or reorder what a reader sees.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case r == '\r':
+			return -1
+		case unicode.IsControl(r), r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069, r == 0x200E, r == 0x200F:
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// codeSpan is s as inline code, delimited by a backtick run longer than any
+// in s; newlines become spaces (a code span is one line).
+func codeSpan(s string) string {
+	s = strings.Join(strings.Fields(clean(s)), " ")
+	ticks := strings.Repeat("`", longestRun(s, '`')+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return ticks + s + ticks
+}
+
+// longestRun is the longest run of c in s.
+func longestRun(s string, c byte) int {
+	best, n := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			n++
+			best = max(best, n)
+		} else {
+			n = 0
+		}
+	}
+	return best
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}

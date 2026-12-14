@@ -116,9 +116,10 @@ func TestRestartMidDay(t *testing.T) {
 	}
 }
 
-// The branch moved under a running scan: it is abandoned and a new one starts
-// at the new head.
-func TestHeadMoved(t *testing.T) {
+// The branch moved under a running scan: the scan goes on at the commit it
+// started on, without a fetch or a second profile, and completes; the next
+// scan takes the new head.
+func TestHeadMovedScanFinishes(t *testing.T) {
 	e := newEnv(t, 2)
 	r := e.addRepo("PRJ", "a", goFiles(2))
 	tm := team("t1", whole("PRJ"))
@@ -127,6 +128,44 @@ func TestHeadMoved(t *testing.T) {
 	old := e.lastScan("t1", "PRJ", "a")
 	if old.Status != store.ScanRunning || old.NextIndex != 1 {
 		t.Fatalf("day 1 scan = %+v", old)
+	}
+	e.commit(r, "f03.go", vulnFile("f03"))
+
+	e.runDay(e.runner(), tm, day2)
+	scans := e.scans("t1")
+	if len(scans) != 1 {
+		t.Fatalf("scans = %+v, want the one scan only", scans)
+	}
+	if s := scans[0]; s.Status != store.ScanCompleted || s.CommitID != old.CommitID || s.FilesScanned != 2 {
+		t.Errorf("scan = %+v, want completed at %s over its 2 files", s, old.CommitID)
+	}
+	if n := e.model.calls(scan.ProfileSchemaName); n != 1 {
+		t.Errorf("profile calls = %d, want 1", n)
+	}
+	if got := e.reporter.counts(); got[old.ID] != 1 {
+		t.Errorf("reports = %v, want the scan reported", got)
+	}
+
+	e.runDay(e.runner(), tm, day3)
+	scans = e.scans("t1")
+	if len(scans) != 2 {
+		t.Fatalf("scans = %+v, want a new one at the new head", scans)
+	}
+	if n := scans[1]; n.Status != store.ScanRunning || n.CommitID != r.head || n.FilesTotal != 3 {
+		t.Errorf("new scan = %+v, want running at %s over 3 files", n, r.head)
+	}
+}
+
+// The clone lost the running scan's commit and the branch moved on: the
+// scan cannot go on and is replaced by one at the new head.
+func TestCloneGoneHeadMoved(t *testing.T) {
+	e := newEnv(t, 2)
+	r := e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	if err := e.git.Remove(gitrepo.Repo{Team: "t1", Project: "PRJ", Slug: "a"}); err != nil {
+		t.Fatal(err)
 	}
 	e.commit(r, "f03.go", vulnFile("f03"))
 

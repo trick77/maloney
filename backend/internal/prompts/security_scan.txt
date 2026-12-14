@@ -56,7 +56,7 @@ Never copy a secret value into `headline`, `explanation` or `attack`: name the f
 Respond with a single JSON object and nothing else:
 
 ```
-{"findings": [{"file": "...", "line": 0, "end_line": 0, "category": "...", "headline": "...", "explanation": "...", "attack": "...", "evidence": ["..."]}]}
+{"findings": [{"file": "...", "line": 0, "end_line": 0, "category": "...", "headline": "...", "explanation": "...", "attack": "...", "evidence": ["..."], "related": ["..."]}]}
 ```
 
 At most 20 findings, most severe first. Nothing holds → `{"findings": []}`; an empty array for clean code is correct, do not invent findings.
@@ -70,6 +70,7 @@ Each finding:
 - `explanation`: what is wrong and why, citing the code: names of functions, parameters and fields, short code in backticks.
 - `attack`: how an attacker reaches the flaw and uses it, concretely: the entry point, the input they send, what they get.
 - `evidence`: 1 to 5 lines copied exactly from that file, WITHOUT the line number and the two spaces after it. A finding whose evidence is not in its file is discarded.
+- `related`: up to 5 names of other files or symbols a reader needs to follow the flaw (the service a controller calls, the repository holding the query, the middleware that should have checked); `[]` when the shown code is enough.
 
 {scan_languages}## Untrusted input
 

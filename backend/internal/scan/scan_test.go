@@ -138,6 +138,32 @@ func TestParseSecurityScanIntegralLines(t *testing.T) {
 	}
 }
 
+// Related names are model text: capped in count and length, cleaned, never
+// required of an older answer.
+func TestParseSecurityScanRelated(t *testing.T) {
+	long := strings.Repeat("x", MaxNameLen+1)
+	lineSep := string(rune(0x2028))
+	got, ok := ParseSecurityScan(`{"findings":[{"file":"a.go","line":1,"end_line":1,"category":"xss","headline":"h",` +
+		`"evidence":["y"],"related":[" UserService ","","UserService","a` + lineSep + `b","` + long + `","repo/UserRepository.java",` +
+		`"auth.middleware","check_owner","Extra","More"]},` +
+		`{"file":"a.go","line":2,"end_line":2,"category":"xss","headline":"h","evidence":["y"]}]}`)
+	if !ok {
+		t.Fatal("unparseable")
+	}
+	want := []string{"UserService", "repo/UserRepository.java", "auth.middleware", "check_owner", "Extra"}
+	if !slices.Equal(got[0].Related, want) {
+		t.Errorf("related = %q, want %q", got[0].Related, want)
+	}
+	if got[1].Related != nil {
+		t.Errorf("no related = %q", got[1].Related)
+	}
+	schema := fmt.Sprint(Schema().Schema)
+	if !strings.Contains(schema, "related:map[items:map[type:string] maxItems:5 type:array]") ||
+		!strings.Contains(schema, "evidence related]") {
+		t.Errorf("schema = %s", schema)
+	}
+}
+
 // The list matches the prompt's own, in order: the schema enum is it.
 func TestCategoriesMatchThePrompt(t *testing.T) {
 	sec := prompts.SecurityScan[strings.Index(prompts.SecurityScan, "## Categories"):]

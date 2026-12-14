@@ -137,6 +137,21 @@ func (c *Client) CommentURL(project, repo string, prID, commentID int) string {
 	return u.String()
 }
 
+// PRURL is a pull request's overview page on the Bitbucket at baseURL,
+// built like the client's links (url.URL escapes each segment), without a
+// client or a token; "" when baseURL is no absolute URL. Userinfo, query
+// and fragment of baseURL are dropped.
+func PRURL(baseURL, project, repo string, id int) string {
+	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+	u.Path += fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
+	u.RawPath = ""
+	return u.String()
+}
+
 // CommitURL is one commit's page in its repository.
 func (c *Client) CommitURL(project, repo, commit string) string {
 	u := *c.base

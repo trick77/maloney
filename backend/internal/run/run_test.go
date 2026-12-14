@@ -522,19 +522,157 @@ func TestReporterOncePerScanErrorNotFatal(t *testing.T) {
 	tm := team("t1", whole("PRJ"))
 
 	e.runDay(e.runner(), tm, day1)
-	e.runDay(e.runner(), tm, day2)
 	scans := e.scans("t1")
 	if len(scans) != 2 {
 		t.Fatalf("scans = %+v", scans)
 	}
-	got := e.reporter.counts()
-	for _, s := range scans {
-		if s.Status != store.ScanCompleted || got[s.ID] != 1 {
-			t.Errorf("scan %d %s: reported %d times, want completed and once", s.ID, s.Status, got[s.ID])
+	reports := func(want int, reported bool) {
+		t.Helper()
+		got := e.reporter.counts()
+		for _, s := range e.scans("t1") {
+			if s.Status != store.ScanCompleted || got[s.ID] != want || (s.ReportedAt != nil) != reported {
+				t.Errorf("scan %d %s: reported %d times, reported_at %v; want completed, %d, %v",
+					s.ID, s.Status, got[s.ID], s.ReportedAt, want, reported)
+			}
 		}
 	}
+	reports(1, false)
 	if o := e.dayOutcome("t1", day1); o != store.DayNothingToScan {
 		t.Errorf("outcome = %q, want the day to go on past the failed report", o)
+	}
+
+	// Each later day retries the failed reports first, until one goes
+	// through; then never again.
+	e.runDay(e.runner(), tm, day2)
+	reports(2, false)
+	e.reporter.mu.Lock()
+	e.reporter.err = nil
+	e.reporter.mu.Unlock()
+	e.runDay(e.runner(), tm, day3)
+	reports(3, true)
+	e.runDay(e.runner(), tm, "2026-12-17")
+	reports(3, true)
+	if n := len(e.scans("t1")); n != 2 {
+		t.Errorf("scans = %d, want no new scan: the heads did not move", n)
+	}
+}
+
+// A report that went through but left a finding unposted is not settled:
+// the scan is retried.
+func TestPartialReportRetried(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.model.critical = true
+	r := e.runner()
+	r.d.Reporter = &skipMarks{fakeReporter: e.reporter}
+
+	e.runDay(r, tm, day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
+		t.Fatalf("a = %+v, want completed and not reported", a)
+	}
+	if fs, err := store.UnreportedCritical(t.Context(), e.db, a.ID); err != nil || len(fs) != 1 {
+		t.Fatalf("a's findings to post = %d, %v; want the critical one", len(fs), err)
+	}
+	e.runDay(r, tm, day2)
+	if got := e.reporter.counts()[a.ID]; got != 2 {
+		t.Errorf("reports of a = %d, want the retry", got)
+	}
+
+	// The real reporter posts it: settled, no retry after.
+	r.d.Reporter = e.reporter
+	e.runDay(r, tm, day3)
+	e.runDay(r, tm, "2026-12-17")
+	if got := e.reporter.counts()[a.ID]; got != 3 {
+		t.Errorf("reports of a = %d, want one more, then none", got)
+	}
+	if a = e.lastScan("t1", "PRJ", "a"); a.ReportedAt == nil {
+		t.Error("a not marked reported")
+	}
+}
+
+// skipMarks is a Reporter that answers nil and posts nothing.
+type skipMarks struct{ *fakeReporter }
+
+func (s *skipMarks) Report(_ context.Context, _ *config.Team, scanID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reports[scanID]++
+	return nil
+}
+
+// Files that need no call (here every line is over a chunk budget too small
+// for any) still move the cursor and count: the completed scan has every
+// file counted, and no scan call was made.
+func TestTrailingSkipsCounted(t *testing.T) {
+	e := newEnv(t, 10)
+	e.scan.ChunkTokens = 3 // a heading and one rendered line cost 4
+	e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted {
+		t.Fatalf("a = %+v, want completed", a)
+	}
+	if a.FilesScanned+a.FilesSkipped != a.FilesTotal || a.FilesSkipped != 2 || a.NextIndex != a.FilesTotal {
+		t.Errorf("a: scanned %d + skipped %d of %d, next %d; want every file counted",
+			a.FilesScanned, a.FilesSkipped, a.FilesTotal, a.NextIndex)
+	}
+	if n := e.model.calls(scan.SchemaName); n != 0 {
+		t.Errorf("scan calls = %d, want none", n)
+	}
+}
+
+// A completed scan has every file of its order counted, scanned or skipped.
+func TestCompletedScanCountsEveryFile(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(3))
+	e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted || a.FilesScanned+a.FilesSkipped != a.FilesTotal || a.FilesTotal != 3 {
+		t.Errorf("a = %+v, want completed with 3 files counted", a)
+	}
+}
+
+// A day a shutdown left open is finished as interrupted when a later day
+// starts; its running scan goes on in the later day.
+func TestStaleDayInterrupted(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	if _, _, err := store.ClaimDay(t.Context(), e.db, "t1", day1, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.runDay(e.runner(), tm, day2)
+	if got := e.dayOutcome("t1", day1); got != store.DayInterrupted {
+		t.Errorf("day 1 = %q, want %q", got, store.DayInterrupted)
+	}
+	if got := e.dayOutcome("t1", day2); got != store.DayNothingToScan {
+		t.Errorf("day 2 = %q, want %q", got, store.DayNothingToScan)
+	}
+}
+
+// The runner keeps the day's repo list for the status page: exclusions
+// applied, nothing before the first day.
+func TestKnownRepos(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.addRepo("PRJ", "a-infra", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	r := e.runner()
+	if got := r.Repos("t1"); got != nil {
+		t.Errorf("before a day = %v", got)
+	}
+	e.runDay(r, tm, day1)
+	got := r.Repos("t1")
+	if len(got) != 1 || got[0] != (store.RepoRef{Project: "PRJ", Repo: "a"}) {
+		t.Errorf("repos = %v, want PRJ/a only", got)
+	}
+	got[0].Repo = "changed"
+	if r.Repos("t1")[0].Repo != "a" {
+		t.Error("Repos hands out its own slice")
 	}
 }
 

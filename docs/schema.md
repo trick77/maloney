@@ -257,6 +257,7 @@ Go types:
 | `started_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `updated_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `finished_at` | TEXT | yes |  |  |
+| `reported_at` | TEXT | yes |  |  |
 
 Indexes:
 
@@ -407,5 +408,6 @@ erDiagram
         TEXT started_at
         TEXT updated_at
         TEXT finished_at
+        TEXT reported_at
     }
 ```

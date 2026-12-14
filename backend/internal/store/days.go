@@ -18,7 +18,25 @@ const (
 	DayNothingToScan = "nothing_to_scan"
 	// DayFailed: the day ended on an error (Bitbucket, git, the store).
 	DayFailed = "failed"
+	// DayInterrupted: the day was still open when a later one started (a
+	// shutdown outlasted the next day's start); its running scan, if any,
+	// goes on in the later day.
+	DayInterrupted = "interrupted"
 )
+
+// FinishDaysBefore finishes every open day of the team older than day with
+// outcome at now, and returns how many it finished. Days compare as text:
+// 'YYYY-MM-DD' sorts as dates do.
+func FinishDaysBefore(ctx context.Context, q Querier, team, day, outcome string, now time.Time) (int, error) {
+	res, err := q.ExecContext(ctx, `
+		UPDATE days SET finished_at = ?, outcome = ? WHERE team_slug = ? AND day < ? AND finished_at IS NULL`,
+		formatTime(now), outcome, team, day)
+	if err != nil {
+		return 0, fmt.Errorf("finish days before %s: %w", day, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
 
 // ClaimDay is the team's row for the scan day, written by the first call
 // of the day (claimed_at = now); created is true for that call only.

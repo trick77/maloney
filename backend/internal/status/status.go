@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/trick77/ship/kit/httpx"
 
+	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -53,6 +53,10 @@ type Deps struct {
 	Version  string
 	// Now is the clock; times show in its location (time.Now: TZ).
 	Now func() time.Time
+	// Repos are the team's known repos (run.Runner.Repos: the list its
+	// latest scan day made); one without a scan shows as not scanned yet.
+	// Nil shows the scanned repos only.
+	Repos func(team string) []store.RepoRef
 }
 
 //go:embed page.html
@@ -236,8 +240,19 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 		if err != nil {
 			return nil, err
 		}
+		scanned := map[store.RepoRef]bool{}
 		for _, rs := range repos {
 			tv.Repos = append(tv.Repos, repoRow(rs, t.Bitbucket.BaseURL, now))
+			scanned[repoKey(rs.Project, rs.Repo)] = true
+		}
+		if d.Repos != nil {
+			for _, ref := range d.Repos(t.Slug) {
+				if k := repoKey(ref.Project, ref.Repo); !scanned[k] {
+					scanned[k] = true
+					tv.Repos = append(tv.Repos, repoView{Project: ref.Project, Repo: ref.Repo,
+						State: cell{Text: "not scanned yet", Class: "off", Title: "held by the team, no scan so far"}})
+				}
+			}
 		}
 		v.Teams = append(v.Teams, tv)
 	}
@@ -250,6 +265,12 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 		v.Teams = append(v.Teams, teamView{Slug: s, Disabled: true, Reason: d.Disabled[s]})
 	}
 	return v, nil
+}
+
+// repoKey is a repo as compared: project key upper case, slug lower case,
+// as Bitbucket compares both.
+func repoKey(project, repo string) store.RepoRef {
+	return store.RepoRef{Project: strings.ToUpper(project), Repo: strings.ToLower(repo)}
 }
 
 func language(l config.Lang) string {
@@ -306,6 +327,9 @@ func outcome(d store.DayStatus) cell {
 		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
 	case store.DayFailed:
 		return cell{Text: "failed", Class: "bad", Title: "the day ended on an error; the log says which"}
+	case store.DayInterrupted:
+		return cell{Text: "interrupted", Class: "warn",
+			Title: "still open when the next day started (a shutdown); its scan went on the next day"}
 	}
 	return cell{Text: *d.Outcome}
 }
@@ -353,7 +377,7 @@ func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
 	if p := rs.LivePR; p != nil {
 		v.PR = prView{Text: "opening"}
 		if p.PRID != nil {
-			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: prURL(baseURL, rs.Project, rs.Repo, *p.PRID)}
+			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: bitbucket.PRURL(baseURL, rs.Project, rs.Repo, *p.PRID)}
 		}
 	}
 	return v
@@ -367,6 +391,8 @@ func endReason(r string) string {
 		return "too many failures in a row"
 	case store.EndRepoGone:
 		return "the repository is gone"
+	case store.EndBranchGone:
+		return "the branch is gone"
 	case store.EndTooLarge:
 		return "over the clone size limit"
 	}
@@ -393,20 +419,6 @@ func counts(by map[string]int) []countView {
 		}
 	}
 	return out
-}
-
-// prURL is the PR's overview page on Bitbucket, built like the bitbucket
-// package's links (url.URL escapes each segment); "" when the base does not
-// parse.
-func prURL(base, project, repo string, id int) string {
-	u, err := url.Parse(strings.TrimSuffix(base, "/"))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	u.User, u.RawQuery, u.Fragment = nil, "", ""
-	u.Path += fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
-	u.RawPath = ""
-	return u.String()
 }
 
 func shortSHA(s string) string {

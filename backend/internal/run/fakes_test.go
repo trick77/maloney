@@ -75,7 +75,7 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		clock:    &fakeClock{now: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)},
 		bb:       &fakeBB{repos: map[repoKey]*fakeRepo{}, projects: map[string][]*fakeRepo{}},
 		model:    &fakeModel{},
-		reporter: &fakeReporter{reports: map[int64]int{}},
+		reporter: &fakeReporter{db: db, reports: map[int64]int{}},
 		// Each fixture file (5 lines) costs about 8 under lineCount: one file
 		// per chunk.
 		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, ChunkTokens: 10},
@@ -325,6 +325,9 @@ type fakeModel struct {
 	failJudges int
 	// onScan runs before the n-th scan call (1-based) answers.
 	onScan func(n int)
+	// critical makes the judge rate every candidate critical, its evidence
+	// as proof; else not critical.
+	critical bool
 }
 
 var (
@@ -374,8 +377,14 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		for _, line := range strings.Split(user, "\n") {
 			if g := idField.FindStringSubmatch(line); g != nil {
 				id, _ := strconv.Atoi(g[1])
-				verdicts = append(verdicts, map[string]any{"id": id, "verdict": scan.VerdictNotCritical,
-					"reason": "limited_impact", "proof": []string{}})
+				v := map[string]any{"id": id, "verdict": scan.VerdictNotCritical, "reason": "limited_impact",
+					"proof": []string{}}
+				var cand struct{ Evidence []string }
+				if m.critical && json.Unmarshal([]byte(line), &cand) == nil {
+					v = map[string]any{"id": id, "verdict": scan.VerdictCritical, "reason": "critical",
+						"proof": cand.Evidence}
+				}
+				verdicts = append(verdicts, v)
 			}
 		}
 		return mustJSON(map[string]any{"verdicts": verdicts, "needs": []any{}}), cost, llm.OutcomeOK, nil
@@ -442,17 +451,32 @@ func mustJSON(v any) string {
 
 // --- fake reporter ---------------------------------------------------------
 
+// fakeReporter counts its calls; one that succeeds marks the scan's findings
+// to post reported, as report.Report does, so the runner sees it settled.
 type fakeReporter struct {
 	mu      sync.Mutex
+	db      *sql.DB
 	reports map[int64]int
 	err     error
 }
 
-func (f *fakeReporter) Report(_ context.Context, _ *config.Team, scanID int64) error {
+func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reports[scanID]++
-	return f.err
+	if f.err != nil {
+		return f.err
+	}
+	fs, err := store.UnreportedCritical(ctx, f.db, scanID)
+	if err != nil {
+		return err
+	}
+	for _, fd := range fs {
+		if err := store.MarkReported(ctx, f.db, fd.ID, 0, fd.ID, time.Unix(0, 0)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *fakeReporter) counts() map[int64]int {

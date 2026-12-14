@@ -50,6 +50,8 @@ const (
 	EndTooLarge = "too_large"
 	// EndRepoGone: the repo is no longer held or no longer on Bitbucket.
 	EndRepoGone = "repo_gone"
+	// EndBranchGone: the scanned branch is no longer on Bitbucket.
+	EndBranchGone = "branch_gone"
 )
 
 // InsertScan starts a running scan at cursor 0 (started_at = updated_at =
@@ -175,19 +177,89 @@ func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (
 		if ids, err = insertAnswer(ctx, tx, w.Site, w.Answer, w.Marks); err != nil {
 			return err
 		}
-		return execOne(ctx, tx, fmt.Sprintf("advance scan %d", w.Site.ScanID), `
-			UPDATE scans SET
-			       next_index = CASE WHEN ? THEN files_total ELSE ? END,
-			       next_line = CASE WHEN ? THEN 0 ELSE ? END,
-			       files_scanned = files_scanned + ?, files_skipped = files_skipped + ?,
-			       failed_attempts = 0, updated_at = ?
-			WHERE id = ? AND status = ?`,
-			w.Done, w.Next.Index, w.Done, w.Next.Line, w.Scanned, w.Skipped, formatTime(now), w.Site.ScanID, ScanRunning)
+		return advance(ctx, tx, w.Site.ScanID, Advance{Next: w.Next, Done: w.Done, Scanned: w.Scanned, Skipped: w.Skipped}, now)
 	})
 	if err != nil {
 		return AnswerIDs{}, err
 	}
 	return ids, nil
+}
+
+// Advance is a cursor move without a model call: a chunk that held only
+// skipped (binary, too large, gone) or empty files. Fields as in ChunkWrite.
+type Advance struct {
+	Next    chunk.Cursor
+	Done    bool
+	Scanned int
+	Skipped int
+}
+
+// AdvanceCursor moves a running scan's cursor past files that needed no
+// call, adding them to the file counters, failed_attempts reset to 0 as
+// CommitChunk does. No call row is written. ErrNotFound when the scan is not
+// running.
+func AdvanceCursor(ctx context.Context, q Querier, scanID int64, a Advance, now time.Time) error {
+	return advance(ctx, q, scanID, a, now)
+}
+
+func advance(ctx context.Context, q Querier, scanID int64, a Advance, now time.Time) error {
+	return execOne(ctx, q, fmt.Sprintf("advance scan %d", scanID), `
+		UPDATE scans SET
+		       next_index = CASE WHEN ? THEN files_total ELSE ? END,
+		       next_line = CASE WHEN ? THEN 0 ELSE ? END,
+		       files_scanned = files_scanned + ?, files_skipped = files_skipped + ?,
+		       failed_attempts = 0, updated_at = ?
+		WHERE id = ? AND status = ?`,
+		a.Done, a.Next.Index, a.Done, a.Next.Line, a.Scanned, a.Skipped, formatTime(now), scanID, ScanRunning)
+}
+
+// MarkScanReported records that the completed scan's report went through
+// (reported_at = now), when ReportSettled says so; the runner no longer
+// retries it. ErrNotFound when the scan is not completed.
+func MarkScanReported(ctx context.Context, q Querier, scanID int64, now time.Time) error {
+	return execOne(ctx, q, fmt.Sprintf("mark scan %d reported", scanID),
+		`UPDATE scans SET reported_at = ? WHERE id = ? AND status = ?`, formatTime(now), scanID, ScanCompleted)
+}
+
+// ReportSettled reports whether every finding the scan has to post
+// (UnreportedCritical) was posted at least once: none is left that never
+// was. A finding posted in a PR that closed since counts as posted; it is
+// the next scan's to report again, not a retry's.
+func ReportSettled(ctx context.Context, q Querier, scanID int64) (bool, error) {
+	fs, err := UnreportedCritical(ctx, q, scanID)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range fs {
+		if f.ReportedAt == nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// UnreportedScans are the team's completed scans whose report never went
+// through (reported_at NULL), oldest first, only the newest completed scan of
+// each repo: an older one's critical findings come back as repeats in the
+// newer one, which reports them.
+func UnreportedScans(ctx context.Context, q Querier, team string) ([]Scan, error) {
+	rows, err := q.QueryContext(ctx, scanSelect+`
+		WHERE id IN (SELECT max(id) FROM scans WHERE team_slug = ? AND status = ? GROUP BY project_key, repo_slug)
+		  AND reported_at IS NULL
+		ORDER BY id`, team, ScanCompleted)
+	if err != nil {
+		return nil, fmt.Errorf("unreported scans: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Scan
+	for rows.Next() {
+		s, err := readScan(rows)
+		if err != nil {
+			return nil, fmt.Errorf("unreported scans: %w", err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // FailChunk records a failure at the cursor in one transaction: the failed
@@ -221,7 +293,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
 	       next_index, next_line, order_hash, files_total, files_scanned, files_skipped, failed_attempts,
-	       started_at, updated_at, finished_at
+	       started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -229,13 +301,16 @@ type rowScanner interface{ Scan(dest ...any) error }
 func readScan(r rowScanner) (Scan, error) {
 	var s Scan
 	var started, updated string
-	var finished *string
+	var finished, reported *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
 		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesScanned, &s.FilesSkipped,
-		&s.FailedAttempts, &started, &updated, &finished); err != nil {
+		&s.FailedAttempts, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
 	}
 	var err error
+	if s.ReportedAt, err = parseTimePtr("reported_at", reported); err != nil {
+		return Scan{}, err
+	}
 	if s.StartedAt, err = parseTime("started_at", started); err != nil {
 		return Scan{}, err
 	}

@@ -74,6 +74,9 @@ type Scan struct {
 	StartedAt      time.Time
 	UpdatedAt      time.Time
 	FinishedAt     *time.Time
+	// ReportedAt is set once the completed scan's report posted every
+	// critical finding; nil on a completed scan means the report is retried.
+	ReportedAt *time.Time
 }
 
 // Call is one model call (profile, scan or judge), the only ledger of the

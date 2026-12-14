@@ -20,10 +20,6 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// EndBranchGone is a running scan ended because its branch is no longer on
-// Bitbucket (scans.end_reason has no CHECK; store names the others).
-const EndBranchGone = "branch_gone"
-
 // MaxFailures is the failures in a row at one cursor (failed model calls,
 // clone or read failures) that abandon a scan with EndTooManyFailures.
 const MaxFailures = 3
@@ -70,7 +66,7 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		return fmt.Errorf("branch head %s/%s: %w", s.Project, s.Repo, err)
 	}
 	if !found {
-		return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
 	}
 	if head != s.CommitID {
 		return w.replace(ctx, s, repo, info.CloneURL, head)
@@ -81,7 +77,7 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		case errors.Is(err, gitrepo.ErrTooLarge):
 			return w.endScan(ctx, s, repo, store.ScanTooLarge, store.EndTooLarge)
 		case errors.Is(err, gitrepo.ErrBranchNotFound):
-			return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+			return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
 		case err != nil:
 			return w.gitFailure(ctx, s, repo, "fetch", err)
 		case commit != s.CommitID:
@@ -122,7 +118,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 		}
 		return w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Branch: s.Branch, CommitID: head})
 	case errors.Is(err, gitrepo.ErrBranchNotFound):
-		return w.endScan(ctx, s, repo, store.ScanAbandoned, EndBranchGone)
+		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
 	case err != nil:
 		return w.gitFailure(ctx, s, repo, "fetch", err)
 	}
@@ -190,8 +186,12 @@ func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 			return w.gitFailure(ctx, s, sr.repo, "read", err)
 		}
 		if len(ch.Files) == 0 {
-			// Only skipped files were left: nothing to ask about, and
-			// CommitChunk takes a call row. Their skips go uncounted.
+			// Only skipped or empty files: nothing to ask about, so the
+			// cursor and the counters move without a call row.
+			if err := store.AdvanceCursor(ctx, db, s.ID, store.Advance{Next: ch.Next, Done: ch.Done,
+				Scanned: ch.Scanned, Skipped: len(ch.Skipped)}, r.now()); err != nil {
+				return err
+			}
 			if ch.Done {
 				return w.complete(ctx, sr)
 			}
@@ -381,17 +381,59 @@ func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
 	}
 	w.worked = true
 	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-	var reportErr error
-	if r.d.Reporter != nil {
-		reportErr = r.d.Reporter.Report(ctx, w.team, s.ID)
-	}
 	sr.close()
 	w.removeClone(ctx, sr.repo)
-	if reportErr != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	return w.report(ctx, s)
+}
+
+// report hands a completed scan to the Reporter and records it reported
+// once every finding it had to post was posted (store.ReportSettled). A
+// failed or partial report is logged and left for the retry at the start of
+// a later day (retryReports); it never fails the day.
+func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
+	r := w.r
+	if r.d.Reporter == nil {
+		return nil
+	}
+	err := r.d.Reporter.Report(ctx, w.team, s.ID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		r.log.ErrorContext(ctx, "report_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, logging.Err(err))
+		return nil
+	}
+	settled, err := store.ReportSettled(ctx, r.d.DB, s.ID)
+	if err != nil {
+		return err
+	}
+	if !settled {
+		r.log.WarnContext(ctx, "report_incomplete", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+		return nil
+	}
+	return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+}
+
+// retryReports reports again the team's completed scans whose report never
+// went through, on repos the team still holds. Report is idempotent per
+// finding, so a report that got halfway posts only the rest.
+func (w *dayWork) retryReports(ctx context.Context) error {
+	if w.r.d.Reporter == nil {
+		return nil
+	}
+	scans, err := store.UnreportedScans(ctx, w.r.d.DB, w.team.Slug)
+	if err != nil {
+		return err
+	}
+	for i := range scans {
+		s := &scans[i]
+		if !w.held[keyOf(s.Project, s.Repo)] {
+			continue
 		}
-		r.log.ErrorContext(ctx, "report_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, logging.Err(reportErr))
+		w.r.log.InfoContext(ctx, "report_retried", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+		if err := w.report(ctx, s); err != nil {
+			return err
+		}
 	}
 	return nil
 }

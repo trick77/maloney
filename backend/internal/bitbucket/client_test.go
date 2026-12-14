@@ -156,6 +156,19 @@ func TestCommentURL(t *testing.T) {
 	}
 }
 
+func TestPRURL(t *testing.T) {
+	for _, tc := range []struct{ base, want string }{
+		{"https://bb.example/ctx/", "https://bb.example/ctx/projects/P/repos/a%20b/pull-requests/7/overview"},
+		{"https://u:p@bb.example?x=1#f", "https://bb.example/projects/P/repos/a%20b/pull-requests/7/overview"},
+		{"not a url", ""},
+		{"://", ""},
+	} {
+		if got := PRURL(tc.base, "P", "a b", 7); got != tc.want {
+			t.Errorf("PRURL(%q) = %q, want %q", tc.base, got, tc.want)
+		}
+	}
+}
+
 func TestCommitURL(t *testing.T) {
 	_, c := newFake(t, jsonReply(200, `{}`))
 	if got := c.CommitURL("PROJ", "my repo", "abc"); got != c.base.String()+"/projects/PROJ/repos/my%20repo/commits/abc" {

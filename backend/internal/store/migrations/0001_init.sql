@@ -215,3 +215,27 @@ CREATE TABLE notices (
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (team_slug, project_key, repo_slug, pr_id, root_comment_id)
 ) STRICT;
+
+-- Projects and repos a team claimed through POST /onboard, on top of the
+-- projects its teams.yaml block lists. server is the team's bitbucket.url at
+-- claim time: a project key is unique per Bitbucket server only. repo_slug ''
+-- is the whole project (one project webhook), so the unique index covers it
+-- too (NULLs would never collide). claimed_by is who claimed it
+-- ('team:<slug>').
+CREATE TABLE claims (
+    id          INTEGER PRIMARY KEY,
+    team_slug   TEXT NOT NULL,
+    server      TEXT NOT NULL CHECK (server <> ''),
+    project_key TEXT NOT NULL CHECK (project_key <> ''),
+    repo_slug   TEXT NOT NULL DEFAULT '',
+    claimed_by  TEXT NOT NULL,
+    claimed_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+-- A project or a repo has one holder per server. Project keys compare
+-- case-insensitively, as Bitbucket's do. The overlap the index cannot
+-- express, a whole project against another team's repo claims on it (and the
+-- reverse), is checked inside the write transaction (BEGIN IMMEDIATE, the
+-- driver's default), which serializes concurrent claims.
+CREATE UNIQUE INDEX claims_target_idx ON claims (server, project_key COLLATE NOCASE, repo_slug);
+CREATE INDEX claims_team_idx ON claims (team_slug);

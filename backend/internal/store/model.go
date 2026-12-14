@@ -204,3 +204,18 @@ type Notice struct {
 	RootCommentID int64
 	CreatedAt     time.Time
 }
+
+// Claim is a project (Repo "") or a repo a team claimed through POST
+// /onboard on top of its teams.yaml projects. Server is the team's Bitbucket
+// base URL when it claimed: a project key is unique per server only.
+//
+// Table: claims
+type Claim struct {
+	ID        int64
+	TeamSlug  string
+	Server    string
+	Project   string
+	Repo      string
+	ClaimedBy string
+	ClaimedAt time.Time
+}

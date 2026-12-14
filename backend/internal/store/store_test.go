@@ -182,4 +182,13 @@ func TestSchemaConstraints(t *testing.T) {
 		VALUES ('a', 'P', 'r', 1, 10)`)
 	mustFail("second notice in a thread", `INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id)
 		VALUES ('a', 'P', 'r', 1, 10)`)
+
+	insertClaim := `INSERT INTO claims (team_slug, server, project_key, repo_slug, claimed_by) VALUES (?, ?, ?, ?, 'x')`
+	mustExec(insertClaim, "a", "https://bb", "PAY", "")
+	mustExec(insertClaim, "a", "https://bb", "PAY", "r1")
+	mustExec(insertClaim, "b", "https://other", "PAY", "")
+	mustFail("second holder of a project, other case", insertClaim, "b", "https://bb", "pay", "")
+	mustFail("second holder of a repo", insertClaim, "b", "https://bb", "Pay", "r1")
+	mustFail("empty project key", insertClaim, "a", "https://bb", "", "")
+	mustFail("empty server", insertClaim, "a", "", "X", "")
 }

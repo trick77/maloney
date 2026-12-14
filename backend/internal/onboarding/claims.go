@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/trick77/maloney/internal/bitbucket"
@@ -181,8 +180,8 @@ func actionFor(opts Options) Action {
 }
 
 // yamlHolder is the conflict when another team's teams.yaml block holds any
-// of scope on the same server, nil when none does. Project keys compare
-// case-insensitively, as Bitbucket's do.
+// of scope on the same server, nil when none does. Project keys and repo
+// slugs compare case-insensitively, as Bitbucket's do.
 func yamlHolder(others []*config.Team, server string, scope config.ProjectScope) *ClaimConflict {
 	for _, other := range others {
 		if other.Bitbucket.BaseURL != server {
@@ -199,7 +198,7 @@ func yamlHolder(others []*config.Team, server string, scope config.ProjectScope)
 				return &ClaimConflict{Project: scope.Key, Repo: scope.Repos[0], OtherTeam: other.Slug}
 			}
 			for _, r := range scope.Repos {
-				if slices.Contains(held.Repos, r) {
+				if config.HasRepo(held.Repos, r) {
 					return &ClaimConflict{Project: scope.Key, Repo: r, OtherTeam: other.Slug}
 				}
 			}

@@ -178,6 +178,45 @@ func TestRemoveClaims(t *testing.T) {
 	}
 }
 
+// Repo slugs compare without case everywhere a claim is matched: Bitbucket's
+// `ledger` is the repo teams.yaml or a body spells `Ledger`.
+func TestClaimsRepoSlugCase(t *testing.T) {
+	db := openTestDB(t)
+	c := NewClaims(db)
+	mustAdd(t, c, "a", srvA, repos("PAY", "Ledger"))
+	// Re-claiming it in another spelling is held already: no unique violation.
+	if got := mustAdd(t, c, "a", srvA, repos("pay", "ledger")); len(got) != 0 || got == nil {
+		t.Errorf("own re-claim = %#v, want empty, non-nil", got)
+	}
+	// Another team cannot claim it in another spelling.
+	_, err := c.AddClaims(t.Context(), "b", srvA, []config.ProjectScope{repos("PAY", "ledger")}, "team:b")
+	var conflict *onboarding.ClaimConflict
+	if !errors.As(err, &conflict) || conflict.OtherTeam != "a" {
+		t.Fatalf("err = %v, want a conflict with a", err)
+	}
+	// The unique index alone refuses the second spelling too.
+	if _, err := db.Exec(`INSERT INTO claims (team_slug, server, project_key, repo_slug, claimed_by)
+		VALUES ('b', ?, 'PAY', 'LEDGER', 'x')`, srvA); err == nil {
+		t.Error("index takes PAY/LEDGER next to PAY/Ledger")
+	}
+
+	// The runner stored the scan in Bitbucket's spelling.
+	if _, err := db.Exec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status)
+		VALUES ('a', 'PAY', 'ledger', 'm', 'c', 'completed')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.CountScans(t.Context(), "a", "PAY", "Ledger"); err != nil || n != 1 {
+		t.Errorf("CountScans = %d, %v", n, err)
+	}
+	if n, err := c.PurgeScans(t.Context(), "a", "PAY", "Ledger"); err != nil || n != 1 {
+		t.Errorf("PurgeScans = %d, %v", n, err)
+	}
+	got, err := c.RemoveClaims(t.Context(), "a", []config.ProjectScope{repos("PAY", "LEDGER")})
+	if err != nil || !slices.Equal(got, []string{"PAY/Ledger"}) {
+		t.Errorf("RemoveClaims = %v, %v", got, err)
+	}
+}
+
 func TestPurgeScans(t *testing.T) {
 	db := openTestDB(t)
 	c := NewClaims(db)

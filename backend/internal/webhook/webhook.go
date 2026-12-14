@@ -15,7 +15,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -379,16 +378,16 @@ func (d Deps) lookup(slug string) *config.Team {
 }
 
 // holds reports whether the team holds the repo through teams.yaml or a
-// claim. Project keys compare without case, as Bitbucket's do; exclude_repos
-// is not applied: a report PR opened before a pattern was set must still be
-// recorded closed.
+// claim. Project keys and repo slugs compare without case, as Bitbucket's do;
+// exclude_repos is not applied: a report PR opened before a pattern was set
+// must still be recorded closed.
 func (d Deps) holds(ctx context.Context, team *config.Team, project, repo string) (bool, error) {
 	claims, err := d.Claims.ListClaims(ctx, team.Slug)
 	if err != nil {
 		return false, fmt.Errorf("list claims: %w", err)
 	}
 	for _, s := range onboarding.Union(team.Projects, claims) {
-		if strings.EqualFold(s.Key, project) && (s.Repos == nil || slices.Contains(s.Repos, repo)) {
+		if strings.EqualFold(s.Key, project) && (s.Repos == nil || config.HasRepo(s.Repos, repo)) {
 			return true, nil
 		}
 	}

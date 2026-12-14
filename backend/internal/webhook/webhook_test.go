@@ -464,6 +464,18 @@ func TestProjectKeyCase(t *testing.T) {
 	wantBody(t, h.signed(t, payloadJSON(EventMerged, "PLAT", "svc", "")), 200, ok("pull request merged"))
 }
 
+// A repo listed as `Svc` in teams.yaml is the repo Bitbucket sends as `svc`:
+// the mute reply on its report PR works.
+func TestRepoSlugCase(t *testing.T) {
+	h := newHarness(t, func(tm *config.Team) {
+		tm.Projects = []config.ProjectScope{{Key: "PLAT", Repos: []string{"Svc"}}}
+	})
+	wantBody(t, h.signed(t, muteReply("False positive.")), 200, ok("muted"))
+	if !h.muted(t) {
+		t.Error("finding not muted")
+	}
+}
+
 // --- mute --------------------------------------------------------------------
 
 func TestMute(t *testing.T) {

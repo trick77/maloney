@@ -68,21 +68,20 @@ type ClaimStore interface {
 	// whole-project claim is not new, a whole-project claim replaces the
 	// team's own repo claims on that project.
 	AddClaims(ctx context.Context, teamSlug, server string, scopes []config.ProjectScope, claimedBy string) ([]string, error)
-	// RemoveClaims drops the team's claims named in scopes. A whole-project
-	// scope drops the project claim and the team's repo claims on it.
-	// Returns what was dropped.
-	RemoveClaims(ctx context.Context, teamSlug string, scopes []config.ProjectScope) ([]string, error)
+	// Unclaim gives targets up in one transaction: it drops the team's
+	// claims on server named in drop (a whole-project scope drops the project
+	// claim and the team's repo claims on it), then purges the team's scan
+	// data on each of purge: its rows in scans, findings, mutes, prs and
+	// notices. calls stays: it is the cost ledger. The team guard keeps a
+	// team from purging what another team wrote on a project that changed
+	// hands. Returns what was dropped and the scans deleted per purge
+	// target, in purge's order.
+	Unclaim(ctx context.Context, teamSlug, server string, drop []config.ProjectScope, purge []Target) ([]string, []int, error)
 	// ClaimsOn returns the team's claims on server (its current
 	// bitbucket.url): whole projects first, repo claims grouped per project,
 	// both in first-claimed order. Claims made on another server are inert.
 	ClaimsOn(ctx context.Context, teamSlug, server string) ([]config.ProjectScope, error)
-	// PurgeScans deletes the team's scan data on the target (repoSlug "" =
-	// the whole project): its rows in scans, findings, mutes, prs and
-	// notices. calls stays: it is the cost ledger. The team guard keeps a
-	// team from purging what another team wrote on a project that changed
-	// hands. Returns the number of scans deleted.
-	PurgeScans(ctx context.Context, teamSlug, projectKey, repoSlug string) (int, error)
-	// CountScans is the number of scans PurgeScans would delete, for a dry
-	// run.
+	// CountScans is the number of scans Unclaim would purge on the target
+	// (repoSlug "" = the whole project), for a dry run.
 	CountScans(ctx context.Context, teamSlug, projectKey, repoSlug string) (int, error)
 }

@@ -109,7 +109,8 @@ func (m *memClaims) AddClaims(_ context.Context, team, _ string, scopes []config
 	return out, nil
 }
 
-func (m *memClaims) RemoveClaims(_ context.Context, team string, scopes []config.ProjectScope) ([]string, error) {
+func (m *memClaims) Unclaim(_ context.Context, team, _ string, scopes []config.ProjectScope,
+	purge []onboarding.Target) ([]string, []int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []string{}
@@ -117,7 +118,12 @@ func (m *memClaims) RemoveClaims(_ context.Context, team string, scopes []config
 		out = append(out, s.Key)
 	}
 	delete(m.claims, team)
-	return out, nil
+	counts := make([]int, len(purge))
+	for i, t := range purge {
+		m.purged = append(m.purged, t.Project)
+		counts[i] = 3
+	}
+	return out, counts, nil
 }
 
 // ClaimsOn ignores the server: every team here is on testServer.
@@ -128,13 +134,6 @@ func (m *memClaims) ClaimsOn(_ context.Context, team, _ string) ([]config.Projec
 		return nil, m.listErr
 	}
 	return m.claims[team], nil
-}
-
-func (m *memClaims) PurgeScans(_ context.Context, _, project, _ string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.purged = append(m.purged, project)
-	return 3, nil
 }
 
 func (m *memClaims) CountScans(context.Context, string, string, string) (int, error) { return 3, nil }

@@ -259,7 +259,9 @@ type fakeStore struct {
 	purged  []string
 	counted []string
 	removed []config.ProjectScope
-	// failPurge / failCount fail those calls.
+	// unclaims counts the Unclaim calls.
+	unclaims int
+	// failPurge / failRemove fail Unclaim, failCount CountScans.
 	failPurge, failCount, failRemove error
 }
 
@@ -297,20 +299,27 @@ func (f *fakeStore) AddClaims(_ context.Context, teamSlug, srv string, scopes []
 	return out, nil
 }
 
-func (f *fakeStore) RemoveClaims(_ context.Context, teamSlug string, scopes []config.ProjectScope) ([]string, error) {
+// Unclaim is all or nothing, as the store's transaction: a failure writes
+// nothing. unclaims counts the calls.
+func (f *fakeStore) Unclaim(_ context.Context, teamSlug, srv string, scopes []config.ProjectScope,
+	purge []Target) ([]string, []int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failRemove != nil {
-		return nil, f.failRemove
+		return nil, nil, f.failRemove
 	}
+	if f.failPurge != nil {
+		return nil, nil, f.failPurge
+	}
+	f.unclaims++
 	f.removed = append(f.removed, scopes...)
 	out := []string{}
 	keep := f.rows[:0]
 	for _, row := range f.rows {
 		drop := false
 		for _, s := range scopes {
-			if row.team == teamSlug && row.project == s.Key &&
-				(s.Repos == nil || (len(s.Repos) == 1 && s.Repos[0] == row.repo)) {
+			if row.team == teamSlug && row.server == srv && strings.EqualFold(row.project, s.Key) &&
+				(s.Repos == nil || (len(s.Repos) == 1 && strings.EqualFold(s.Repos[0], row.repo))) {
 				drop = true
 			}
 		}
@@ -321,7 +330,13 @@ func (f *fakeStore) RemoveClaims(_ context.Context, teamSlug string, scopes []co
 		}
 	}
 	f.rows = keep
-	return out, nil
+	counts := make([]int, len(purge))
+	for i, t := range purge {
+		k := hookKey(t.Project, t.Repo)
+		f.purged = append(f.purged, k)
+		counts[i] = f.purgeN[k]
+	}
+	return out, counts, nil
 }
 
 func (f *fakeStore) ClaimsOn(_ context.Context, teamSlug, srv string) ([]config.ProjectScope, error) {
@@ -342,17 +357,6 @@ func (f *fakeStore) ClaimsOn(_ context.Context, teamSlug, srv string) ([]config.
 		scopes = Union(scopes, []config.ProjectScope{s})
 	}
 	return scopes, nil
-}
-
-func (f *fakeStore) PurgeScans(_ context.Context, _, project, repo string) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.failPurge != nil {
-		return 0, f.failPurge
-	}
-	k := hookKey(project, repo)
-	f.purged = append(f.purged, k)
-	return f.purgeN[k], nil
 }
 
 func (f *fakeStore) CountScans(_ context.Context, _, project, repo string) (int, error) {

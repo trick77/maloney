@@ -531,6 +531,30 @@ func TestRemoveAndUnclaimScopes(t *testing.T) {
 	}
 }
 
+// The claims are dropped and the data purged in one store call, so the
+// runner never sees a purged target still claimed; a failing call leaves
+// the claims standing.
+func TestRemoveAndUnclaimDropsAndPurgesTogether(t *testing.T) {
+	st := repoClaims()
+	if _, err := RemoveAndUnclaim(context.Background(), request(removeAdmin(), botReading(), st, newTeam(), Options{}),
+		[]config.ProjectScope{whole("PROJ")}); err != nil {
+		t.Fatal(err)
+	}
+	if st.unclaims != 1 || len(st.rows) != 0 || strings.Join(st.purged, ",") != "PROJ/a,PROJ/b" {
+		t.Errorf("unclaims = %d, rows = %v, purged = %v", st.unclaims, st.rows, st.purged)
+	}
+
+	st = repoClaims()
+	st.failPurge = errors.New("disk I/O error")
+	if _, err := RemoveAndUnclaim(context.Background(), request(removeAdmin(), botReading(), st, newTeam(), Options{}),
+		[]config.ProjectScope{whole("PROJ")}); err == nil {
+		t.Fatal("a failed purge was swallowed")
+	}
+	if len(st.rows) != 2 {
+		t.Errorf("a failed purge dropped claims: %v", st.rows)
+	}
+}
+
 // Store failures abort with the cause.
 func TestRemoveAndUnclaimStoreFailures(t *testing.T) {
 	boom := errors.New("disk I/O error")

@@ -241,6 +241,29 @@ type fakeBB struct {
 	mu       sync.Mutex
 	repos    map[repoKey]*fakeRepo
 	projects map[string][]*fakeRepo
+	// fail, when set, answers a call (method name, project, repo; repo ""
+	// for ListProjectRepos) with its error instead; nil goes on.
+	fail func(method, project, repo string) error
+}
+
+// failing is f.fail's answer; f.mu held.
+func (f *fakeBB) failing(method, project, repo string) error {
+	if f.fail == nil {
+		return nil
+	}
+	return f.fail(method, project, repo)
+}
+
+// setFail replaces f.fail.
+func (f *fakeBB) setFail(fail func(method, project, repo string) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = fail
+}
+
+// serverError is a Bitbucket 500.
+func serverError(path string) error {
+	return &bitbucket.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusInternalServerError}
 }
 
 func (f *fakeBB) add(r *fakeRepo) {
@@ -266,6 +289,9 @@ func (f *fakeBB) repo(project, repo string) (*fakeRepo, error) {
 func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]bitbucket.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failing("ListProjectRepos", project, ""); err != nil {
+		return nil, err
+	}
 	list, ok := f.projects[strings.ToUpper(project)]
 	if !ok {
 		return nil, notFound(project)
@@ -280,6 +306,9 @@ func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]bitbucke
 func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failing("RepoInfo", project, repo); err != nil {
+		return bitbucket.Repo{}, err
+	}
 	r, err := f.repo(project, repo)
 	if err != nil {
 		return bitbucket.Repo{}, err
@@ -299,6 +328,9 @@ func (f *fakeBB) DefaultBranch(_ context.Context, project, repo string) (string,
 func (f *fakeBB) BranchHead(_ context.Context, project, repo, branch string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failing("BranchHead", project, repo); err != nil {
+		return "", false, err
+	}
 	r, err := f.repo(project, repo)
 	if err != nil {
 		return "", false, err

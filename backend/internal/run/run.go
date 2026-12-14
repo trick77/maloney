@@ -71,6 +71,15 @@ type Settler interface {
 	Settle(ctx context.Context, team *config.Team, project, repo string) (live bool, err error)
 }
 
+// Reopener is a Reporter that can find a repo's declined report PR reopened
+// in Bitbucket (*report.Reporter is one), which sends no webhook event for
+// a reopen: the row is recorded open again and reopened is true. A Reporter
+// that is no Reopener leaves a reopened PR unseen, and the repo's next scan
+// may open a second one beside it.
+type Reopener interface {
+	Reopened(ctx context.Context, team *config.Team, project, repo string) (reopened bool, err error)
+}
+
 // Deps is what a Runner works with.
 type Deps struct {
 	DB *sql.DB

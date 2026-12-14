@@ -432,7 +432,8 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 
 // start tries a repo for a new scan: skipped when its default branch is
 // unchanged since its last completed scan (or since it was found too large),
-// or while it has a live report PR; else fetched, ordered and scanned.
+// or while it has a live report PR (a declined one reopened in Bitbucket
+// included); else fetched, ordered and scanned.
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
 	db := r.d.DB
@@ -492,6 +493,11 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 			w.skip(ctx, project, slug, "live_pr")
 			return nil
 		}
+	} else if reopened, err := w.reopened(ctx, project, slug); err != nil {
+		return err
+	} else if reopened {
+		w.skip(ctx, project, slug, "live_pr")
+		return nil
 	}
 
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: project, Slug: slug}
@@ -551,6 +557,26 @@ func (w *dayWork) settlePR(ctx context.Context, project, slug string) (bool, err
 		return true, nil
 	}
 	return live, nil
+}
+
+// reopened asks the Reporter whether the repo's latest report PR, recorded
+// declined, was reopened in Bitbucket (Reopener), which records it open
+// again. A Bitbucket error is logged and the repo stays a candidate; only a
+// shutdown is returned.
+func (w *dayWork) reopened(ctx context.Context, project, slug string) (bool, error) {
+	ro, ok := w.r.d.Reporter.(Reopener)
+	if !ok {
+		return false, nil
+	}
+	reopened, err := ro.Reopened(ctx, w.team, project, slug)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if err != nil {
+		w.r.log.WarnContext(ctx, "report_pr_reopen_unchecked", "project", project, "repo", slug, logging.Err(err))
+		return false, nil
+	}
+	return reopened, nil
 }
 
 // defaultHead is the repo's default branch, as a bare name, and its head;

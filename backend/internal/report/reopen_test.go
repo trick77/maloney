@@ -1,0 +1,90 @@
+package report
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// closedPR stores an opened report PR row for P/r with Bitbucket id prID,
+// closed as state.
+func closedPR(t *testing.T, d Deps, prID int, state string) int64 {
+	t.Helper()
+	id, err := store.InsertPR(t.Context(), d.DB, store.NewPR{TeamSlug: "red", Project: "P", Repo: "r",
+		Branch: day, CommitID: "head"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPROpened(t.Context(), d.DB, id, prID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPRState(t.Context(), d.DB, id, state, t0); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A declined row whose PR Bitbucket has open again is recorded open; one
+// still declined stays so. No row, or a latest row that is merged, asks
+// Bitbucket nothing.
+func TestReopened(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	tm := testTeam(config.EN)
+
+	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err != nil || got {
+		t.Fatalf("no row: Reopened() = %v, %v", got, err)
+	}
+	closedPR(t, d, 7, store.PRMerged)
+	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err != nil || got {
+		t.Fatalf("merged: Reopened() = %v, %v", got, err)
+	}
+	if len(bb.calls) != 0 {
+		t.Fatalf("calls = %v, want none", bb.calls)
+	}
+
+	id := closedPR(t, d, 8, store.PRDeclined)
+	bb.prs = append(bb.prs, fakePR{id: 8, branch: day, state: "DECLINED"})
+	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err != nil || got {
+		t.Fatalf("still declined: Reopened() = %v, %v", got, err)
+	}
+	if p := livePR(t, db); p != nil {
+		t.Fatalf("live = %+v, want none", p)
+	}
+
+	bb.prs[0].state = "OPEN"
+	if got, err := New(d).Reopened(t.Context(), tm, "P", "r"); err != nil || !got {
+		t.Fatalf("reopened: Reopened() = %v, %v", got, err)
+	}
+	if p := livePR(t, db); p == nil || p.ID != id || p.State != store.PROpen || p.ClosedAt != nil {
+		t.Errorf("live = %+v, want row %d open", p, id)
+	}
+	if want := []string{"PRState 8", "PRState 8"}; !slices.Equal(bb.calls, want) {
+		t.Errorf("calls = %v, want %v", bb.calls, want)
+	}
+}
+
+// A PR Bitbucket no longer has is not reopened; a client that cannot be
+// built is an error, the row left declined.
+func TestReopenedGoneOrError(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	tm := testTeam(config.EN)
+	closedPR(t, d, 9, store.PRDeclined)
+
+	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err != nil || got {
+		t.Fatalf("gone: Reopened() = %v, %v", got, err)
+	}
+	d.Bitbucket = func(*config.Team) (Bitbucket, error) { return nil, errors.New("no client") }
+	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err == nil || got {
+		t.Errorf("client error: Reopened() = %v, %v; want the error", got, err)
+	}
+	if p := livePR(t, db); p != nil {
+		t.Errorf("live = %+v, want none", p)
+	}
+}

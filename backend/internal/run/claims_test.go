@@ -6,6 +6,7 @@ import (
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -263,7 +264,7 @@ type unclaimOnReport struct {
 	done bool
 }
 
-func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64) error {
+func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64) (report.Result, error) {
 	if !u.done {
 		u.done = true
 		u.do(ctx)

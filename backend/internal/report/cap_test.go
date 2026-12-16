@@ -1,0 +1,253 @@
+package report
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// capDeps are deps with a comment cap of max.
+func capDeps(db *sql.DB, bb Bitbucket, maxComments int) Deps {
+	d := deps(db, bb)
+	d.MaxCommentsPerPR = maxComments
+	return d
+}
+
+// distinct are n findings of scan in files f0.go, f1.go, …: none overlaps
+// another. Headlines are "finding 0", "finding 1", ….
+func distinct(scanID int64, n int) []store.Finding {
+	var out []store.Finding
+	for i := range n {
+		out = append(out, finding(scanID, fmt.Sprintf("f%d.go", i), fmt.Sprintf("finding %d", i), fmt.Sprintf("line %d", i)))
+	}
+	return out
+}
+
+func mustReport(t *testing.T, d Deps, scanID int64) Result {
+	t.Helper()
+	res, err := Report(t.Context(), d, testTeam(config.EN), scanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func settled(t *testing.T, db *sql.DB, scanID int64) bool {
+	t.Helper()
+	ok, err := store.ReportSettled(t.Context(), db, scanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// headlines are the posted comments' headlines in posting order, of PR
+// prID only when prID is not 0.
+func (b *fakeBB) headlines(prID int) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for _, c := range b.comments {
+		if prID != 0 && c.prID != prID {
+			continue
+		}
+		first, _, _ := strings.Cut(c.text, "\n")
+		out = append(out, strings.Trim(first, "*"))
+	}
+	return out
+}
+
+// The cap holds per PR across Report calls, and the rest follows PR by PR:
+// the first PR takes the oldest max findings and says the rest follows; a
+// second call on the full PR posts nothing and opens nothing; once the PR is
+// declined the next call opens a new PR holding exactly the rest, none of
+// the first batch, and the scan is settled.
+func TestCapChain(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 3)
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 5)...)
+
+	res := mustReport(t, d, scanID)
+	if res != (Result{Opened: true, Posted: 3, Left: 2}) {
+		t.Errorf("first report = %+v", res)
+	}
+	first := *livePR(t, db).PRID
+	if got := bb.headlines(first); strings.Join(got, ",") != "finding 0,finding 1,finding 2" {
+		t.Errorf("first PR comments = %v, want the oldest three in order", got)
+	}
+	if desc := bb.created[0].Description; !strings.Contains(desc, "found 5 critical findings") ||
+		!strings.Contains(desc, "This pull request holds 3 of these 5 findings. The rest follows in a further pull request") {
+		t.Errorf("first PR description = %s", desc)
+	}
+	if settled(t, db, scanID) {
+		t.Error("settled with two findings never posted")
+	}
+
+	before := len(bb.writes())
+	res = mustReport(t, d, scanID)
+	if res != (Result{Left: 2}) {
+		t.Errorf("report on the full PR = %+v, want nothing but the two left", res)
+	}
+	if w := bb.writes(); len(w) != before {
+		t.Errorf("report on the full PR wrote %v", w[before:])
+	}
+
+	bb.prs[0].state = "DECLINED"
+	res = mustReport(t, d, scanID)
+	if res != (Result{Opened: true, Posted: 2}) {
+		t.Errorf("report after the decline = %+v", res)
+	}
+	if len(bb.created) != 2 {
+		t.Fatalf("PRs created = %d, want 2", len(bb.created))
+	}
+	second := *livePR(t, db).PRID
+	if got := bb.headlines(second); strings.Join(got, ",") != "finding 3,finding 4" {
+		t.Errorf("second PR comments = %v, want exactly the rest", got)
+	}
+	if n := len(bb.headlines(0)); n != 5 {
+		t.Errorf("comments overall = %d, want 5: none of the first batch again", n)
+	}
+	if desc := bb.created[1].Description; !strings.Contains(desc, "found 2 critical findings") ||
+		strings.Contains(desc, "further pull request") {
+		t.Errorf("second PR description = %s", desc)
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled with every finding posted")
+	}
+}
+
+// A finding overlapping one the full PR holds takes no slot: it is linked
+// beyond the cap, while a new one is left.
+func TestCapLinksBeyondCap(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 1)
+	first := newScan(t, db, commit)
+	insert(t, db, finding(first, "a.go", "first", "q := a + b"))
+	mustReport(t, d, first)
+
+	second := newScan(t, db, "c2")
+	ids := insert(t, db, finding(second, "a.go", "first again", "q := a + b"), finding(second, "c.go", "new one", "eval(x)"))
+	res := mustReport(t, d, second)
+	if res != (Result{Linked: 1, Left: 1}) {
+		t.Errorf("report = %+v, want one linked, one left", res)
+	}
+	rep := reported(t, db, second)
+	if rep[ids[0]] == nil || *rep[ids[0]] != int64(bb.comments[0].id) || rep[ids[1]] != nil {
+		t.Errorf("reported = %v, want the overlap linked to the first comment, the new one not", rep)
+	}
+	if len(bb.comments) != 1 {
+		t.Errorf("comments = %d, want 1", len(bb.comments))
+	}
+}
+
+// A cap above the findings changes nothing: every finding posted, the
+// description without the capped paragraph. A cap of 0 in Deps is the
+// default.
+func TestCapAboveFindings(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 2)...)
+	res := mustReport(t, capDeps(db, bb, 10), scanID)
+	if res != (Result{Opened: true, Posted: 2}) {
+		t.Errorf("report = %+v", res)
+	}
+	if desc := bb.created[0].Description; strings.Contains(desc, "further pull request") {
+		t.Errorf("description = %s", desc)
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled")
+	}
+
+	db = openTestDB(t)
+	bb = newFakeBB()
+	scanID = newScan(t, db, commit)
+	insert(t, db, distinct(scanID, config.DefaultScanMaxComments+1)...)
+	if res := mustReport(t, capDeps(db, bb, 0), scanID); res.Posted != config.DefaultScanMaxComments || res.Left != 1 {
+		t.Errorf("report with no cap set = %+v, want the default cap", res)
+	}
+}
+
+// A comment that fails keeps its slot for the call: no later finding is
+// posted in its place. The next call counts the PR's comments afresh and
+// retries it into the free slot; the PR never holds more than the cap.
+func TestCapFailedComment(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 2)
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 3)...)
+	bb.failComment = "**finding 0**"
+
+	res := mustReport(t, d, scanID)
+	if res != (Result{Opened: true, Posted: 1, Failed: 1, Left: 1}) {
+		t.Errorf("report = %+v", res)
+	}
+	if got := bb.headlines(0); strings.Join(got, ",") != "finding 1" {
+		t.Errorf("comments = %v, want finding 1 only", got)
+	}
+
+	bb.failComment = ""
+	if res := mustReport(t, d, scanID); res != (Result{Posted: 1, Left: 1}) {
+		t.Errorf("retry = %+v, want the failed one posted, the third left", res)
+	}
+	if got := bb.headlines(0); strings.Join(got, ",") != "finding 1,finding 0" {
+		t.Errorf("comments = %v", got)
+	}
+	if res := mustReport(t, d, scanID); res != (Result{Left: 1}) || len(bb.comments) != 2 || len(bb.created) != 1 {
+		t.Errorf("third call = %+v, comments %d, PRs %d; want the PR full at 2", res, len(bb.comments), len(bb.created))
+	}
+}
+
+// A new PR takes a finding linked to one posted before it in the same call
+// without a slot, and its description counts it among those it holds.
+func TestCapCountsLinksAtOpen(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	scanID := newScan(t, db, commit)
+	insert(t, db, finding(scanID, "a.go", "one", "x"), finding(scanID, "a.go", "one again", "x"),
+		finding(scanID, "b.go", "two", "y"), finding(scanID, "c.go", "three", "z"))
+	res := mustReport(t, capDeps(db, bb, 2), scanID)
+	if res != (Result{Opened: true, Posted: 2, Linked: 1, Left: 1}) {
+		t.Errorf("report = %+v", res)
+	}
+	if desc := bb.created[0].Description; !strings.Contains(desc, "holds 3 of these 4 findings") {
+		t.Errorf("description = %s", desc)
+	}
+}
+
+// A retry after the PR closed with one finding never posted (its comment
+// failed) reports only that one: the finding posted before is left out of
+// the new PR, the scan settles.
+func TestNeverPostedFirst(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	scanID := newScan(t, db, commit)
+	insert(t, db, finding(scanID, "a.go", "flaky", "y"), finding(scanID, "b.go", "fine", "z"))
+	bb.failComment = "**flaky**"
+	mustReport(t, d, scanID)
+	bb.failComment = ""
+	bb.prs[0].state = "DECLINED"
+
+	if res := mustReport(t, d, scanID); res != (Result{Opened: true, Posted: 1}) {
+		t.Errorf("retry = %+v", res)
+	}
+	second := *livePR(t, db).PRID
+	if got := bb.headlines(second); strings.Join(got, ",") != "flaky" {
+		t.Errorf("new PR comments = %v, want only the never posted one", got)
+	}
+	if desc := bb.created[1].Description; !strings.Contains(desc, "found 1 critical finding in") {
+		t.Errorf("new PR description = %s", desc)
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled")
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 	"github.com/trick77/maloney/internal/tokens"
@@ -57,10 +58,12 @@ func BitbucketClients(log *slog.Logger) BitbucketFactory {
 // *llm.Client on the team's model, reasoning level and key.
 type ModelFactory func(team *config.Team) (scan.Asker, error)
 
-// Reporter reports a completed scan (its critical findings, as a PR). An
-// error is logged; it never fails the day.
+// Reporter reports a completed scan (its critical findings, as a PR) and
+// says what it did: whether it opened a PR (one of the day's repos) and how
+// many findings the comment cap left for the next PR. An error is logged; it
+// never fails the day.
 type Reporter interface {
-	Report(ctx context.Context, team *config.Team, scanID int64) error
+	Report(ctx context.Context, team *config.Team, scanID int64) (report.Result, error)
 }
 
 // Settler is a Reporter that can settle a repo's live report PR against

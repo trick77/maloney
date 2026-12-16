@@ -26,27 +26,29 @@ import (
 
 // Env variable names: the whole instance surface.
 const (
-	EnvAddr              = "BACKEND_ADDR"
-	EnvLogLevel          = "BACKEND_LOG_LEVEL"
-	EnvDataDir           = "BACKEND_DATA_DIR"
-	EnvTeamsConfig       = "BACKEND_TEAMS_CONFIG"
-	EnvScanDayStart      = "BACKEND_SCAN_DAY_START"
-	EnvScanMaxCalls      = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
-	EnvScanMaxRepos      = "BACKEND_SCAN_MAX_REPOS_PER_DAY"
-	EnvScanMaxChunks     = "BACKEND_SCAN_MAX_CHUNKS_PER_REPO"
-	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
-	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
-	EnvGitCAFile         = "BACKEND_GIT_CA_FILE"
-	EnvPublicFQDN        = "BACKEND_PUBLIC_FQDN"
-	DefaultAddr          = ":8080"
-	DefaultDataDir       = "/data"
-	DefaultTeamsConfig   = "teams.yaml"
-	DefaultScanDayStart  = "02:00"
-	DefaultScanMaxCalls  = 3
-	DefaultScanMaxRepos  = 1
-	DefaultScanMaxChunks = 10
-	DefaultChunkTokens   = 150000
-	DefaultCloneMaxBytes = 2 << 30 // 2 GiB
+	EnvAddr                = "BACKEND_ADDR"
+	EnvLogLevel            = "BACKEND_LOG_LEVEL"
+	EnvDataDir             = "BACKEND_DATA_DIR"
+	EnvTeamsConfig         = "BACKEND_TEAMS_CONFIG"
+	EnvScanDayStart        = "BACKEND_SCAN_DAY_START"
+	EnvScanMaxCalls        = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
+	EnvScanMaxRepos        = "BACKEND_SCAN_MAX_REPOS_PER_DAY"
+	EnvScanMaxChunks       = "BACKEND_SCAN_MAX_CHUNKS_PER_REPO"
+	EnvScanMaxComments     = "BACKEND_SCAN_MAX_COMMENTS_PER_PR"
+	EnvScanChunkTokens     = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
+	EnvCloneMaxBytes       = "BACKEND_CLONE_MAX_BYTES"
+	EnvGitCAFile           = "BACKEND_GIT_CA_FILE"
+	EnvPublicFQDN          = "BACKEND_PUBLIC_FQDN"
+	DefaultAddr            = ":8080"
+	DefaultDataDir         = "/data"
+	DefaultTeamsConfig     = "teams.yaml"
+	DefaultScanDayStart    = "02:00"
+	DefaultScanMaxCalls    = 3
+	DefaultScanMaxRepos    = 1
+	DefaultScanMaxChunks   = 10
+	DefaultScanMaxComments = 10
+	DefaultChunkTokens     = 150000
+	DefaultCloneMaxBytes   = 2 << 30 // 2 GiB
 )
 
 // DBFile is the SQLite file's name inside the data dir.
@@ -69,6 +71,10 @@ type Scan struct {
 	// would otherwise hold the team's only scan slot for days. The file
 	// order puts entry points first, so the cut takes the tail.
 	MaxChunksPerRepo int
+	// MaxCommentsPerPR is the finding comments one report PR holds: a team
+	// cannot work through an unbounded PR. The findings over it wait for the
+	// next PR, opened once this one is merged or declined.
+	MaxCommentsPerPR int
 	// ChunkTokens is the repository content per scan call.
 	ChunkTokens int
 	// CloneMaxBytes is the largest clone kept on disk; a repo over it is
@@ -141,6 +147,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 			MaxCallsPerDay:   positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
 			MaxReposPerDay:   positive(r, EnvScanMaxRepos, DefaultScanMaxRepos),
 			MaxChunksPerRepo: positive(r, EnvScanMaxChunks, DefaultScanMaxChunks),
+			MaxCommentsPerPR: positive(r, EnvScanMaxComments, DefaultScanMaxComments),
 			ChunkTokens:      positive(r, EnvScanChunkTokens, DefaultChunkTokens),
 			CloneMaxBytes:    int64(positive(r, EnvCloneMaxBytes, DefaultCloneMaxBytes)),
 		},

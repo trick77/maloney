@@ -86,8 +86,10 @@ type dayWork struct {
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
 	// scanned are the repos that got scan work today (work ran on their
-	// scan), held against Scan.MaxReposPerDay; seeded from the store, so a
-	// restart within the day counts them too. A repo only skipped is not.
+	// scan) or a report PR from a retried report (report), held against
+	// Scan.MaxReposPerDay; the scan work is seeded from the store, so a
+	// restart within the day counts it too, a retry's PR is not. A repo
+	// only skipped is not.
 	scanned map[repoKey]bool
 	// worked is set once a scan made a call or ended today; failed counts
 	// the repos passed over on an error.

@@ -24,8 +24,8 @@ const dayFailed = store.DayFailed
 // interrupted, the day claimed on first call, the clones of no running scan
 // removed, the reports that never went through retried, then the running
 // scan resumed and repos tried in rotation until the day's calls are used
-// up, Scan.MaxReposPerDay repos got scan work or no repo is left, then
-// finished with the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
+// up, Scan.MaxReposPerDay repos got scan work or a report PR, or no repo is
+// left, then finished with the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
 	ctx = logging.With(ctx, "team", team.Slug)
@@ -86,10 +86,9 @@ type dayWork struct {
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
 	// scanned are the repos that got scan work today (work ran on their
-	// scan) or a report PR from a retried report (report), held against
-	// Scan.MaxReposPerDay; the scan work is seeded from the store, so a
-	// restart within the day counts it too, a retry's PR is not. A repo
-	// only skipped is not.
+	// scan) or a report PR (report), held against Scan.MaxReposPerDay;
+	// seeded from the store (store.DayRepos), so a restart within the day
+	// counts both. A repo only skipped is not.
 	scanned map[repoKey]bool
 	// worked is set once a scan made a call or ended today; failed counts
 	// the repos passed over on an error.

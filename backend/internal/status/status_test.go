@@ -88,7 +88,7 @@ func TestPage(t *testing.T) {
 		// days
 		`<td title="started 2026-12-13 02:00 UTC, finished 2026-12-13 04:00 UTC"><span class="yr">2026-</span>12-13</td>`,
 		`<span class="pill on" title="the day&#39;s calls are used up">budget spent</span>`,
-		`<span class="pill on" title="the day&#39;s repositories were scanned, calls left over">repo limit</span>`,
+		`<span class="pill on" title="the day&#39;s repositories were scanned or got a report pull request, calls left over">repo limit</span>`,
 		`<td class="num">2<span class="of"> / 3</span></td><td class="num">3</td><td class="num">$1.75<div class="sub">&#43; 1 unpriced</div></td>`,
 		// today: the running scan's one unpriced call, no cost to show
 		`<span class="pill run">in progress</span></td><td class="num">1<span class="of"> / 3</span></td><td class="num">1</td><td class="num">–<div class="sub">&#43; 1 unpriced</div></td>`,

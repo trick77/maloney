@@ -567,8 +567,11 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 // went through, on repos the team still holds. Report is idempotent per
 // finding, so a report that got halfway posts only the rest, and one the
 // comment cap stopped opens the next PR once the team closed the full one.
-// A retry opens a PR only while the day has a repo left (retryMayOpen):
-// posting into a live PR is never held back.
+// A retry opens a PR only for a scan of the default branch's head and while
+// the day has a repo left (retryMayOpen): posting into a live PR is never
+// held back. A scan the branch moved past is marked reported instead, its
+// rest dropped: the rotation scans the new head, whose repeats of findings
+// never posted are reported then (store.UnreportedCritical).
 func (w *dayWork) retryReports(ctx context.Context) error {
 	if w.r.d.Reporter == nil {
 		return nil
@@ -583,26 +586,72 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 			continue
 		}
 		w.r.log.InfoContext(ctx, "report_retried", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		mayOpen := func(ctx context.Context) bool { return w.retryMayOpen(ctx, s) }
+		moved, head := false, ""
+		mayOpen := func(ctx context.Context) bool {
+			var open bool
+			open, moved, head = w.retryMayOpen(ctx, s)
+			return open
+		}
 		if err := w.report(ctx, s, mayOpen); err != nil {
 			return err
 		}
+		if !moved {
+			continue
+		}
+		if err := store.MarkScanReported(ctx, w.r.d.DB, s.ID, w.r.now()); err != nil {
+			return err
+		}
+		w.r.log.InfoContext(ctx, "report_rest_dropped", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"old_head", shortSHA(s.CommitID), "new_head", shortSHA(head))
 	}
 	return nil
 }
 
-// retryMayOpen is the Gate of a retried report: a new PR counts as one of
-// the day's repos, so it opens only while Scan.MaxReposPerDay is not
-// reached, or when the repo is counted already. Held back, the rest waits
-// for a later day (logged).
-func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) bool {
+// retryMayOpen is the Gate of a retried report. A new PR is opened only
+// for a scan of the default branch's current head: a PR for a commit the
+// repo moved past reports stale findings and, live, keeps the rotation off
+// the new head. moved is set, with the new head ("" when the repo or the
+// branch is gone), when the head is another. A head that cannot be read
+// holds the retry back for today (logged). A new PR counts as one of the
+// day's repos, so it opens only while Scan.MaxReposPerDay is not reached,
+// or when the repo is counted already; held back, the rest waits for a
+// later day (logged).
+func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved bool, head string) {
+	head, found, err := w.currentHead(ctx, s.Project, s.Repo)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			w.r.log.WarnContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"reason", "head_unreadable", logging.Err(err))
+		}
+		return false, false, ""
+	case !found || head != s.CommitID:
+		return false, true, head
+	}
 	k := keyOf(s.Project, s.Repo)
 	if w.scanned[k] || len(w.scanned) < w.r.d.Scan.MaxReposPerDay {
-		return true
+		return true, false, head
 	}
 	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 		"reason", "repo_limit")
-	return false
+	return false, false, head
+}
+
+// currentHead is the head of the repo's default branch; found is false when
+// the repo or the branch is gone.
+func (w *dayWork) currentHead(ctx context.Context, project, slug string) (head string, found bool, err error) {
+	ref, err := w.bb.DefaultBranch(ctx, project, slug)
+	if bitbucket.Status(err) == http.StatusNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	head, found, err = w.bb.BranchHead(ctx, project, slug, strings.TrimPrefix(ref, "refs/heads/"))
+	if bitbucket.Status(err) == http.StatusNotFound {
+		return "", false, nil
+	}
+	return head, found, err
 }
 
 // judgeAll judges the scan's unjudged findings with scan.Judge, run after

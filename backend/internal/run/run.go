@@ -124,9 +124,9 @@ func New(d Deps) (*Runner, error) {
 	if d.DB == nil || d.Git == nil || d.Bitbucket == nil || d.Model == nil {
 		return nil, errors.New("run: DB, Git, Bitbucket and Model are required")
 	}
-	if d.Scan.MaxCallsPerDay < 1 || d.Scan.MaxReposPerDay < 1 || d.Scan.ChunkTokens < 1 {
-		return nil, fmt.Errorf("run: max calls per day %d, max repos per day %d and chunk tokens %d must be positive",
-			d.Scan.MaxCallsPerDay, d.Scan.MaxReposPerDay, d.Scan.ChunkTokens)
+	if d.Scan.MaxCallsPerDay < 1 || d.Scan.MaxReposPerDay < 1 || d.Scan.MaxChunksPerRepo < 1 || d.Scan.ChunkTokens < 1 {
+		return nil, fmt.Errorf("run: max calls per day %d, max repos per day %d, max chunks per repo %d and chunk tokens %d "+
+			"must be positive", d.Scan.MaxCallsPerDay, d.Scan.MaxReposPerDay, d.Scan.MaxChunksPerRepo, d.Scan.ChunkTokens)
 	}
 	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(),
 		known: map[string][]store.RepoRef{}, judge: scan.Judge}

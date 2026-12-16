@@ -24,8 +24,8 @@ func TestLoadEnvDefaults(t *testing.T) {
 	if c.Addr != ":8080" || c.DataDir != "/data" || c.TeamsPath != "teams.yaml" || c.LogLevel != "info" {
 		t.Errorf("defaults = %q %q %q %q", c.Addr, c.DataDir, c.TeamsPath, c.LogLevel)
 	}
-	want := Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1, ChunkTokens: 150000,
-		CloneMaxBytes: 2147483648}
+	want := Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1, MaxChunksPerRepo: 10,
+		ChunkTokens: 150000, CloneMaxBytes: 2147483648}
 	if c.Scan != want {
 		t.Errorf("scan = %+v, want %+v", c.Scan, want)
 	}
@@ -43,14 +43,15 @@ func TestLoadEnvValues(t *testing.T) {
 		EnvScanDayStart:    "23:59",
 		EnvScanMaxCalls:    "10",
 		EnvScanMaxRepos:    "4",
+		EnvScanMaxChunks:   "25",
 		EnvScanChunkTokens: "50000",
 		EnvCloneMaxBytes:   "1048576",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Scan{DayStartHour: 23, DayStartMinute: 59, MaxCallsPerDay: 10, MaxReposPerDay: 4, ChunkTokens: 50000,
-		CloneMaxBytes: 1048576}
+	want := Scan{DayStartHour: 23, DayStartMinute: 59, MaxCallsPerDay: 10, MaxReposPerDay: 4, MaxChunksPerRepo: 25,
+		ChunkTokens: 50000, CloneMaxBytes: 1048576}
 	if c.Scan != want {
 		t.Errorf("scan = %+v, want %+v", c.Scan, want)
 	}
@@ -94,6 +95,9 @@ func TestLoadEnvInvalid(t *testing.T) {
 		{EnvScanMaxRepos, "0"},
 		{EnvScanMaxRepos, "-1"},
 		{EnvScanMaxRepos, "one"},
+		{EnvScanMaxChunks, "0"},
+		{EnvScanMaxChunks, "-3"},
+		{EnvScanMaxChunks, "ten"},
 		{EnvScanChunkTokens, "0"},
 		{EnvScanChunkTokens, "1.5"},
 		{EnvCloneMaxBytes, "0"},

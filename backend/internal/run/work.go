@@ -150,8 +150,9 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 }
 
 // work scans the running scan from its cursor while calls remain: the
-// profile first, then chunk by chunk. At the last chunk it completes the
-// scan; when the calls run out first, it judges what was found so far and
+// profile first, then chunk by chunk. At the last chunk, or once
+// Scan.MaxChunksPerRepo chunks were answered (store.EndChunkLimit), it
+// completes the scan; when the calls run out first, it judges what was found so far and
 // leaves the scan running. A scan whose row vanished meanwhile ended
 // (vanished).
 func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
@@ -183,6 +184,11 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	for {
 		if cur.Index >= len(paths) {
 			return w.complete(ctx, sr)
+		}
+		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo {
+			// The order puts entry points first: what the cap cuts is the
+			// tail, and the scan completes with what it has.
+			return w.completeAs(ctx, sr, store.EndChunkLimit)
 		}
 		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
 		if err != nil {
@@ -250,6 +256,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			w.keepCalls(ctx, s.ID, call)
 			return err
 		}
+		s.ChunksScanned++
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
 			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))
@@ -492,15 +499,22 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 // complete judges the scan's unjudged findings, ends it completed, reports
 // it and deletes its clone.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
+	return w.completeAs(ctx, sr, "")
+}
+
+// completeAs is complete with an end reason: "" for a scan that reached the
+// end of its order, store.EndChunkLimit for one cut at the chunk cap.
+func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) error {
 	r, s := w.r, sr.scan
 	if ended, err := w.judgeAll(ctx, sr, true); err != nil || ended {
 		return err
 	}
-	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, "", r.now()); err != nil {
+	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, reason, r.now()); err != nil {
 		return err
 	}
 	w.worked = true
-	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "reason", reason,
+		"chunks", s.ChunksScanned)
 	sr.close()
 	w.removeClone(ctx, sr.repo)
 	return w.report(ctx, s)

@@ -55,6 +55,10 @@ const (
 	EndRepoGone = "repo_gone"
 	// EndBranchGone: the scanned branch is no longer on Bitbucket.
 	EndBranchGone = "branch_gone"
+	// EndChunkLimit: a completed scan that reached the per-repo chunk cap
+	// (config.Scan.MaxChunksPerRepo) with files left; those were never
+	// scanned, files_scanned < files_total shows the gap.
+	EndChunkLimit = "chunk_limit"
 )
 
 // InsertScan starts a running scan at cursor 0 (started_at = updated_at =
@@ -138,12 +142,12 @@ func endScan(ctx context.Context, q Querier, scanID int64, status, reason string
 
 // ResetCursor restarts a running scan from index 0 at the same commit: the
 // recomputed file order hashes differently (a release changed the ordering
-// rules). File counters and failed_attempts restart too; the repository
-// profile and the findings stay.
+// rules). File counters, chunks_scanned and failed_attempts restart too; the
+// repository profile and the findings stay.
 func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal int, now time.Time) error {
 	return execOne(ctx, q, fmt.Sprintf("reset scan %d", scanID), `
 		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_scanned = 0,
-		       files_skipped = 0, failed_attempts = 0, updated_at = ?
+		       files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
 		WHERE id = ? AND status = ?`, orderHash, filesTotal, formatTime(now), scanID, ScanRunning)
 }
 
@@ -167,7 +171,7 @@ type ChunkWrite struct {
 
 // CommitChunk commits one scanned chunk in one transaction: the call row,
 // the findings (InsertAnswer with w.Marks), the cursor, the file counters,
-// failed_attempts reset to 0, updated_at now. The scan must be running
+// chunks_scanned + 1, failed_attempts reset to 0, updated_at now. The scan must be running
 // (ErrNotFound otherwise), and then nothing is written. Ending the scan
 // after its last chunk is EndScan's.
 func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (AnswerIDs, error) {
@@ -180,7 +184,8 @@ func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (
 		if ids, err = insertAnswer(ctx, tx, w.Site, w.Answer, w.Marks); err != nil {
 			return err
 		}
-		return advance(ctx, tx, w.Site.ScanID, Advance{Next: w.Next, Done: w.Done, Scanned: w.Scanned, Skipped: w.Skipped}, now)
+		return advance(ctx, tx, w.Site.ScanID, Advance{Next: w.Next, Done: w.Done, Scanned: w.Scanned, Skipped: w.Skipped},
+			1, now)
 	})
 	if err != nil {
 		return AnswerIDs{}, err
@@ -202,18 +207,20 @@ type Advance struct {
 // CommitChunk does. No call row is written. ErrNotFound when the scan is not
 // running.
 func AdvanceCursor(ctx context.Context, q Querier, scanID int64, a Advance, now time.Time) error {
-	return advance(ctx, q, scanID, a, now)
+	return advance(ctx, q, scanID, a, 0, now)
 }
 
-func advance(ctx context.Context, q Querier, scanID int64, a Advance, now time.Time) error {
+// advance moves the cursor; chunks adds to chunks_scanned (1 for an answered
+// chunk, 0 for one that made no call).
+func advance(ctx context.Context, q Querier, scanID int64, a Advance, chunks int, now time.Time) error {
 	return execOne(ctx, q, fmt.Sprintf("advance scan %d", scanID), `
 		UPDATE scans SET
 		       next_index = CASE WHEN ? THEN files_total ELSE ? END,
 		       next_line = CASE WHEN ? THEN 0 ELSE ? END,
 		       files_scanned = files_scanned + ?, files_skipped = files_skipped + ?,
-		       failed_attempts = 0, updated_at = ?
+		       chunks_scanned = chunks_scanned + ?, failed_attempts = 0, updated_at = ?
 		WHERE id = ? AND status = ?`,
-		a.Done, a.Next.Index, a.Done, a.Next.Line, a.Scanned, a.Skipped, formatTime(now), scanID, ScanRunning)
+		a.Done, a.Next.Index, a.Done, a.Next.Line, a.Scanned, a.Skipped, chunks, formatTime(now), scanID, ScanRunning)
 }
 
 // MarkScanReported records that the completed scan's report went through
@@ -296,7 +303,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
 	       next_index, next_line, order_hash, files_total, files_scanned, files_skipped, failed_attempts,
-	       started_at, updated_at, finished_at, reported_at
+	       chunks_scanned, started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -307,7 +314,7 @@ func readScan(r rowScanner) (Scan, error) {
 	var finished, reported *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
 		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesScanned, &s.FilesSkipped,
-		&s.FailedAttempts, &started, &updated, &finished, &reported); err != nil {
+		&s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
 	}
 	var err error

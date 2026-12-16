@@ -33,6 +33,7 @@ const (
 	EnvScanDayStart      = "BACKEND_SCAN_DAY_START"
 	EnvScanMaxCalls      = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
 	EnvScanMaxRepos      = "BACKEND_SCAN_MAX_REPOS_PER_DAY"
+	EnvScanMaxChunks     = "BACKEND_SCAN_MAX_CHUNKS_PER_REPO"
 	EnvScanChunkTokens   = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
 	EnvCloneMaxBytes     = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile         = "BACKEND_GIT_CA_FILE"
@@ -43,6 +44,7 @@ const (
 	DefaultScanDayStart  = "02:00"
 	DefaultScanMaxCalls  = 3
 	DefaultScanMaxRepos  = 1
+	DefaultScanMaxChunks = 10
 	DefaultChunkTokens   = 150000
 	DefaultCloneMaxBytes = 2 << 30 // 2 GiB
 )
@@ -62,6 +64,11 @@ type Scan struct {
 	// each one scanned can open a report PR, and a team works through only
 	// so many a day. MaxCallsPerDay stays the cost cap.
 	MaxReposPerDay int
+	// MaxChunksPerRepo is the chunks one scan has answered before it ends
+	// with the files left unscanned (store.EndChunkLimit): a large repo
+	// would otherwise hold the team's only scan slot for days. The file
+	// order puts entry points first, so the cut takes the tail.
+	MaxChunksPerRepo int
 	// ChunkTokens is the repository content per scan call.
 	ChunkTokens int
 	// CloneMaxBytes is the largest clone kept on disk; a repo over it is
@@ -131,10 +138,11 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		TeamsPath: r.String(EnvTeamsConfig, DefaultTeamsConfig),
 		GitCAFile: r.String(EnvGitCAFile, ""),
 		Scan: Scan{
-			MaxCallsPerDay: positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
-			MaxReposPerDay: positive(r, EnvScanMaxRepos, DefaultScanMaxRepos),
-			ChunkTokens:    positive(r, EnvScanChunkTokens, DefaultChunkTokens),
-			CloneMaxBytes:  int64(positive(r, EnvCloneMaxBytes, DefaultCloneMaxBytes)),
+			MaxCallsPerDay:   positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
+			MaxReposPerDay:   positive(r, EnvScanMaxRepos, DefaultScanMaxRepos),
+			MaxChunksPerRepo: positive(r, EnvScanMaxChunks, DefaultScanMaxChunks),
+			ChunkTokens:      positive(r, EnvScanChunkTokens, DefaultChunkTokens),
+			CloneMaxBytes:    int64(positive(r, EnvCloneMaxBytes, DefaultCloneMaxBytes)),
 		},
 		Disabled: map[string]string{},
 	}

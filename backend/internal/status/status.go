@@ -373,6 +373,11 @@ func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
 		}
 	case store.ScanCompleted:
 		v.State = cell{Text: "completed", Class: "on"}
+		if s.EndReason != nil && *s.EndReason == store.EndChunkLimit {
+			v.State = cell{Text: "chunk limit", Class: "warn",
+				Title: fmt.Sprintf("completed at the chunk limit after %d of %d files", s.FilesScanned+s.FilesSkipped,
+					s.FilesTotal)}
+		}
 	case store.ScanAbandoned:
 		v.State = cell{Text: "abandoned", Class: "bad"}
 		if s.EndReason != nil {

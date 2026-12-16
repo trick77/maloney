@@ -131,10 +131,11 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 
 	bb := newClients(log)
 	reporter := report.New(report.Deps{
-		DB:        db,
-		Bitbucket: func(t *config.Team) (report.Bitbucket, error) { return bb.get(t) },
-		Clock:     clock(now),
-		Log:       log,
+		DB:               db,
+		Bitbucket:        func(t *config.Team) (report.Bitbucket, error) { return bb.get(t) },
+		Clock:            clock(now),
+		Log:              log,
+		MaxCommentsPerPR: cfg.Scan.MaxCommentsPerPR,
 	})
 	runner, err := run.New(run.Deps{
 		DB:        db,

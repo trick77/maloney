@@ -523,13 +523,19 @@ func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) er
 // report hands a completed scan to the Reporter and records it reported
 // once every finding it had to post was posted (store.ReportSettled). A
 // failed or partial report is logged and left for the retry at the start of
-// a later day (retryReports); it never fails the day.
+// a later day (retryReports); it never fails the day. A report that opened a
+// PR counts as one of the day's repos (Scan.MaxReposPerDay): the team got a
+// PR to work on. One the comment cap stopped is no failure: its rest waits
+// for the next PR, which a retry opens once the team closed this one.
 func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
 	r := w.r
 	if r.d.Reporter == nil {
 		return nil
 	}
-	err := r.d.Reporter.Report(ctx, w.team, s.ID)
+	res, err := r.d.Reporter.Report(ctx, w.team, s.ID)
+	if res.Opened {
+		w.scanned[keyOf(s.Project, s.Repo)] = true
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -541,16 +547,24 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
 	if err != nil {
 		return err
 	}
-	if !settled {
+	switch {
+	case settled:
+		return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+	case res.Left > 0 && res.Failed == 0:
+		if res.Opened || res.Posted > 0 {
+			r.log.InfoContext(ctx, "report_capped", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"posted", res.Posted, "left", res.Left)
+		}
+	default:
 		r.log.WarnContext(ctx, "report_incomplete", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		return nil
 	}
-	return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+	return nil
 }
 
 // retryReports reports again the team's completed scans whose report never
 // went through, on repos the team still holds. Report is idempotent per
-// finding, so a report that got halfway posts only the rest.
+// finding, so a report that got halfway posts only the rest, and one the
+// comment cap stopped opens the next PR once the team closed the full one.
 func (w *dayWork) retryReports(ctx context.Context) error {
 	if w.r.d.Reporter == nil {
 		return nil

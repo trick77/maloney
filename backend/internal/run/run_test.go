@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -438,7 +439,7 @@ func TestLivePRSkippedWithoutSettler(t *testing.T) {
 // plainReporter is a Reporter and no Settler.
 type plainReporter struct{ f *fakeReporter }
 
-func (p plainReporter) Report(ctx context.Context, tm *config.Team, scanID int64) error {
+func (p plainReporter) Report(ctx context.Context, tm *config.Team, scanID int64) (report.Result, error) {
 	return p.f.Report(ctx, tm, scanID)
 }
 
@@ -977,11 +978,11 @@ func TestPartialReportRetried(t *testing.T) {
 // skipMarks is a Reporter that answers nil and posts nothing.
 type skipMarks struct{ *fakeReporter }
 
-func (s *skipMarks) Report(_ context.Context, _ *config.Team, scanID int64) error {
+func (s *skipMarks) Report(_ context.Context, _ *config.Team, scanID int64) (report.Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reports[scanID]++
-	return nil
+	return report.Result{}, nil
 }
 
 // Files that need no call (here every line is over a chunk budget too small

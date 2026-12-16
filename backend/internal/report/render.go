@@ -41,10 +41,11 @@ func IsMuteReply(text string) bool {
 // texts is one language's fixed wording of the PR and its comments.
 type texts struct {
 	title, category, file, line, lines, view, attack, evidence, proof, masked, mute string
-	// The PR description: intro, the cut paragraph for a scan cut at the
-	// chunk limit, then how to mute and what the PR changes.
-	intro, cut, rest string
-	marker           string
+	// The PR description: intro, the capped paragraph for a report over the
+	// comment cap, the cut paragraph for a scan cut at the chunk limit, then
+	// how to mute and what the PR changes.
+	intro, capped, cut, rest string
+	marker                   string
 }
 
 // textsOf is lang's wording; German unless the team writes English. German
@@ -65,6 +66,8 @@ func textsOf(lang config.Lang) texts {
 			mute:     "False positive? Reply to this comment with exactly `%s` to mute the finding.",
 			intro: "maloney's daily security scan found %d critical %s in this repository " +
 				"(scanned commit `%s`). Each finding is a comment on this pull request.",
+			capped: "This pull request holds %d of these %d findings. The rest follows in a further pull request " +
+				"once this one is merged or declined.",
 			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
 				"files, the rest was not scanned.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
@@ -92,6 +95,8 @@ func textsOf(lang config.Lang) texts {
 		mute:     "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet.",
 		intro: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
 			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.",
+		capped: "Dieser Pull Request enthält %d dieser %d Befunde. Der Rest folgt in einem weiteren Pull Request, " +
+			"sobald dieser gemergt oder abgelehnt ist.",
 		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
 			"Dateien erreicht, der Rest wurde nicht gescannt.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
@@ -126,8 +131,11 @@ func prTitle(lang config.Lang, date string) string {
 
 // prFacts are what the report PR's description states.
 type prFacts struct {
-	// Critical is the critical findings the PR reports.
+	// Critical is the critical findings the report has to post.
 	Critical int
+	// Left is how many of them the PR cannot take under the comment cap;
+	// above 0, the description says they follow in a further PR.
+	Left int
 	// Commit is the scanned commit, Marker the marker file's path.
 	Commit, Marker string
 	// Cut: the scan ended at the chunk limit (store.EndChunkLimit) after
@@ -136,19 +144,25 @@ type prFacts struct {
 	FilesReached, FilesTotal int
 }
 
-// factsOf are the description's facts of scan s.
-func factsOf(s *store.Scan, critical int, marker string) prFacts {
-	return prFacts{Critical: critical, Commit: s.CommitID, Marker: marker,
+// factsOf are the description's facts of scan s: critical findings to
+// post, held of them in the PR.
+func factsOf(s *store.Scan, critical, held int, marker string) prFacts {
+	return prFacts{Critical: critical, Left: critical - held, Commit: s.CommitID, Marker: marker,
 		Cut:          s.EndReason != nil && *s.EndReason == store.EndChunkLimit,
 		FilesReached: s.FilesScanned + s.FilesSkipped, FilesTotal: s.FilesTotal}
 }
 
-// prDescription is the report PR's description: what it is, whether the
-// scan covered only part of the repository, how to mute, what merging or
-// declining does. Counts only, never finding text.
+// prDescription is the report PR's description: what it is, whether it
+// holds only part of the findings (the comment cap), whether the scan
+// covered only part of the repository, how to mute, what merging or
+// declining does. Counts only, never finding text. Written once, when the
+// PR opens.
 func prDescription(lang config.Lang, f prFacts) string {
 	tx := textsOf(lang)
 	parts := []string{fmt.Sprintf(tx.intro, f.Critical, findingsWord(lang, f.Critical), shortSHA(f.Commit))}
+	if f.Left > 0 {
+		parts = append(parts, fmt.Sprintf(tx.capped, f.Critical-f.Left, f.Critical))
+	}
 	if f.Cut {
 		parts = append(parts, fmt.Sprintf(tx.cut, f.FilesReached, f.FilesTotal))
 	}

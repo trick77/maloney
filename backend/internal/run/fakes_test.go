@@ -537,6 +537,10 @@ type fakeReporter struct {
 	// declined PR declined. reopenAsks counts the questions.
 	prState    func(project, repo string) (string, error)
 	reopenAsks int
+	// capped, while not empty, are the results of the next reports, one
+	// each, as of a report the comment cap stopped: nothing is marked
+	// reported, so the scan stays unsettled.
+	capped []report.Result
 }
 
 var (
@@ -593,23 +597,28 @@ func (f *fakeReporter) settleCalls() int {
 	return f.settles
 }
 
-func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64) error {
+func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64) (report.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reports[scanID]++
 	if f.err != nil {
-		return f.err
+		return report.Result{}, f.err
+	}
+	if len(f.capped) > 0 {
+		res := f.capped[0]
+		f.capped = f.capped[1:]
+		return res, nil
 	}
 	fs, err := store.UnreportedCritical(ctx, f.db, scanID)
 	if err != nil {
-		return err
+		return report.Result{}, err
 	}
 	for _, fd := range fs {
 		if err := store.MarkReported(ctx, f.db, fd.ID, 0, fd.ID, time.Unix(0, 0)); err != nil {
-			return err
+			return report.Result{}, err
 		}
 	}
-	return nil
+	return report.Result{Posted: len(fs)}, nil
 }
 
 func (f *fakeReporter) counts() map[int64]int {

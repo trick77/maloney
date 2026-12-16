@@ -111,6 +111,80 @@ func TestRetryRepoLimitAcrossRestart(t *testing.T) {
 	}
 }
 
+// closeLivePR closes the repo's live report PR row as declined: the team
+// closed the full PR.
+func (e *env) closeLivePR(project, repo string) {
+	e.t.Helper()
+	p, err := store.LivePR(e.t.Context(), e.db, "t1", project, repo)
+	if err != nil || p == nil {
+		e.t.Fatalf("LivePR(%s/%s) = %v, %v", project, repo, p, err)
+	}
+	if err := store.SetPRState(e.t.Context(), e.db, p.ID, store.PRDeclined, e.clock.Now()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// The rest of a capped report is dropped once the default branch moved past
+// its scan: no remainder PR, the scan marked reported (logged), and the
+// rotation scans the new head the same day.
+func TestRetryRestDroppedHeadMoved(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePR("PRJ", "a")
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, "f02.go", vulnFile("f02"))
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the old scan = %d, want no remainder PR", got)
+	}
+	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt == nil {
+		t.Errorf("old scan = %+v, %v; want it marked reported", s, err)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=INFO msg=report_rest_dropped") ||
+		!strings.Contains(got, "old_head="+shortSHA(old.CommitID)) || !strings.Contains(got, "new_head="+shortSHA(repo.head)) {
+		t.Errorf("logs = %s, want report_rest_dropped with both heads", got)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.ID == old.ID || s.CommitID != repo.head {
+		t.Errorf("last scan = %+v, want a new one at the new head", s)
+	}
+}
+
+// A head that cannot be read holds the retry back for today: no PR, the
+// scan left unreported for the next day, logged.
+func TestRetryHeldHeadUnreadable(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePR("PRJ", "a")
+	e.bb.setFail(func(method, _, _ string) error {
+		if method == "BranchHead" {
+			return serverError("branches")
+		}
+		return nil
+	})
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the scan = %d, want none opened", got)
+	}
+	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt != nil {
+		t.Errorf("scan = %+v, %v; want it left unreported", s, err)
+	}
+	if got := logs.String(); !strings.Contains(got, "msg=report_retry_held") || !strings.Contains(got, "reason=head_unreadable") {
+		t.Errorf("logs = %s, want the retry held as head_unreadable", got)
+	}
+}
+
 // cancelOnOpen is a Reporter that shuts the day down once a report opened a
 // PR.
 type cancelOnOpen struct {

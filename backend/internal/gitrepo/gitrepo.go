@@ -302,8 +302,12 @@ func (c *Client) watch(ctx context.Context, dir string, cancel context.CancelCau
 
 // dirSize is the bytes of the regular files under dir. git renames and
 // deletes temporary files while it runs: a file gone mid-walk is skipped.
+// A file under two names counts once: git finishes an object by linking its
+// temporary file to the final name before it unlinks the temporary one, and
+// a rename mid-walk shows one file twice.
 func dirSize(dir string) (int64, error) {
 	var total int64
+	seen := map[uint64]bool{}
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -320,6 +324,12 @@ func dirSize(dir string) (int64, error) {
 				return nil
 			}
 			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if seen[st.Ino] {
+				return nil
+			}
+			seen[st.Ino] = true
 		}
 		total += info.Size()
 		return nil

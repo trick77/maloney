@@ -169,7 +169,10 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 // Safe to call again at any point, a crash included: each finding is marked
 // reported right after its comment, and the PR row is written before
 // Bitbucket is asked to open it. A comment that fails is logged and left for
-// the next call; the error is for when nothing could be posted at all.
+// the next call; the error is for when nothing could be posted at all. A call
+// that opened a PR and posted nothing into it returns the error with
+// Result.Opened set: the PR stays live, and the next call posts into it
+// rather than opening another.
 func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) (Result, error) {
 	log := d.Log
 	if log == nil {
@@ -498,10 +501,11 @@ func (r *run) reviewers(ctx context.Context, from, to string) []string {
 // the one comment in flight. A finding the PR already holds (by id, or
 // overlapping one of its findings: same file, a shared evidence line) is not
 // posted again but linked to the comment that holds it, so it stops coming
-// back; a link takes no comment slot. Once the PR's comments and this call's
-// attempts reach the cap, the rest is left (Result.Left). A failed comment
-// takes its slot for this call, so no later finding is posted in its place;
-// the next call, counting the PR's comments afresh, retries it first.
+// back; a link takes no comment slot. Once the PR's comments reach the cap,
+// the rest is left (Result.Left). Only a posted comment holds a slot: a
+// failed one is skipped and the next finding takes the slot, so a comment
+// Bitbucket refuses every time cannot keep the PR empty. The failed finding
+// stays unreported, for a later call to retry when a slot is free.
 func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) error {
 	slots := r.max - commentCount(held)
 	var failed []error
@@ -521,7 +525,7 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 			r.res.Linked++
 			continue
 		}
-		if r.res.Posted+r.res.Failed >= slots {
+		if r.res.Posted >= slots {
 			r.res.Left++
 			continue
 		}

@@ -258,6 +258,7 @@ Go types:
 | `updated_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `finished_at` | TEXT | yes |  |  |
 | `reported_at` | TEXT | yes |  |  |
+| `chunks_scanned` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -268,6 +269,7 @@ Checks:
 
 - `CHECK (status IN ('running', 'completed', 'abandoned', 'too_large'))`
 - `CHECK (next_index >= 0)`
+- `CHECK (chunks_scanned >= 0)`
 
 ## Diagram
 
@@ -409,5 +411,6 @@ erDiagram
         TEXT updated_at
         TEXT finished_at
         TEXT reported_at
+        INTEGER chunks_scanned
     }
 ```

@@ -335,7 +335,7 @@ func (r *run) open(ctx context.Context, n int) (*store.PR, error) {
 	}
 	pr := bitbucket.NewPR{
 		Title:       prTitle(lang, date),
-		Description: prDescription(lang, n, r.scan.CommitID, marker),
+		Description: prDescription(lang, factsOf(r.scan, n, marker)),
 		FromBranch:  branch,
 		ToBranch:    target,
 		Reviewers:   r.reviewers(ctx, branch, target),

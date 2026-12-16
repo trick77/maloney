@@ -41,8 +41,10 @@ func IsMuteReply(text string) bool {
 // texts is one language's fixed wording of the PR and its comments.
 type texts struct {
 	title, category, file, line, lines, view, attack, evidence, proof, masked, mute string
-	description                                                                     string
-	marker                                                                          string
+	// The PR description: intro, the cut paragraph for a scan cut at the
+	// chunk limit, then how to mute and what the PR changes.
+	intro, cut, rest string
+	marker           string
 }
 
 // textsOf is lang's wording; German unless the team writes English. German
@@ -61,9 +63,11 @@ func textsOf(lang config.Lang) texts {
 			proof:    "The judge confirmed the finding with these lines:",
 			masked:   "Lines that may hold a secret are masked.",
 			mute:     "False positive? Reply to this comment with exactly `%s` to mute the finding.",
-			description: "maloney's daily security scan found %d critical %s in this repository " +
-				"(scanned commit `%s`). Each finding is a comment on this pull request.\n\n" +
-				"False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
+			intro: "maloney's daily security scan found %d critical %s in this repository " +
+				"(scanned commit `%s`). Each finding is a comment on this pull request.",
+			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
+				"files, the rest was not scanned.",
+			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
 				"and not reported again.\n\n" +
 				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
 				"it has no other effect on the code, and declining mutes nothing. Decline it once the " +
@@ -86,9 +90,11 @@ func textsOf(lang config.Lang) texts {
 		proof:    "Der Judge hat den Befund anhand dieser Zeilen bestätigt:",
 		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
 		mute:     "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet.",
-		description: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
-			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.\n\n" +
-			"Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
+		intro: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
+			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.",
+		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
+			"Dateien erreicht, der Rest wurde nicht gescannt.",
+		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
 			"stummgeschaltet und nicht mehr gemeldet.\n\n" +
 			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
 			"oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. " +
@@ -118,10 +124,36 @@ func prTitle(lang config.Lang, date string) string {
 	return fmt.Sprintf(textsOf(lang).title, date)
 }
 
-// prDescription is the report PR's description: what it is, how to mute,
-// what merging or declining does. Counts only, never finding text.
-func prDescription(lang config.Lang, n int, commit, marker string) string {
-	return fmt.Sprintf(textsOf(lang).description, n, findingsWord(lang, n), shortSHA(commit), MutePhrase(lang), marker)
+// prFacts are what the report PR's description states.
+type prFacts struct {
+	// Critical is the critical findings the PR reports.
+	Critical int
+	// Commit is the scanned commit, Marker the marker file's path.
+	Commit, Marker string
+	// Cut: the scan ended at the chunk limit (store.EndChunkLimit) after
+	// FilesReached (scanned or skipped) of FilesTotal files.
+	Cut                      bool
+	FilesReached, FilesTotal int
+}
+
+// factsOf are the description's facts of scan s.
+func factsOf(s *store.Scan, critical int, marker string) prFacts {
+	return prFacts{Critical: critical, Commit: s.CommitID, Marker: marker,
+		Cut:          s.EndReason != nil && *s.EndReason == store.EndChunkLimit,
+		FilesReached: s.FilesScanned + s.FilesSkipped, FilesTotal: s.FilesTotal}
+}
+
+// prDescription is the report PR's description: what it is, whether the
+// scan covered only part of the repository, how to mute, what merging or
+// declining does. Counts only, never finding text.
+func prDescription(lang config.Lang, f prFacts) string {
+	tx := textsOf(lang)
+	parts := []string{fmt.Sprintf(tx.intro, f.Critical, findingsWord(lang, f.Critical), shortSHA(f.Commit))}
+	if f.Cut {
+		parts = append(parts, fmt.Sprintf(tx.cut, f.FilesReached, f.FilesTotal))
+	}
+	parts = append(parts, fmt.Sprintf(tx.rest, MutePhrase(lang), f.Marker))
+	return strings.Join(parts, "\n\n")
 }
 
 // markerContent is the marker file: fixed text, no finding details.

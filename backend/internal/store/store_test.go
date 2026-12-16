@@ -2,9 +2,12 @@ package store
 
 import (
 	"database/sql"
+	"io/fs"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 
+	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/schemadoc"
 )
 
@@ -53,8 +56,44 @@ func TestMigrateTwice(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Errorf("schema_migrations = %d rows, want 1", n)
+	files, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(files) {
+		t.Errorf("schema_migrations = %d rows, want %d", n, len(files))
+	}
+}
+
+// A database 0.0.1 left behind (0001 alone, a scan in it) takes the later
+// migrations: the scan reads back with no chunks counted.
+func TestMigrateFromFirstRelease(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	first, err := migrationsFS.ReadFile("migrations/0001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Up(t.Context(), db, fstest.MapFS{"0001_init.sql": {Data: first}},
+		migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := InsertScan(t.Context(), db, newScan("a", "r", "c1"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate over 0001: %v", err)
+	}
+	s := mustScan(t)(GetScan(t.Context(), db, id))
+	if s.ChunksScanned != 0 || s.CommitID != "c1" {
+		t.Errorf("scan after migrating = %+v", s)
+	}
+	if _, err := db.Exec(`UPDATE scans SET chunks_scanned = -1 WHERE id = ?`, id); err == nil {
+		t.Error("negative chunks_scanned accepted")
 	}
 }
 

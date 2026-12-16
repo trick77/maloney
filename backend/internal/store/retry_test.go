@@ -116,8 +116,8 @@ func TestAdvanceCursor(t *testing.T) {
 	}
 	s := mustScan(t)(GetScan(ctx, db, id))
 	if s.NextIndex != 2 || s.NextLine != 1 || s.FilesScanned != 1 || s.FilesSkipped != 1 || s.FailedAttempts != 0 ||
-		!s.UpdatedAt.Equal(t0.Add(time.Minute)) {
-		t.Errorf("after advance = %+v", s)
+		s.ChunksScanned != 0 || !s.UpdatedAt.Equal(t0.Add(time.Minute)) {
+		t.Errorf("after advance = %+v; an advance counts no chunk", s)
 	}
 	if err := AdvanceCursor(ctx, db, id, Advance{Done: true, Skipped: 1}, t0); err != nil {
 		t.Fatal(err)

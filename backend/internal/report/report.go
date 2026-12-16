@@ -162,7 +162,9 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 
 // Report posts the scan's unreported critical findings (store.
 // UnreportedCritical) into the repo's report PR, opening one when the repo
-// has none live. Nothing to post opens nothing. A PR holds at most
+// has none live and its latest PR, declined, was not reopened in Bitbucket
+// (Reopened); a reopened one is recorded open and posted into. Nothing to
+// post opens nothing. A PR holds at most
 // Deps.MaxCommentsPerPR comments, counted over every call that posted into
 // it; the findings over the cap stay unreported (Result.Left) and go into
 // the next PR, opened by a later call once this one is merged or declined.
@@ -225,7 +227,8 @@ func (r *run) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if live != nil {
+	hadLive := live != nil
+	if hadLive {
 		// Settled before the findings are read: a PR that closed meanwhile
 		// gives its findings back to UnreportedCritical.
 		if live, err = r.settle(ctx, live); err != nil {
@@ -239,6 +242,19 @@ func (r *run) report(ctx context.Context) error {
 	fs = neverPostedFirst(fs)
 	if len(fs) == 0 {
 		return nil
+	}
+	if !hadLive {
+		// Bitbucket sends no event for a reopen: a declined PR open again is
+		// posted into, within the cap, not joined by a second one. Findings
+		// it holds are skipped by post. A row settle just closed was asked
+		// already.
+		latest, err := store.LatestPR(ctx, r.db, r.team.Slug, r.scan.Project, r.scan.Repo)
+		if err != nil {
+			return err
+		}
+		if live, err = r.reopen(ctx, latest); err != nil {
+			return err
+		}
 	}
 	var held []store.Finding
 	if live != nil {

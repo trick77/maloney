@@ -62,9 +62,10 @@ type Scan struct {
 	DayStartHour, DayStartMinute int
 	// MaxCallsPerDay is the model calls per team and scan day.
 	MaxCallsPerDay int
-	// MaxReposPerDay is the repos per team and scan day that get scan work:
-	// each one scanned can open a report PR, and a team works through only
-	// so many a day. MaxCallsPerDay stays the cost cap.
+	// MaxReposPerDay is the repos per team and scan day that get scan work
+	// or a report PR opened by a retried report: each can put a report PR
+	// before the team, and a team works through only so many a day.
+	// MaxCallsPerDay stays the cost cap.
 	MaxReposPerDay int
 	// MaxChunksPerRepo is the chunks one scan has answered before it ends
 	// with the files left unscanned (store.EndChunkLimit): a large repo

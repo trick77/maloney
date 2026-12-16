@@ -175,9 +175,9 @@ func TestCapAboveFindings(t *testing.T) {
 	}
 }
 
-// A comment that fails keeps its slot for the call: no later finding is
-// posted in its place. The next call counts the PR's comments afresh and
-// retries it into the free slot; the PR never holds more than the cap.
+// A comment that fails holds no slot: the next finding is posted in its
+// place. The failed one stays unreported; the full PR takes nothing more,
+// and once it is declined the next PR holds just the failed one.
 func TestCapFailedComment(t *testing.T) {
 	db := openTestDB(t)
 	bb := newFakeBB()
@@ -187,22 +187,70 @@ func TestCapFailedComment(t *testing.T) {
 	bb.failComment = "**finding 0**"
 
 	res := mustReport(t, d, scanID)
-	if res != (Result{Opened: true, Posted: 1, Failed: 1, Left: 1}) {
+	if res != (Result{Opened: true, Posted: 2, Failed: 1}) {
 		t.Errorf("report = %+v", res)
 	}
-	if got := bb.headlines(0); strings.Join(got, ",") != "finding 1" {
-		t.Errorf("comments = %v, want finding 1 only", got)
+	first := *livePR(t, db).PRID
+	if got := bb.headlines(first); strings.Join(got, ",") != "finding 1,finding 2" {
+		t.Errorf("comments = %v, want findings 1 and 2", got)
 	}
 
 	bb.failComment = ""
-	if res := mustReport(t, d, scanID); res != (Result{Posted: 1, Left: 1}) {
-		t.Errorf("retry = %+v, want the failed one posted, the third left", res)
+	before := len(bb.writes())
+	if res := mustReport(t, d, scanID); res != (Result{Left: 1}) {
+		t.Errorf("call on the full PR = %+v, want the failed one left", res)
 	}
-	if got := bb.headlines(0); strings.Join(got, ",") != "finding 1,finding 0" {
-		t.Errorf("comments = %v", got)
+	if w := bb.writes(); len(w) != before {
+		t.Errorf("call on the full PR wrote %v", w[before:])
 	}
-	if res := mustReport(t, d, scanID); res != (Result{Left: 1}) || len(bb.comments) != 2 || len(bb.created) != 1 {
-		t.Errorf("third call = %+v, comments %d, PRs %d; want the PR full at 2", res, len(bb.comments), len(bb.created))
+
+	bb.prs[0].state = "DECLINED"
+	if res := mustReport(t, d, scanID); res != (Result{Opened: true, Posted: 1}) {
+		t.Errorf("call after the decline = %+v", res)
+	}
+	if got := bb.headlines(*livePR(t, db).PRID); strings.Join(got, ",") != "finding 0" {
+		t.Errorf("second PR comments = %v, want the failed one only", got)
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled with every finding posted")
+	}
+}
+
+// With a cap of 1, a comment Bitbucket refuses every time does not keep the
+// PR empty: the next finding fills it. A PR opened for nothing but refused
+// comments is an error with Opened set, and stays the live PR: the next
+// call posts into it and opens no other.
+func TestCapRefusedCommentCapOne(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 1)
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 2)...)
+	bb.failComment = "**finding 0**"
+
+	if res := mustReport(t, d, scanID); res != (Result{Opened: true, Posted: 1, Failed: 1}) {
+		t.Errorf("report = %+v", res)
+	}
+	if got := bb.headlines(0); strings.Join(got, ",") != "finding 1" {
+		t.Errorf("comments = %v, want finding 1", got)
+	}
+
+	bb.prs[0].state = "DECLINED"
+	res, err := Report(t.Context(), d, testTeam(config.EN), scanID)
+	if err == nil || res != (Result{Opened: true, Failed: 1}) {
+		t.Errorf("report of the refused one alone = %+v, %v; want an error with the PR opened", res, err)
+	}
+	live := livePR(t, db)
+	if live == nil || live.PRID == nil || *live.PRID != bb.prs[1].id {
+		t.Fatalf("live PR = %+v, want the one just opened", live)
+	}
+
+	bb.failComment = ""
+	if res := mustReport(t, d, scanID); res != (Result{Posted: 1}) || len(bb.created) != 2 {
+		t.Errorf("next call = %+v, PRs %d; want the refused one posted into the open PR", res, len(bb.created))
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled")
 	}
 }
 

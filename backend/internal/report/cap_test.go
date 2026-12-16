@@ -254,6 +254,43 @@ func TestCapRefusedCommentCapOne(t *testing.T) {
 	}
 }
 
+// A full report PR declined (the webhook closes its row) and reopened in
+// Bitbucket, which sends no event for it, gets no second PR beside it: the
+// next call finds it open again and posts nothing into the full PR; with
+// room under the cap it posts into it, up to the cap.
+func TestCapReopenedPR(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 5)...)
+	mustReport(t, capDeps(db, bb, 2), scanID)
+	row := livePR(t, db)
+	if err := store.SetPRState(t.Context(), db, row.ID, store.PRDeclined, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(bb.writes())
+	if res := mustReport(t, capDeps(db, bb, 2), scanID); res != (Result{Left: 3}) {
+		t.Errorf("report after the reopen = %+v, want nothing posted, three left", res)
+	}
+	if w := bb.writes(); len(w) != before {
+		t.Errorf("report after the reopen wrote %v", w[before:])
+	}
+	if live := livePR(t, db); live == nil || live.ID != row.ID {
+		t.Fatalf("live PR = %+v, want row %d open again", live, row.ID)
+	}
+
+	if res := mustReport(t, capDeps(db, bb, 3), scanID); res != (Result{Posted: 1, Left: 2}) {
+		t.Errorf("report with room for one = %+v", res)
+	}
+	if got := bb.headlines(*row.PRID); strings.Join(got, ",") != "finding 0,finding 1,finding 2" {
+		t.Errorf("PR comments = %v", got)
+	}
+	if len(bb.created) != 1 {
+		t.Errorf("PRs created = %d, want 1", len(bb.created))
+	}
+}
+
 // A new PR takes a finding linked to one posted before it in the same call
 // without a slot, and its description counts it among those it holds.
 func TestCapCountsLinksAtOpen(t *testing.T) {

@@ -191,7 +191,7 @@ type cancelOnReport struct {
 	cancel func()
 }
 
-func (c *cancelOnReport) Report(ctx context.Context, _ *config.Team, scanID int64) (report.Result, error) {
+func (c *cancelOnReport) Report(ctx context.Context, _ *config.Team, scanID int64, _ report.Gate) (report.Result, error) {
 	c.mu.Lock()
 	c.reports[scanID]++
 	c.mu.Unlock()

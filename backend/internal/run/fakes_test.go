@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -70,13 +71,14 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		t.Fatal(err)
 	}
 	clones := filepath.Join(t.TempDir(), "clones")
+	clock := &fakeClock{now: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)}
 	return &env{
 		t: t, db: db, clones: clones,
 		git:      gitrepo.New(gittest.Bin(t), clones, 1<<30),
-		clock:    &fakeClock{now: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)},
+		clock:    clock,
 		bb:       &fakeBB{repos: map[repoKey]*fakeRepo{}, projects: map[string][]*fakeRepo{}},
 		model:    &fakeModel{},
-		reporter: &fakeReporter{db: db, reports: map[int64]int{}},
+		reporter: &fakeReporter{db: db, reports: map[int64]int{}, opened: map[int64]int{}, now: clock.Now},
 		// Each fixture file (5 lines) costs about 8 under lineCount: one file
 		// per chunk. Repos per day high enough for the tests that scan
 		// several in a day; the repo limit's tests set their own. The chunk
@@ -539,8 +541,14 @@ type fakeReporter struct {
 	reopenAsks int
 	// capped, while not empty, are the results of the next reports, one
 	// each, as of a report the comment cap stopped: nothing is marked
-	// reported, so the scan stays unsettled.
+	// reported, so the scan stays unsettled. One with Opened asks the gate
+	// first: let through, it closes the repo's live row as declined (the
+	// team closed the full PR) and writes an open row stamped now; held
+	// back, it opens nothing and leaves its findings. opened counts the rows
+	// written per scan.
 	capped []report.Result
+	opened map[int64]int
+	now    func() time.Time
 }
 
 var (
@@ -597,7 +605,7 @@ func (f *fakeReporter) settleCalls() int {
 	return f.settles
 }
 
-func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64) (report.Result, error) {
+func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reports[scanID]++
@@ -607,7 +615,13 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64)
 	if len(f.capped) > 0 {
 		res := f.capped[0]
 		f.capped = f.capped[1:]
-		return res, nil
+		if !res.Opened {
+			return res, nil
+		}
+		if mayOpen != nil && !mayOpen(ctx) {
+			return report.Result{Left: res.Posted + res.Linked + res.Left}, nil
+		}
+		return res, f.openPR(ctx, scanID)
 	}
 	fs, err := store.UnreportedCritical(ctx, f.db, scanID)
 	if err != nil {
@@ -619,6 +633,36 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64)
 		}
 	}
 	return report.Result{Posted: len(fs)}, nil
+}
+
+// openPR writes an open report PR row for the scan's repo, a live one
+// closed as declined before; f.mu held.
+func (f *fakeReporter) openPR(ctx context.Context, scanID int64) error {
+	s, err := store.GetScan(ctx, f.db, scanID)
+	if err != nil || s == nil {
+		return cmp.Or(err, fmt.Errorf("scan %d not found", scanID))
+	}
+	now := f.now()
+	if live, err := store.LivePR(ctx, f.db, s.TeamSlug, s.Project, s.Repo); err != nil {
+		return err
+	} else if live != nil {
+		if err := store.SetPRState(ctx, f.db, live.ID, store.PRDeclined, now); err != nil {
+			return err
+		}
+	}
+	id, err := store.InsertPR(ctx, f.db, store.NewPR{TeamSlug: s.TeamSlug, Project: s.Project, Repo: s.Repo,
+		Branch: report.BranchPrefix + strconv.FormatInt(scanID, 10), CommitID: s.CommitID}, now)
+	if err != nil {
+		return err
+	}
+	f.opened[scanID]++
+	return store.SetPROpened(ctx, f.db, id, int(id)+1000)
+}
+
+func (f *fakeReporter) openedPRs() map[int64]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.opened)
 }
 
 func (f *fakeReporter) counts() map[int64]int {

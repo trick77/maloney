@@ -84,9 +84,16 @@ type Result struct {
 	// comment the PR holds, Failed the comments that could not be posted.
 	Posted, Linked, Failed int
 	// Left are the findings left unreported because the PR holds
-	// MaxCommentsPerPR comments: they wait for the next PR.
+	// MaxCommentsPerPR comments, or because the call's Gate let it open no
+	// PR: they wait for a later call.
 	Left int
 }
+
+// Gate is asked right before a Report call opens a new PR, after the repo's
+// live PR was settled and a reopened one looked for; false opens none and
+// leaves the findings (Result.Left). A call that posts into a live PR, or
+// has nothing to post, never asks. nil always opens.
+type Gate func(ctx context.Context) bool
 
 // ClientFor is Deps.Bitbucket for production: the team's own client, logging
 // through log with team=. One client per team, kept while the team's
@@ -113,16 +120,16 @@ func ClientFor(log *slog.Logger) func(team *config.Team) (Bitbucket, error) {
 	}
 }
 
-// Reporter is Report bound to its deps, for a caller that wants an
-// interface Report(ctx, team, scanID) (Result, error).
+// Reporter is Gated bound to its deps, for a caller that wants an
+// interface Report(ctx, team, scanID, mayOpen) (Result, error).
 type Reporter struct{ deps Deps }
 
-// New binds Report to deps.
+// New binds Gated to deps.
 func New(deps Deps) *Reporter { return &Reporter{deps: deps} }
 
-// Report is the package Report on r's deps.
-func (r *Reporter) Report(ctx context.Context, team *config.Team, scanID int64) (Result, error) {
-	return Report(ctx, r.deps, team, scanID)
+// Report is the package Gated on r's deps.
+func (r *Reporter) Report(ctx context.Context, team *config.Team, scanID int64, mayOpen Gate) (Result, error) {
+	return Gated(ctx, r.deps, team, scanID, mayOpen)
 }
 
 // Settle is the package Settle on r's deps.
@@ -176,6 +183,11 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 // Result.Opened set: the PR stays live, and the next call posts into it
 // rather than opening another.
 func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) (Result, error) {
+	return Gated(ctx, d, team, scanID, nil)
+}
+
+// Gated is Report that asks mayOpen before it opens a new PR (Gate).
+func Gated(ctx context.Context, d Deps, team *config.Team, scanID int64, mayOpen Gate) (Result, error) {
 	log := d.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -203,7 +215,7 @@ func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) (Resul
 	if err != nil {
 		return Result{}, fmt.Errorf("report scan %d: %w", scanID, err)
 	}
-	r := &run{db: d.DB, bb: bb, clock: clock, team: team, scan: sc, max: maxComments,
+	r := &run{db: d.DB, bb: bb, clock: clock, team: team, scan: sc, max: maxComments, mayOpen: mayOpen,
 		log: log.With("project", sc.Project, "repo", sc.Repo, "scan", scanID)}
 	err = r.report(ctx)
 	return r.res, err
@@ -220,6 +232,8 @@ type run struct {
 	// max is the comments a PR holds; res is what the call did so far.
 	max int
 	res Result
+	// mayOpen is the call's Gate; nil opens.
+	mayOpen Gate
 }
 
 func (r *run) report(ctx context.Context) error {
@@ -262,6 +276,10 @@ func (r *run) report(ctx context.Context) error {
 			return err
 		}
 	} else {
+		if r.mayOpen != nil && !r.mayOpen(ctx) {
+			r.res.Left = len(fs)
+			return nil
+		}
 		if live, err = r.open(ctx, fs); err != nil {
 			return err
 		}

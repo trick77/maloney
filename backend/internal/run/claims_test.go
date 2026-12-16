@@ -264,12 +264,12 @@ type unclaimOnReport struct {
 	done bool
 }
 
-func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64) (report.Result, error) {
+func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error) {
 	if !u.done {
 		u.done = true
 		u.do(ctx)
 	}
-	return u.fakeReporter.Report(ctx, tm, scanID)
+	return u.fakeReporter.Report(ctx, tm, scanID, mayOpen)
 }
 
 // A repo of a whole project the team holds is held unless excluded; one

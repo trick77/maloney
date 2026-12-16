@@ -2,13 +2,129 @@ package run
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/store"
 )
+
+// cappedScans runs day 1 with room for every repo, each scan's report
+// opening a PR the comment cap left findings over; the scans, oldest first.
+func cappedScans(e *env, tm *config.Team, repos ...string) []store.Scan {
+	e.t.Helper()
+	e.scan.MaxReposPerDay = len(repos)
+	e.model.critical = true
+	for _, name := range repos {
+		e.addRepo("PRJ", name, goFiles(1))
+		e.reporter.capped = append(e.reporter.capped, report.Result{Opened: true, Posted: 1, Left: 2})
+	}
+	e.runDay(e.runner(), tm, day1)
+	scans := e.scans(tm.Slug)
+	if len(scans) != len(repos) {
+		e.t.Fatalf("day 1 scans = %d, want %d", len(scans), len(repos))
+	}
+	return scans
+}
+
+// sumOpened is the report PRs the fake opened, over every scan.
+func sumOpened(e *env) int {
+	n := 0
+	for _, c := range e.reporter.openedPRs() {
+		n += c
+	}
+	return n
+}
+
+// The day's repo limit bounds the PRs retries open: three capped reports
+// whose full PRs were closed, a limit of one, and the day opens one
+// remainder PR, holds the other two back and scans nothing new.
+func TestRetryRepoLimit(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	scans := cappedScans(e, tm, "a", "b", "c")
+
+	e.scan.MaxReposPerDay = 1
+	for range scans {
+		e.reporter.capped = append(e.reporter.capped, report.Result{Opened: true, Posted: 1, Left: 1})
+	}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	for _, s := range scans {
+		if got := e.reporter.counts()[s.ID]; got != 2 {
+			t.Errorf("reports of %s = %d, want the retry", s.Repo, got)
+		}
+	}
+	if got := sumOpened(e); got != 4 {
+		t.Errorf("PRs opened = %d, want 3 on day 1 and 1 on day 2", got)
+	}
+	if n := strings.Count(logs.String(), "msg=report_retry_held"); n != 2 {
+		t.Errorf("held retries logged = %d, want 2: %s", n, logs.String())
+	}
+	if got := len(e.scans("t1")); got != 3 {
+		t.Errorf("scans = %d, want no new one", got)
+	}
+	if got := e.dayOutcome("t1", day2); got != store.DayRepoLimit {
+		t.Errorf("day 2 outcome = %q, want %q", got, store.DayRepoLimit)
+	}
+}
+
+// A remainder PR a retry opened counts after a restart within the day: the
+// count is seeded from the report PRs opened since the day was claimed, so
+// the next retry opens none.
+func TestRetryRepoLimitAcrossRestart(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	scans := cappedScans(e, tm, "a", "b")
+
+	e.scan.MaxReposPerDay = 1
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	r := e.runner()
+	r.d.Reporter = &cancelOnOpen{fakeReporter: e.reporter, cancel: cancel}
+	if err := r.RunDay(ctx, tm, day2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunDay() = %v, want canceled", err)
+	}
+	if got := e.reporter.openedPRs()[scans[0].ID]; got != 2 {
+		t.Fatalf("PRs of a = %d, want the remainder PR opened before the shutdown", got)
+	}
+
+	// a's PR is live: nothing to open; b's retry would open the next PR.
+	e.reporter.capped = []report.Result{{Left: 1}, {Opened: true, Posted: 1, Left: 1}}
+	e.runDay(e.runner(), tm, day2)
+	if got := e.reporter.counts()[scans[1].ID]; got != 2 {
+		t.Fatalf("reports of b = %d, want the retry", got)
+	}
+	if got := e.reporter.openedPRs()[scans[1].ID]; got != 1 {
+		t.Errorf("PRs of b = %d, want none opened after the restart", got)
+	}
+	if got := e.dayOutcome("t1", day2); got != store.DayRepoLimit {
+		t.Errorf("day 2 outcome = %q, want %q", got, store.DayRepoLimit)
+	}
+}
+
+// cancelOnOpen is a Reporter that shuts the day down once a report opened a
+// PR.
+type cancelOnOpen struct {
+	*fakeReporter
+	cancel func()
+}
+
+func (c *cancelOnOpen) Report(ctx context.Context, tm *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error) {
+	res, err := c.fakeReporter.Report(ctx, tm, scanID, mayOpen)
+	if res.Opened {
+		c.cancel()
+	}
+	return res, err
+}
 
 // A report the comment cap stopped is no failure: logged at info as
 // report_capped, not as report_incomplete. The next day's retry counts as

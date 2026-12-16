@@ -60,10 +60,11 @@ type ModelFactory func(team *config.Team) (scan.Asker, error)
 
 // Reporter reports a completed scan (its critical findings, as a PR) and
 // says what it did: whether it opened a PR (one of the day's repos) and how
-// many findings the comment cap left for the next PR. An error is logged; it
-// never fails the day.
+// many findings the comment cap left for the next PR. mayOpen, when not nil,
+// is asked right before it would open a new PR (report.Gate); false opens
+// none. An error is logged; it never fails the day.
 type Reporter interface {
-	Report(ctx context.Context, team *config.Team, scanID int64) (report.Result, error)
+	Report(ctx context.Context, team *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error)
 }
 
 // Settler is a Reporter that can settle a repo's live report PR against

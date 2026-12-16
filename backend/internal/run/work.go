@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/prompts"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -517,22 +518,23 @@ func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) er
 		"chunks", s.ChunksScanned)
 	sr.close()
 	w.removeClone(ctx, sr.repo)
-	return w.report(ctx, s)
+	return w.report(ctx, s, nil)
 }
 
-// report hands a completed scan to the Reporter and records it reported
-// once every finding it had to post was posted (store.ReportSettled). A
-// failed or partial report is logged and left for the retry at the start of
-// a later day (retryReports); it never fails the day. A report that opened a
-// PR counts as one of the day's repos (Scan.MaxReposPerDay): the team got a
-// PR to work on. One the comment cap stopped is no failure: its rest waits
-// for the next PR, which a retry opens once the team closed this one.
-func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
+// report hands a completed scan to the Reporter, mayOpen asked before it
+// opens a PR (nil opens), and records it reported once every finding it had
+// to post was posted (store.ReportSettled). A failed or partial report is
+// logged and left for the retry at the start of a later day (retryReports);
+// it never fails the day. A report that opened a PR counts as one of the
+// day's repos (Scan.MaxReposPerDay): the team got a PR to work on. One the
+// comment cap stopped is no failure: its rest waits for the next PR, which a
+// retry opens once the team closed this one.
+func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate) error {
 	r := w.r
 	if r.d.Reporter == nil {
 		return nil
 	}
-	res, err := r.d.Reporter.Report(ctx, w.team, s.ID)
+	res, err := r.d.Reporter.Report(ctx, w.team, s.ID, mayOpen)
 	if res.Opened {
 		w.scanned[keyOf(s.Project, s.Repo)] = true
 	}
@@ -565,6 +567,8 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
 // went through, on repos the team still holds. Report is idempotent per
 // finding, so a report that got halfway posts only the rest, and one the
 // comment cap stopped opens the next PR once the team closed the full one.
+// A retry opens a PR only while the day has a repo left (retryMayOpen):
+// posting into a live PR is never held back.
 func (w *dayWork) retryReports(ctx context.Context) error {
 	if w.r.d.Reporter == nil {
 		return nil
@@ -579,11 +583,26 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 			continue
 		}
 		w.r.log.InfoContext(ctx, "report_retried", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		if err := w.report(ctx, s); err != nil {
+		mayOpen := func(ctx context.Context) bool { return w.retryMayOpen(ctx, s) }
+		if err := w.report(ctx, s, mayOpen); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// retryMayOpen is the Gate of a retried report: a new PR counts as one of
+// the day's repos, so it opens only while Scan.MaxReposPerDay is not
+// reached, or when the repo is counted already. Held back, the rest waits
+// for a later day (logged).
+func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) bool {
+	k := keyOf(s.Project, s.Repo)
+	if w.scanned[k] || len(w.scanned) < w.r.d.Scan.MaxReposPerDay {
+		return true
+	}
+	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+		"reason", "repo_limit")
+	return false
 }
 
 // judgeAll judges the scan's unjudged findings with scan.Judge, run after

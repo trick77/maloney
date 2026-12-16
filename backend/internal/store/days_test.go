@@ -81,8 +81,9 @@ func TestBudget(t *testing.T) {
 	}
 }
 
-// A day's repos: those with a call that day, any kind, and the day's scan's
-// repo, each once; another day's or team's do not count.
+// A day's repos: those with a call that day, any kind, the day's scan's
+// repo and those a report PR was opened for in the day, each once; another
+// day's or team's do not count.
 func TestDayRepos(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
@@ -111,6 +112,33 @@ func TestDayRepos(t *testing.T) {
 	if err := SetDayScan(ctx, db, "a", day, id); err != nil {
 		t.Fatal(err)
 	}
+	// Report PRs: opened in the day counts; one still opening, one opened
+	// before the day's claim, one in the next day or another team's do not.
+	next := t0.Add(24 * time.Hour)
+	if _, _, err := ClaimDay(ctx, db, "a", "2026-12-15", next); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct {
+		team, repo string
+		at         time.Time
+		opened     bool
+	}{
+		{"a", "pr", t0, true},
+		{"a", "opening", t0.Add(time.Hour), false},
+		{"a", "early", t0.Add(-time.Second), true},
+		{"a", "later", next.Add(time.Hour), true},
+		{"b", "theirs", t0.Add(time.Hour), true},
+	} {
+		row, err := InsertPR(ctx, db, NewPR{TeamSlug: p.team, Project: "P", Repo: p.repo, Branch: "b", CommitID: "c"}, p.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.opened {
+			if err := SetPROpened(ctx, db, row, int(row)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	got, err := DayRepos(ctx, db, "a", day)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +148,7 @@ func TestDayRepos(t *testing.T) {
 		repos = append(repos, r.Project+"/"+r.Repo)
 	}
 	slices.Sort(repos)
-	if want := []string{"P/j", "P/quiet", "P/r"}; !slices.Equal(repos, want) {
+	if want := []string{"P/j", "P/pr", "P/quiet", "P/r"}; !slices.Equal(repos, want) {
 		t.Errorf("day repos = %v, want %v", repos, want)
 	}
 }

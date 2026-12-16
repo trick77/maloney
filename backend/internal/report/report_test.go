@@ -62,7 +62,7 @@ func TestOpenPostAndRepeat(t *testing.T) {
 	scanID := newScan(t, db, commit)
 	ids := insert(t, db, finding(scanID, "a.go", "first", "q := a + b"), finding(scanID, "b.go", "second", "exec(cmd)"))
 	r := New(d)
-	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID); err != nil {
+	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"CreateBranch " + day, "EditFile .maloney/security-scan-" + date + "-1.md",
@@ -101,7 +101,7 @@ func TestOpenPostAndRepeat(t *testing.T) {
 
 	// Called again for the same scan: nothing new is written.
 	before := len(bb.writes())
-	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID); err != nil {
+	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if w := bb.writes(); len(w) != before {

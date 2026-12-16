@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -288,6 +289,32 @@ func TestCapReopenedPR(t *testing.T) {
 	}
 	if len(bb.created) != 1 {
 		t.Errorf("PRs created = %d, want 1", len(bb.created))
+	}
+}
+
+// A gate that refuses keeps a call from opening a PR: nothing is written,
+// the findings are left. Posting into a live PR never asks it.
+func TestGateHoldsOpen(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 2)
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 3)...)
+	asked := 0
+	refuse := func(context.Context) bool { asked++; return false }
+
+	res, err := Gated(t.Context(), d, testTeam(config.EN), scanID, refuse)
+	if err != nil || res != (Result{Left: 3}) || asked != 1 {
+		t.Errorf("refused report = %+v, %v, asked %d; want three left, asked once", res, err, asked)
+	}
+	if w := bb.writes(); len(w) != 0 {
+		t.Errorf("refused report wrote %v", w)
+	}
+
+	mustReport(t, capDeps(db, bb, 1), scanID)
+	res, err = Gated(t.Context(), d, testTeam(config.EN), scanID, refuse)
+	if err != nil || res != (Result{Posted: 1, Left: 1}) || asked != 1 {
+		t.Errorf("report into the live PR = %+v, %v, asked %d; want one posted, the gate not asked", res, err, asked)
 	}
 }
 

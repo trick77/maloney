@@ -14,7 +14,7 @@ const (
 	// DayBudgetSpent: the day's calls are used up.
 	DayBudgetSpent = "budget_spent"
 	// DayRepoLimit: the day's repos (config.Scan.MaxReposPerDay) got their
-	// scan work, calls left over.
+	// scan work or a report PR (a retried report's next PR), calls left over.
 	DayRepoLimit = "repo_limit"
 	// DayNothingToScan: every repo was skipped (unchanged head, open report
 	// PR, excluded) before the budget ran out.
@@ -143,15 +143,23 @@ func BudgetCallsUsed(ctx context.Context, q Querier, team, day string) (int, err
 }
 
 // DayRepos are the repos the team's scan day worked on: those with a model
-// call of the day, of any kind, and the repo of the day's last scan
+// call of the day, of any kind, the repo of the day's last scan
 // (days.scan_id, set before its first call), which covers a scan that
-// completed without one. A restart counts them again from here.
+// completed without one, and those a report PR was opened for in the day
+// (pr_id set, created between the day's claimed_at and the next day's). A
+// restart counts them again from here. prs.created_at and days.claimed_at
+// are both the wall clock, compared as text.
 func DayRepos(ctx context.Context, q Querier, team, day string) ([]RepoRef, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT project_key, repo_slug FROM calls WHERE team_slug = ? AND day = ?
+		SELECT project_key, repo_slug FROM calls WHERE team_slug = ?1 AND day = ?2
 		UNION
 		SELECT s.project_key, s.repo_slug FROM days d JOIN scans s ON s.id = d.scan_id
-		WHERE d.team_slug = ? AND d.day = ?`, team, day, team, day)
+		WHERE d.team_slug = ?1 AND d.day = ?2
+		UNION
+		SELECT p.project_key, p.repo_slug FROM days d JOIN prs p ON p.team_slug = d.team_slug
+		WHERE d.team_slug = ?1 AND d.day = ?2 AND p.pr_id IS NOT NULL AND p.created_at >= d.claimed_at		  AND NOT EXISTS (SELECT 1 FROM days n
+		                  WHERE n.team_slug = d.team_slug AND n.day > d.day AND p.created_at >= n.claimed_at)`,
+		team, day)
 	if err != nil {
 		return nil, fmt.Errorf("day repos: %w", err)
 	}

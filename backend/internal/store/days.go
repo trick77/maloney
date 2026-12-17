@@ -16,6 +16,9 @@ const (
 	// DayRepoLimit: the day's repos (config.Scan.MaxReposPerDay) got their
 	// scan work or a report PR (a retried report's next PR), calls left over.
 	DayRepoLimit = "repo_limit"
+	// DayCostLimit: the day's spend reached config.Scan.MaxNanoUSDPerDay
+	// before the next profile or scan call, calls left over.
+	DayCostLimit = "cost_limit"
 	// DayNothingToScan: every repo was skipped (unchanged head, open report
 	// PR, excluded) before the budget ran out.
 	DayNothingToScan = "nothing_to_scan"
@@ -182,6 +185,19 @@ func RemainingBudget(ctx context.Context, q Querier, team, day string, maxCalls 
 		return 0, err
 	}
 	return max(0, maxCalls-used), nil
+}
+
+// DaySpent is the team's spend on the scan day: every call of the day,
+// profile, scan and judge, failed ones included; an unpriced call (cost
+// NULL) adds nothing.
+func DaySpent(ctx context.Context, q Querier, team, day string) (DaySpend, error) {
+	var s DaySpend
+	if err := q.QueryRowContext(ctx, `
+		SELECT coalesce(sum(cost_nano_usd), 0), count(*), count(cost_nano_usd) FROM calls
+		WHERE team_slug = ? AND day = ?`, team, day).Scan(&s.NanoUSD, &s.Calls, &s.Priced); err != nil {
+		return DaySpend{}, fmt.Errorf("day spend: %w", err)
+	}
+	return s, nil
 }
 
 // execOne runs an UPDATE that must hit exactly one row.

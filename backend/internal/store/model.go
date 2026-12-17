@@ -227,3 +227,13 @@ type Claim struct {
 	ClaimedBy string
 	ClaimedAt time.Time
 }
+
+// DaySpend is what the team's model calls of a scan day cost (DaySpent):
+// NanoUSD sums the priced ones; Calls counts them all, Priced those with a
+// cost.
+//
+// Table: -
+type DaySpend struct {
+	NanoUSD       int64
+	Calls, Priced int
+}

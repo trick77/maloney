@@ -12,6 +12,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -33,6 +34,7 @@ const (
 	EnvScanDayStart        = "BACKEND_SCAN_DAY_START"
 	EnvScanMaxCalls        = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
 	EnvScanMaxRepos        = "BACKEND_SCAN_MAX_REPOS_PER_DAY"
+	EnvScanMaxUSD          = "BACKEND_SCAN_MAX_USD_PER_DAY"
 	EnvScanMaxChunks       = "BACKEND_SCAN_MAX_CHUNKS_PER_REPO"
 	EnvScanMaxComments     = "BACKEND_SCAN_MAX_COMMENTS_PER_PR"
 	EnvScanChunkTokens     = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
@@ -45,6 +47,7 @@ const (
 	DefaultScanDayStart    = "02:00"
 	DefaultScanMaxCalls    = 3
 	DefaultScanMaxRepos    = 1
+	DefaultScanMaxUSD      = "3"
 	DefaultScanMaxChunks   = 10
 	DefaultScanMaxComments = 10
 	DefaultChunkTokens     = 150000
@@ -65,8 +68,11 @@ type Scan struct {
 	// MaxReposPerDay is the repos per team and scan day that get scan work
 	// or a report PR opened by a retried report: each can put a report PR
 	// before the team, and a team works through only so many a day.
-	// MaxCallsPerDay stays the cost cap.
 	MaxReposPerDay int
+	// MaxNanoUSDPerDay is the model spend per team and scan day, in nano USD
+	// (the calls table's unit): the call budget bounds calls, not money, and
+	// one call on a large chunk or an expensive model costs many cheap ones.
+	MaxNanoUSDPerDay int64
 	// MaxChunksPerRepo is the chunks one scan has answered before it ends
 	// with the files left unscanned (store.EndChunkLimit): a large repo
 	// would otherwise hold the team's only scan slot for days. The file
@@ -127,6 +133,40 @@ func positive(r *kitenv.Reader, name string, def int) int {
 	return v
 }
 
+// usdRE is a plain decimal dollar amount: digits, at most nine decimals (one
+// nano USD). No sign, no exponent, no thousands separator.
+var usdRE = regexp.MustCompile(`^([0-9]+)(?:\.([0-9]{1,9}))?$`)
+
+// dollars is a positive dollar amount in nano USD, parsed exactly: a float
+// would turn 0.1 into a sliver less.
+func dollars(r *kitenv.Reader, name, def string) int64 {
+	v := r.String(name, def)
+	n, ok := parseNanoUSD(v)
+	if !ok {
+		r.Fail("%s: must be a positive amount in US dollars with at most 9 decimals, such as 3 or 2.50, got %q", name, v)
+	}
+	return n
+}
+
+// parseNanoUSD is s, a decimal dollar amount (usdRE), in nano USD; false
+// for zero, a malformed amount or one past int64.
+func parseNanoUSD(s string) (int64, bool) {
+	m := usdRE.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	whole, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || whole > (math.MaxInt64-999_999_999)/1_000_000_000 {
+		return 0, false
+	}
+	var frac int64
+	if m[2] != "" {
+		frac, _ = strconv.ParseInt(m[2]+strings.Repeat("0", 9-len(m[2])), 10, 64)
+	}
+	n := whole*1_000_000_000 + frac
+	return n, n > 0
+}
+
 // setEmpty reports a variable set to blank. kit's reader takes blank as
 // unset (the default); for the scan day start blank is a typo, not a choice.
 func setEmpty(lookup func(string) (string, bool), name string) bool {
@@ -147,6 +187,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		Scan: Scan{
 			MaxCallsPerDay:   positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
 			MaxReposPerDay:   positive(r, EnvScanMaxRepos, DefaultScanMaxRepos),
+			MaxNanoUSDPerDay: dollars(r, EnvScanMaxUSD, DefaultScanMaxUSD),
 			MaxChunksPerRepo: positive(r, EnvScanMaxChunks, DefaultScanMaxChunks),
 			MaxCommentsPerPR: positive(r, EnvScanMaxComments, DefaultScanMaxComments),
 			ChunkTokens:      positive(r, EnvScanChunkTokens, DefaultChunkTokens),

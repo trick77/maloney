@@ -82,9 +82,10 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		// Each fixture file (5 lines) costs about 8 under lineCount: one file
 		// per chunk. Repos per day high enough for the tests that scan
 		// several in a day; the repo limit's tests set their own. The chunk
-		// cap out of reach but for the chunk limit's tests.
+		// cap out of reach but for the chunk limit's tests, the cost cap
+		// (1000 USD) but for the cost limit's.
 		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, MaxReposPerDay: 10, MaxChunksPerRepo: 1000,
-			ChunkTokens: 10},
+			ChunkTokens: 10, MaxNanoUSDPerDay: 1000 * usd},
 	}
 }
 
@@ -386,6 +387,22 @@ type fakeModel struct {
 	// critical makes the judge rate every candidate critical, its evidence
 	// as proof; else not critical.
 	critical bool
+	// prices are the cost in nano USD of an answered call, by schema name; a
+	// kind not in it is unpriced.
+	prices map[string]int64
+}
+
+// usd is one dollar in nano USD.
+const usd int64 = 1_000_000_000
+
+// setPrice prices the answered calls of the schema.
+func (m *fakeModel) setPrice(schema string, nano int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.prices == nil {
+		m.prices = map[string]int64{}
+	}
+	m.prices[schema] = nano
 }
 
 var (
@@ -412,11 +429,15 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		fail = true
 	}
 	onScan, onProfile, failOutcome, failErr := m.onScan, m.onProfile, m.failOutcome, m.failErr
+	price, priced := m.prices[schema.Name]
 	m.mu.Unlock()
 	if failErr == nil {
 		failOutcome, failErr = llm.OutcomeError, errors.New("gateway down")
 	}
 	cost := llm.CallCost{Answered: true, Profile: "test"}
+	if priced {
+		cost.NanoUSD = &price
+	}
 	switch schema.Name {
 	case scan.ProfileSchemaName:
 		if onProfile != nil {

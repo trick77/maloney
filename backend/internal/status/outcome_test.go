@@ -38,6 +38,7 @@ func TestOutcomeLabels(t *testing.T) {
 	for name, want := range map[string]cell{
 		store.DayBudgetSpent:     {Text: "budget spent", Class: "on"},
 		store.DayRepoLimit:       {Text: "repo limit", Class: "on"},
+		store.DayCostLimit:       {Text: "cost limit", Class: "on"},
 		store.DayNothingToScan:   {Text: "nothing to scan"},
 		store.DayFailed:          {Text: "failed", Class: "bad"},
 		store.DayModelFailed:     {Text: "model failed", Class: "bad"},

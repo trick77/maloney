@@ -271,6 +271,18 @@ Checks:
 - `CHECK (next_index >= 0)`
 - `CHECK (chunks_scanned >= 0)`
 
+## Types not stored as rows
+
+### store.DaySpend
+
+In `internal/store`. DaySpend is what the team's model calls of a scan day cost (DaySpent): NanoUSD sums the priced ones; Calls counts them all, Priced those with a cost.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `NanoUSD` | `int64` |  |
+| `Calls` | `int` |  |
+| `Priced` | `int` |  |
+
 ## Diagram
 
 ```mermaid

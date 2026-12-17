@@ -81,6 +81,50 @@ func TestBudget(t *testing.T) {
 	}
 }
 
+// A day's spend sums every priced call of the team's day, judge and failed
+// calls included; unpriced calls add nothing but are counted, another day's
+// or team's do not count.
+func TestDaySpent(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	price := func(n int64) llm.CallCost { return llm.CallCost{Answered: true, NanoUSD: &n} }
+	if s, err := DaySpent(ctx, db, "a", "2026-12-14"); err != nil || s != (DaySpend{}) {
+		t.Errorf("empty day = %+v, %v", s, err)
+	}
+	site := CallSite{TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-14"}
+	for _, c := range []struct {
+		kind    string
+		outcome llm.Outcome
+		cost    llm.CallCost
+	}{
+		{CallProfile, llm.OutcomeOK, price(100)},
+		{CallScan, llm.OutcomeOK, price(2_000)},
+		{CallScan, llm.OutcomeTimedOut, price(30)},
+		{CallJudge, llm.OutcomeOK, price(400)},
+		{CallJudge, llm.OutcomeOK, llm.CallCost{Answered: true}},
+		{CallScan, llm.OutcomeError, llm.CallCost{}},
+	} {
+		s := site
+		s.Kind = c.kind
+		if _, err := InsertCall(ctx, db, CallOf(s, c.outcome, c.cost)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := site
+	other.Kind, other.TeamSlug = CallScan, "b"
+	if _, err := InsertCall(ctx, db, CallOf(other, llm.OutcomeOK, price(1_000_000))); err != nil {
+		t.Fatal(err)
+	}
+	other.TeamSlug, other.Day = "a", "2026-12-13"
+	if _, err := InsertCall(ctx, db, CallOf(other, llm.OutcomeOK, price(1_000_000))); err != nil {
+		t.Fatal(err)
+	}
+	want := DaySpend{NanoUSD: 2_530, Calls: 6, Priced: 4}
+	if s, err := DaySpent(ctx, db, "a", "2026-12-14"); err != nil || s != want {
+		t.Errorf("spend = %+v, %v; want %+v", s, err, want)
+	}
+}
+
 // A day's repos: those with a call that day, any kind, the day's scan's
 // repo and those a report PR was opened for in the day, each once; another
 // day's or team's do not count.

@@ -331,7 +331,7 @@ func outcome(d store.DayStatus) cell {
 		return cell{Text: "repo limit", Class: "on", Title: "the day's repositories were scanned or got a report pull request, calls left over"}
 	case store.DayCostLimit:
 		return cell{Text: "cost limit", Class: "on",
-			Title: "the day's spend reached the cost limit, calls left over; the scan goes on the next day"}
+			Title: "the day's spend reached the cost limit, calls left over; a running scan goes on the next day"}
 	case store.DayNothingToScan:
 		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
 	case store.DayFailed:

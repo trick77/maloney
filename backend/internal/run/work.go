@@ -150,12 +150,13 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	return w.work(ctx, sr)
 }
 
-// work scans the running scan from its cursor while calls remain: the
-// profile first, then chunk by chunk. At the last chunk, or once
+// work scans the running scan from its cursor while calls and money remain:
+// the profile first, then chunk by chunk. At the last chunk, or once
 // Scan.MaxChunksPerRepo chunks were answered (store.EndChunkLimit), it
-// completes the scan; when the calls run out first, it judges what was found so far and
-// leaves the scan running. A scan whose row vanished meanwhile ended
-// (vanished).
+// completes the scan, judged and reported whatever the day spent; when the
+// calls or the day's money run out first (spent), it judges what was found
+// so far and leaves the scan running. A scan whose row vanished meanwhile
+// ended (vanished).
 func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 	id, repo := sr.scan.ID, sr.repo
 	return w.vanished(ctx, id, repo, w.scanWork(ctx, sr))
@@ -170,8 +171,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	}
 	w.scanned[keyOf(s.Project, s.Repo)] = true
 	if s.RepoProfile == nil {
-		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
-		if err != nil || left == 0 {
+		if limit, err := w.spent(ctx); err != nil || limit != "" {
 			return err
 		}
 		if err := w.profile(ctx, sr); err != nil || s.RepoProfile == nil {
@@ -191,11 +191,9 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			// tail, and the scan completes with what it has.
 			return w.completeAs(ctx, sr, store.EndChunkLimit)
 		}
-		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
-		if err != nil {
+		if limit, err := w.spent(ctx); err != nil {
 			return err
-		}
-		if left == 0 {
+		} else if limit != "" {
 			_, err := w.judgeAll(ctx, sr, false)
 			return err
 		}

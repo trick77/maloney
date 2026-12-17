@@ -157,6 +157,7 @@ type pageView struct {
 	NextDay     cell
 	MaxCalls    int
 	MaxRepos    int
+	MaxUSD      string
 	DayLimit    int
 	Teams       []teamView
 	Rendered    string
@@ -225,6 +226,7 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 		NextDay:     nextDay(d.Scan, now),
 		MaxCalls:    d.Scan.MaxCallsPerDay,
 		MaxRepos:    d.Scan.MaxReposPerDay,
+		MaxUSD:      usd(d.Scan.MaxNanoUSDPerDay),
 		DayLimit:    DayLimit,
 		Rendered:    abs(now),
 		Zone:        now.Format("MST"),
@@ -327,6 +329,9 @@ func outcome(d store.DayStatus) cell {
 		return cell{Text: "budget spent", Class: "on", Title: "the day's calls are used up"}
 	case store.DayRepoLimit:
 		return cell{Text: "repo limit", Class: "on", Title: "the day's repositories were scanned or got a report pull request, calls left over"}
+	case store.DayCostLimit:
+		return cell{Text: "cost limit", Class: "on",
+			Title: "the day's spend reached the cost limit, calls left over; the scan goes on the next day"}
 	case store.DayNothingToScan:
 		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
 	case store.DayFailed:

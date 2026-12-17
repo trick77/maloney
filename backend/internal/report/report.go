@@ -64,13 +64,36 @@ type SystemClock struct{}
 func (SystemClock) Now() time.Time { return time.Now() }
 
 // Deps is what a report runs on. Bitbucket hands out the team's client
-// (ClientFor in production); Log nil discards.
+// (ClientFor in production); Log nil discards; MaxCommentsPerPR below 1 is
+// config.DefaultScanMaxComments.
 type Deps struct {
 	DB        *sql.DB
 	Bitbucket func(team *config.Team) (Bitbucket, error)
 	Clock     Clock
 	Log       *slog.Logger
+	// MaxCommentsPerPR is the finding comments one report PR holds
+	// (config.Scan.MaxCommentsPerPR).
+	MaxCommentsPerPR int
 }
+
+// Result is what one Report call did.
+type Result struct {
+	// Opened: the call opened a new report PR.
+	Opened bool
+	// Posted are the comments posted, Linked the findings linked to a
+	// comment the PR holds, Failed the comments that could not be posted.
+	Posted, Linked, Failed int
+	// Left are the findings left unreported because the PR holds
+	// MaxCommentsPerPR comments, or because the call's Gate let it open no
+	// PR: they wait for a later call.
+	Left int
+}
+
+// Gate is asked right before a Report call opens a new PR, after the repo's
+// live PR was settled and a reopened one looked for; false opens none and
+// leaves the findings (Result.Left). A call that posts into a live PR, or
+// has nothing to post, never asks. nil always opens.
+type Gate func(ctx context.Context) bool
 
 // ClientFor is Deps.Bitbucket for production: the team's own client, logging
 // through log with team=. One client per team, kept while the team's
@@ -97,16 +120,16 @@ func ClientFor(log *slog.Logger) func(team *config.Team) (Bitbucket, error) {
 	}
 }
 
-// Reporter is Report bound to its deps, for a caller that wants an
-// interface Report(ctx, team, scanID) error.
+// Reporter is Gated bound to its deps, for a caller that wants an
+// interface Report(ctx, team, scanID, mayOpen) (Result, error).
 type Reporter struct{ deps Deps }
 
-// New binds Report to deps.
+// New binds Gated to deps.
 func New(deps Deps) *Reporter { return &Reporter{deps: deps} }
 
-// Report is the package Report on r's deps.
-func (r *Reporter) Report(ctx context.Context, team *config.Team, scanID int64) error {
-	return Report(ctx, r.deps, team, scanID)
+// Report is the package Gated on r's deps.
+func (r *Reporter) Report(ctx context.Context, team *config.Team, scanID int64, mayOpen Gate) (Result, error) {
+	return Gated(ctx, r.deps, team, scanID, mayOpen)
 }
 
 // Settle is the package Settle on r's deps.
@@ -146,12 +169,25 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 
 // Report posts the scan's unreported critical findings (store.
 // UnreportedCritical) into the repo's report PR, opening one when the repo
-// has none live. Nothing to post opens nothing. Safe to call again at any
-// point, a crash included: each finding is marked reported right after its
-// comment, and the PR row is written before Bitbucket is asked to open it.
-// A comment that fails is logged and left for the next call; the error is
-// for when nothing could be posted at all.
-func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) error {
+// has none live and its latest PR, declined, was not reopened in Bitbucket
+// (Reopened); a reopened one is recorded open and posted into. Nothing to
+// post opens nothing. A PR holds at most
+// Deps.MaxCommentsPerPR comments, counted over every call that posted into
+// it; the findings over the cap stay unreported (Result.Left) and go into
+// the next PR, opened by a later call once this one is merged or declined.
+// Safe to call again at any point, a crash included: each finding is marked
+// reported right after its comment, and the PR row is written before
+// Bitbucket is asked to open it. A comment that fails is logged and left for
+// the next call; the error is for when nothing could be posted at all. A call
+// that opened a PR and posted nothing into it returns the error with
+// Result.Opened set: the PR stays live, and the next call posts into it
+// rather than opening another.
+func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) (Result, error) {
+	return Gated(ctx, d, team, scanID, nil)
+}
+
+// Gated is Report that asks mayOpen before it opens a new PR (Gate).
+func Gated(ctx context.Context, d Deps, team *config.Team, scanID int64, mayOpen Gate) (Result, error) {
 	log := d.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -161,23 +197,28 @@ func Report(ctx context.Context, d Deps, team *config.Team, scanID int64) error 
 	if clock == nil {
 		clock = SystemClock{}
 	}
+	maxComments := d.MaxCommentsPerPR
+	if maxComments < 1 {
+		maxComments = config.DefaultScanMaxComments
+	}
 	sc, err := store.GetScan(ctx, d.DB, scanID)
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 	if sc == nil {
-		return fmt.Errorf("report scan %d: %w", scanID, store.ErrNotFound)
+		return Result{}, fmt.Errorf("report scan %d: %w", scanID, store.ErrNotFound)
 	}
 	if sc.TeamSlug != team.Slug {
-		return fmt.Errorf("report scan %d: scan of team %s, not %s", scanID, sc.TeamSlug, team.Slug)
+		return Result{}, fmt.Errorf("report scan %d: scan of team %s, not %s", scanID, sc.TeamSlug, team.Slug)
 	}
 	bb, err := d.Bitbucket(team)
 	if err != nil {
-		return fmt.Errorf("report scan %d: %w", scanID, err)
+		return Result{}, fmt.Errorf("report scan %d: %w", scanID, err)
 	}
-	r := &run{db: d.DB, bb: bb, clock: clock, team: team, scan: sc,
+	r := &run{db: d.DB, bb: bb, clock: clock, team: team, scan: sc, max: maxComments, mayOpen: mayOpen,
 		log: log.With("project", sc.Project, "repo", sc.Repo, "scan", scanID)}
-	return r.report(ctx)
+	err = r.report(ctx)
+	return r.res, err
 }
 
 // run is one Report call.
@@ -188,6 +229,11 @@ type run struct {
 	team  *config.Team
 	scan  *store.Scan
 	log   *slog.Logger
+	// max is the comments a PR holds; res is what the call did so far.
+	max int
+	res Result
+	// mayOpen is the call's Gate; nil opens.
+	mayOpen Gate
 }
 
 func (r *run) report(ctx context.Context) error {
@@ -195,7 +241,8 @@ func (r *run) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if live != nil {
+	hadLive := live != nil
+	if hadLive {
 		// Settled before the findings are read: a PR that closed meanwhile
 		// gives its findings back to UnreportedCritical.
 		if live, err = r.settle(ctx, live); err != nil {
@@ -206,15 +253,93 @@ func (r *run) report(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	fs = neverPostedFirst(fs)
 	if len(fs) == 0 {
 		return nil
 	}
-	if live == nil {
-		if live, err = r.open(ctx, len(fs)); err != nil {
+	if !hadLive {
+		// Bitbucket sends no event for a reopen: a declined PR open again is
+		// posted into, within the cap, not joined by a second one. Findings
+		// it holds are skipped by post. A row settle just closed was asked
+		// already.
+		latest, err := store.LatestPR(ctx, r.db, r.team.Slug, r.scan.Project, r.scan.Repo)
+		if err != nil {
+			return err
+		}
+		if live, err = r.reopen(ctx, latest); err != nil {
 			return err
 		}
 	}
-	return r.post(ctx, live, fs)
+	var held []store.Finding
+	if live != nil {
+		if held, err = store.PRFindings(ctx, r.db, live.ID); err != nil {
+			return err
+		}
+	} else {
+		if r.mayOpen != nil && !r.mayOpen(ctx) {
+			r.res.Left = len(fs)
+			return nil
+		}
+		if live, err = r.open(ctx, fs); err != nil {
+			return err
+		}
+		r.res.Opened = true
+	}
+	return r.post(ctx, live, held, fs)
+}
+
+// neverPostedFirst is fs without the findings posted before (in a PR that
+// closed since) when it holds any finding never posted: under the comment
+// cap the ones posted before would take the next PR's slots again and
+// again, and the rest would never get a turn. The team saw them in the PR
+// it closed; a later scan reports them again as repeats. When every finding
+// was posted before, fs is reported as it is.
+func neverPostedFirst(fs []store.Finding) []store.Finding {
+	var fresh []store.Finding
+	for _, f := range fs {
+		if f.ReportedAt == nil {
+			fresh = append(fresh, f)
+		}
+	}
+	if len(fresh) == 0 {
+		return fs
+	}
+	return fresh
+}
+
+// commentCount is the distinct comments among a PR's findings: linked
+// findings share their comment.
+func commentCount(held []store.Finding) int {
+	seen := map[int64]bool{}
+	for _, h := range held {
+		if h.CommentID != nil {
+			seen[*h.CommentID] = true
+		}
+	}
+	return len(seen)
+}
+
+// fits is how many of fs a new PR with room for slots comments takes,
+// posted or linked (a finding overlapping one posted before it), as post
+// takes them when every comment goes through.
+func fits(fs []store.Finding, slots int) int {
+	var held []store.Finding
+	taken, posts := 0, 0
+	for i, f := range fs {
+		if _, ok := heldComment(held, f); ok {
+			taken++
+			continue
+		}
+		if posts >= slots {
+			continue
+		}
+		id := int64(-1 - i)
+		f.CommentID = &id
+		held = append(held, f)
+		posts++
+		taken++
+	}
+	return taken
 }
 
 // settle checks the live row against Bitbucket and returns it when the
@@ -296,7 +421,7 @@ func closedState(state string) string {
 // open opens the report PR: a fresh branch off the default branch's head,
 // the row (opening) before any Bitbucket write, the marker commit (a PR
 // needs a change), the PR with the default reviewers, the row open.
-func (r *run) open(ctx context.Context, n int) (*store.PR, error) {
+func (r *run) open(ctx context.Context, fs []store.Finding) (*store.PR, error) {
 	project, repo := r.scan.Project, r.scan.Repo
 	ref, err := r.bb.DefaultBranch(ctx, project, repo)
 	if err != nil {
@@ -335,7 +460,7 @@ func (r *run) open(ctx context.Context, n int) (*store.PR, error) {
 	}
 	pr := bitbucket.NewPR{
 		Title:       prTitle(lang, date),
-		Description: prDescription(lang, n, r.scan.CommitID, marker),
+		Description: prDescription(lang, factsOf(r.scan, len(fs), fits(fs, r.max), marker)),
 		FromBranch:  branch,
 		ToBranch:    target,
 		Reviewers:   r.reviewers(ctx, branch, target),
@@ -405,17 +530,18 @@ func (r *run) reviewers(ctx context.Context, from, to string) []string {
 	return out
 }
 
-// post posts one comment per finding into the PR and marks each reported
-// right after, so a crash re-posts at most the one comment in flight. A
-// finding the PR already holds (by id, or overlapping one of its findings:
-// same file, a shared evidence line) is not posted again but linked to the
-// comment that holds it, so it stops coming back.
-func (r *run) post(ctx context.Context, p *store.PR, fs []store.Finding) error {
-	held, err := store.PRFindings(ctx, r.db, p.ID)
-	if err != nil {
-		return err
-	}
-	posted, linked := 0, 0
+// post posts one comment per finding into the PR, held being the findings
+// it holds, and marks each reported right after, so a crash re-posts at most
+// the one comment in flight. A finding the PR already holds (by id, or
+// overlapping one of its findings: same file, a shared evidence line) is not
+// posted again but linked to the comment that holds it, so it stops coming
+// back; a link takes no comment slot. Once the PR's comments reach the cap,
+// the rest is left (Result.Left). Only a posted comment holds a slot: a
+// failed one is skipped and the next finding takes the slot, so a comment
+// Bitbucket refuses every time cannot keep the PR empty. The failed finding
+// stays unreported, for a later call to retry when a slot is free.
+func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) error {
+	slots := r.max - commentCount(held)
 	var failed []error
 	for _, f := range fs {
 		if ctx.Err() != nil {
@@ -430,7 +556,11 @@ func (r *run) post(ctx context.Context, p *store.PR, fs []store.Finding) error {
 				return err
 			}
 			r.log.InfoContext(ctx, "finding_linked", "finding", f.ID, "comment", commentID)
-			linked++
+			r.res.Linked++
+			continue
+		}
+		if r.res.Posted >= slots {
+			r.res.Left++
 			continue
 		}
 		link := r.bb.BrowseURL(f.Project, f.Repo, f.File, r.scan.CommitID, f.Line)
@@ -439,6 +569,7 @@ func (r *run) post(ctx context.Context, p *store.PR, fs []store.Finding) error {
 		if err != nil {
 			r.log.WarnContext(ctx, "finding_comment_failed", "finding", f.ID, "pr", *p.PRID, logging.Err(err))
 			failed = append(failed, fmt.Errorf("finding %d: %w", f.ID, err))
+			r.res.Failed++
 			continue
 		}
 		commentID := int64(id)
@@ -448,9 +579,9 @@ func (r *run) post(ctx context.Context, p *store.PR, fs []store.Finding) error {
 		r.log.InfoContext(ctx, "finding_reported", "finding", f.ID, "pr", *p.PRID, "comment", commentID)
 		f.CommentID = &commentID
 		held = append(held, f)
-		posted++
+		r.res.Posted++
 	}
-	if len(failed) > 0 && posted == 0 && linked == 0 {
+	if len(failed) > 0 && r.res.Posted == 0 && r.res.Linked == 0 {
 		return fmt.Errorf("post findings to PR #%d: %w", *p.PRID, errors.Join(failed...))
 	}
 	return nil

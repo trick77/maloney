@@ -75,7 +75,7 @@ func TestScanLifecycle(t *testing.T) {
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
 	if s.NextIndex != 1 || s.NextLine != 40 || s.FilesScanned != 1 || s.FilesSkipped != 1 || s.FailedAttempts != 2 ||
-		!s.UpdatedAt.Equal(t0.Add(3*time.Minute)) {
+		s.ChunksScanned != 1 || !s.UpdatedAt.Equal(t0.Add(3*time.Minute)) {
 		t.Errorf("after chunk and failures = %+v", s)
 	}
 	var calls int
@@ -101,14 +101,15 @@ func TestScanLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
-	if s.NextIndex != 3 || s.NextLine != 0 || s.FilesScanned != 3 || s.FailedAttempts != 0 {
-		t.Errorf("done = %+v", s)
+	if s.NextIndex != 3 || s.NextLine != 0 || s.FilesScanned != 3 || s.FailedAttempts != 0 || s.ChunksScanned != 2 {
+		t.Errorf("done = %+v; want 2 chunks, the rolled back ones uncounted", s)
 	}
 	if err := ResetCursor(ctx, db, id, "h2", 5, t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
-	if s.NextIndex != 0 || s.OrderHash != "h2" || s.FilesTotal != 5 || s.FilesScanned != 0 || s.FilesSkipped != 0 {
+	if s.NextIndex != 0 || s.OrderHash != "h2" || s.FilesTotal != 5 || s.FilesScanned != 0 || s.FilesSkipped != 0 ||
+		s.ChunksScanned != 0 {
 		t.Errorf("reset = %+v", s)
 	}
 	if err := EndScan(ctx, db, id, ScanRunning, "", t0); err == nil {

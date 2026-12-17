@@ -24,8 +24,9 @@ const dayFailed = store.DayFailed
 // interrupted, the day claimed on first call, the clones of no running scan
 // removed, the reports that never went through retried, then the running
 // scan resumed and repos tried in rotation until the day's calls are used
-// up, Scan.MaxReposPerDay repos got scan work or no repo is left, then
-// finished with the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
+// up, its spend reached Scan.MaxNanoUSDPerDay (spent), Scan.MaxReposPerDay
+// repos got scan work or a report PR, or no repo is left, then finished with
+// the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
 	ctx = logging.With(ctx, "team", team.Slug)
@@ -86,13 +87,16 @@ type dayWork struct {
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
 	// scanned are the repos that got scan work today (work ran on their
-	// scan), held against Scan.MaxReposPerDay; seeded from the store, so a
-	// restart within the day counts them too. A repo only skipped is not.
+	// scan) or a report PR (report), held against Scan.MaxReposPerDay;
+	// seeded from the store (store.DayRepos), so a restart within the day
+	// counts both. A repo only skipped is not.
 	scanned map[repoKey]bool
 	// worked is set once a scan made a call or ended today; failed counts
 	// the repos passed over on an error.
 	worked bool
 	failed int
+	// unpricedLogged is set once cost_unpriced was logged for the day.
+	unpricedLogged bool
 }
 
 // repoKey is a repo as compared: project key upper case, slug lower case,
@@ -144,12 +148,8 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		return "", err
 	}
 	for {
-		left, err := store.RemainingBudget(ctx, r.d.DB, team.Slug, day, r.d.Scan.MaxCallsPerDay)
-		if err != nil {
-			return "", err
-		}
-		if left == 0 {
-			return store.DayBudgetSpent, nil
+		if limit, err := w.spent(ctx); err != nil || limit != "" {
+			return limit, err
 		}
 		running, err := store.RunningScan(ctx, r.d.DB, team.Slug)
 		if err != nil {
@@ -182,6 +182,40 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 			return endOf(err)
 		}
 	}
+}
+
+// spent is the limit that holds back the day's next profile or scan call:
+// store.DayBudgetSpent once the day's calls are used up, else
+// store.DayCostLimit once the day's spend (store.DaySpent: every call, the
+// judge's too) reached Scan.MaxNanoUSDPerDay; "" when neither holds. The call
+// budget is asked first, so a day stopped by both is budget_spent; both come
+// before the repo limit, which only holds back a new repo. The cap is checked
+// before a call, not after: the call that crosses it is made, and so is the
+// judging of what the day found (judgeAll is never held back), so a day can
+// end over the cap by that call and the judge runs that follow it. A day
+// whose calls are all unpriced has nothing to hold against the cap: it is not
+// stopped, and that is logged once (cost_unpriced).
+func (w *dayWork) spent(ctx context.Context) (string, error) {
+	db, s := w.r.d.DB, w.r.d.Scan
+	left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, s.MaxCallsPerDay)
+	if err != nil {
+		return "", err
+	}
+	if left == 0 {
+		return store.DayBudgetSpent, nil
+	}
+	spend, err := store.DaySpent(ctx, db, w.team.Slug, w.day)
+	if err != nil {
+		return "", err
+	}
+	if spend.Calls > 0 && spend.Priced == 0 && !w.unpricedLogged {
+		w.unpricedLogged = true
+		w.r.log.WarnContext(ctx, "cost_unpriced", "day", w.day, "calls", spend.Calls)
+	}
+	if spend.NanoUSD >= s.MaxNanoUSDPerDay {
+		return store.DayCostLimit, nil
+	}
+	return "", nil
 }
 
 // sweepClones removes the team's clones that belong to no running scan,

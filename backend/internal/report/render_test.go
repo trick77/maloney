@@ -31,21 +31,83 @@ func TestCommentGolden(t *testing.T) {
 func TestPRDescriptionGolden(t *testing.T) {
 	marker := ".maloney/security-scan-2026-12-14-1.md"
 	for _, lang := range []config.Lang{config.DE, config.EN} {
-		got := prTitle(lang, "2026-12-14") + "\n\n" + prDescription(lang, 3, commit, marker) + "\n"
+		got := prTitle(lang, "2026-12-14") + "\n\n" + prDescription(lang, prFacts{Critical: 3, Commit: commit,
+			Marker: marker}) + "\n"
 		golden(t, "pr_"+string(lang)+".golden", got)
 	}
-	if got := prDescription(config.EN, 1, commit, marker); !strings.Contains(got, "1 critical finding in") {
+	one := prFacts{Critical: 1, Commit: commit, Marker: marker}
+	if got := prDescription(config.EN, one); !strings.Contains(got, "1 critical finding in") {
 		t.Errorf("singular: %s", got)
 	}
-	if got := prDescription(config.DE, 1, commit, marker); !strings.Contains(got, "1 kritischen Befund ergeben") {
+	if got := prDescription(config.DE, one); !strings.Contains(got, "1 kritischen Befund ergeben") {
 		t.Errorf("Singular: %s", got)
+	}
+}
+
+// A scan cut at the chunk limit says so, with the files it reached, as its
+// own paragraph after the intro; an uncut one says nothing of it.
+func TestPRDescriptionCut(t *testing.T) {
+	cut := prFacts{Critical: 2, Commit: commit, Marker: "m", Cut: true, FilesReached: 40, FilesTotal: 130}
+	for lang, want := range map[config.Lang]string{
+		config.EN: "\n\nThe scan covered only part of the repository: it reached the chunk limit after 40 of 130 files",
+		config.DE: "\n\nDer Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach 40 von 130 Dateien",
+	} {
+		got := prDescription(lang, cut)
+		if !strings.Contains(got, want) {
+			t.Errorf("%s: cut sentence missing:\n%s", lang, got)
+		}
+		whole := cut
+		whole.Cut = false
+		if got := prDescription(lang, whole); strings.Contains(got, "40") || strings.Contains(got, "Chunk") ||
+			strings.Contains(got, "chunk") {
+			t.Errorf("%s: uncut scan mentions the cut:\n%s", lang, got)
+		}
+	}
+	end := store.EndChunkLimit
+	s := &store.Scan{CommitID: commit, EndReason: &end, FilesScanned: 38, FilesSkipped: 2, FilesTotal: 130}
+	if f := factsOf(s, 2, 2, "m"); f != cut {
+		t.Errorf("factsOf cut scan = %+v, want %+v", f, cut)
+	}
+	s.EndReason = nil
+	if f := factsOf(s, 2, 2, "m"); f.Cut {
+		t.Errorf("factsOf scan without end reason = %+v, want not cut", f)
+	}
+}
+
+// A PR that cannot take every finding under the comment cap says how many
+// it holds of how many, and that the rest follows, as its own paragraph
+// after the intro and before the cut one; an uncapped PR says nothing of it.
+func TestPRDescriptionCapped(t *testing.T) {
+	s := &store.Scan{CommitID: commit}
+	capped := factsOf(s, 25, 10, "m")
+	if capped.Left != 15 || capped.Critical != 25 {
+		t.Fatalf("factsOf capped = %+v", capped)
+	}
+	for lang, want := range map[config.Lang]string{
+		config.EN: "(scanned commit `0123456789`). Each finding is a comment on this pull request.\n\n" +
+			"This pull request holds 10 of these 25 findings. The rest follows in a further pull request " +
+			"once this one is merged or declined.\n\nThe scan covered only part",
+		config.DE: "(gescannter Commit `0123456789`). Jeder Befund ist ein Kommentar in diesem Pull Request.\n\n" +
+			"Dieser Pull Request enthält 10 dieser 25 Befunde. Der Rest folgt in einem weiteren Pull Request, " +
+			"sobald dieser gemergt oder abgelehnt ist.\n\nDer Scan hat nur einen Teil",
+	} {
+		both := capped
+		both.Cut, both.FilesReached, both.FilesTotal = true, 4, 9
+		if got := prDescription(lang, both); !strings.Contains(got, want) {
+			t.Errorf("%s: capped paragraph missing or misplaced:\n%s", lang, got)
+		}
+		if got := prDescription(lang, factsOf(s, 25, 25, "m")); strings.Contains(got, "further pull request") ||
+			strings.Contains(got, "weiteren Pull Request") {
+			t.Errorf("%s: uncapped PR mentions a further one:\n%s", lang, got)
+		}
 	}
 }
 
 func TestNoSharpS(t *testing.T) {
 	f := sampleFinding()
 	f.HasSecret = true
-	all := renderComment(config.DE, f, "u", commit) + prDescription(config.DE, 2, commit, "m") +
+	all := renderComment(config.DE, f, "u", commit) +
+		prDescription(config.DE, prFacts{Critical: 2, Left: 1, Commit: commit, Marker: "m", Cut: true, FilesTotal: 3}) +
 		prTitle(config.DE, "d") + string(markerContent(config.DE, "d"))
 	if strings.ContainsRune(all, 'ß') {
 		t.Errorf("German text holds a sharp s:\n%s", all)

@@ -42,7 +42,7 @@ func TestNothingToPost(t *testing.T) {
 	nc := finding(scanID, "a.go", "not critical", "x")
 	nc.Status = store.FindingNotCritical
 	insert(t, db, nc)
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if w := bb.writes(); len(w) != 0 {
@@ -62,7 +62,7 @@ func TestOpenPostAndRepeat(t *testing.T) {
 	scanID := newScan(t, db, commit)
 	ids := insert(t, db, finding(scanID, "a.go", "first", "q := a + b"), finding(scanID, "b.go", "second", "exec(cmd)"))
 	r := New(d)
-	if err := r.Report(t.Context(), testTeam(config.EN), scanID); err != nil {
+	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"CreateBranch " + day, "EditFile .maloney/security-scan-" + date + "-1.md",
@@ -101,7 +101,7 @@ func TestOpenPostAndRepeat(t *testing.T) {
 
 	// Called again for the same scan: nothing new is written.
 	before := len(bb.writes())
-	if err := r.Report(t.Context(), testTeam(config.EN), scanID); err != nil {
+	if _, err := r.Report(t.Context(), testTeam(config.EN), scanID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if w := bb.writes(); len(w) != before {
@@ -117,13 +117,13 @@ func TestSecondScanSamePR(t *testing.T) {
 	d := deps(db, bb)
 	first := newScan(t, db, commit)
 	insert(t, db, finding(first, "a.go", "first", "q := a + b"))
-	if err := Report(t.Context(), d, testTeam(config.DE), first); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.DE), first); err != nil {
 		t.Fatal(err)
 	}
 	second := newScan(t, db, "c2")
 	ids := insert(t, db, finding(second, "a.go", "first again, other words", "q := a + b"),
 		finding(second, "c.go", "new one", "eval(x)"))
-	if err := Report(t.Context(), d, testTeam(config.DE), second); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.DE), second); err != nil {
 		t.Fatal(err)
 	}
 	if len(bb.created) != 1 {
@@ -140,7 +140,7 @@ func TestSecondScanSamePR(t *testing.T) {
 		t.Errorf("not German: %s", bb.comments[1].text)
 	}
 	before := len(bb.writes())
-	if err := Report(t.Context(), d, testTeam(config.DE), second); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.DE), second); err != nil {
 		t.Fatal(err)
 	}
 	if len(bb.writes()) != before {
@@ -155,7 +155,7 @@ func TestExistingBranchGetsSuffix(t *testing.T) {
 	bb.branches[day+"-2"] = "old"
 	scanID := newScan(t, db, commit)
 	insert(t, db, finding(scanID, "a.go", "x", "y"))
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if p := livePR(t, db); p == nil || p.Branch != day+"-3" || bb.created[0].FromBranch != day+"-3" {
@@ -176,7 +176,7 @@ func TestStuckOpeningAdoptsPR(t *testing.T) {
 	}
 	bb.branches[day] = "marker"
 	bb.prs = append(bb.prs, fakePR{id: 55, branch: day, state: "OPEN"})
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"PostPRComment 55"}; !slices.Equal(bb.writes(), want) {
@@ -200,7 +200,7 @@ func TestStuckOpeningWithoutPRStartsOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	bb.branches[day] = "head"
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	p := livePR(t, db)
@@ -232,7 +232,7 @@ func TestStuckOpeningWithDeclinedPR(t *testing.T) {
 	bb.branches[day] = "head"
 	bb.prs = append(bb.prs, fakePR{id: 9, branch: day, state: "DECLINED"})
 	// Nothing to post: the row is still settled, and nothing is opened.
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if p := livePR(t, db); p != nil {
@@ -255,11 +255,11 @@ func TestLivePRClosedOnBitbucket(t *testing.T) {
 	d := deps(db, bb)
 	scanID := newScan(t, db, commit)
 	insert(t, db, finding(scanID, "a.go", "x", "y"))
-	if err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	bb.prs[0].state = "DECLINED"
-	if err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if len(bb.created) != 2 || bb.created[1].FromBranch != day+"-2" {
@@ -279,7 +279,7 @@ func TestFailedCommentRetried(t *testing.T) {
 	scanID := newScan(t, db, commit)
 	ids := insert(t, db, finding(scanID, "a.go", "flaky", "y"), finding(scanID, "b.go", "fine", "z"))
 	bb.failComment = "**flaky**"
-	if err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
 		t.Fatalf("one failure of two: %v", err)
 	}
 	rep := reported(t, db, scanID)
@@ -287,7 +287,7 @@ func TestFailedCommentRetried(t *testing.T) {
 		t.Fatalf("reported = %v", rep)
 	}
 	bb.failComment = ""
-	if err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if len(bb.comments) != 2 || !strings.Contains(bb.comments[1].text, "**flaky**") || len(bb.created) != 1 {
@@ -301,7 +301,7 @@ func TestAllCommentsFail(t *testing.T) {
 	scanID := newScan(t, db, commit)
 	insert(t, db, finding(scanID, "a.go", "x", "y"))
 	bb.failComment = "**"
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err == nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err == nil {
 		t.Error("no error when nothing could be posted")
 	}
 }
@@ -312,7 +312,7 @@ func TestReviewersRefused(t *testing.T) {
 	bb.refuseRevs = true
 	scanID := newScan(t, db, commit)
 	insert(t, db, finding(scanID, "a.go", "x", "y"))
-	if err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
+	if _, err := Report(t.Context(), deps(db, bb), testTeam(config.EN), scanID); err != nil {
 		t.Fatal(err)
 	}
 	if len(bb.created) != 1 || len(bb.created[0].Reviewers) != 0 {
@@ -342,7 +342,7 @@ func TestClientForKeepsOnePerTeam(t *testing.T) {
 func TestOtherTeamsScan(t *testing.T) {
 	db := openTestDB(t)
 	scanID := newScan(t, db, commit)
-	if err := Report(t.Context(), deps(db, newFakeBB()), &config.Team{Slug: "blue"}, scanID); err == nil {
+	if _, err := Report(t.Context(), deps(db, newFakeBB()), &config.Team{Slug: "blue"}, scanID); err == nil {
 		t.Error("reported another team's scan")
 	}
 }

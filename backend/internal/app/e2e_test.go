@@ -66,8 +66,9 @@ func TestEndToEnd(t *testing.T) {
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL,
 		// Repos per day high enough that one day scans every seeded repo.
-		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10, ChunkTokens: config.DefaultChunkTokens,
-			CloneMaxBytes: 1 << 20},
+		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10,
+			MaxChunksPerRepo: config.DefaultScanMaxChunks, ChunkTokens: config.DefaultChunkTokens,
+			CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: []*config.Team{team}}
 	if cfg.Scan.CloneMaxBytes < fakes.SmallMax || cfg.Scan.CloneMaxBytes >= fakes.LargeBytes {
 		t.Fatal("the clone cap must sit between the small seeds and the large one")

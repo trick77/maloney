@@ -28,8 +28,9 @@ func alpha() *config.Team {
 
 func deps(t *testing.T, teams []*config.Team, disabled map[string]string) Deps {
 	return Deps{DB: openDB(t), Teams: teams, Disabled: disabled, Version: "1.2.3",
-		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1},
-		Now:  func() time.Time { return t0 }}
+		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1,
+			MaxNanoUSDPerDay: 2_500_000_000},
+		Now: func() time.Time { return t0 }}
 }
 
 func get(t *testing.T, h http.Handler, path string) (*http.Response, string) {
@@ -81,14 +82,14 @@ func TestPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		// header
-		"version <b>1.2.3</b>", "Tue 2026-12-15 02:00, in 16h", "3 budget calls and 1 repository per team and day",
+		"version <b>1.2.3</b>", "Tue 2026-12-15 02:00, in 16h", "3 budget calls, 1 repository and $2.50 per team and day",
 		// team facts, the middot spaced
 		`<h2>alpha</h2>`, `<span class="code">gpt-5.5</span>&ensp;·&ensp;English`, `<span class="pill on">scanning on</span>`,
 		`<h2>beta</h2>`, `German`, `<span class="pill off">scanning off</span>`,
 		// days
 		`<td title="started 2026-12-13 02:00 UTC, finished 2026-12-13 04:00 UTC"><span class="yr">2026-</span>12-13</td>`,
 		`<span class="pill on" title="the day&#39;s calls are used up">budget spent</span>`,
-		`<span class="pill on" title="the day&#39;s repositories were scanned, calls left over">repo limit</span>`,
+		`<span class="pill on" title="the day&#39;s repositories were scanned or got a report pull request, calls left over">repo limit</span>`,
 		`<td class="num">2<span class="of"> / 3</span></td><td class="num">3</td><td class="num">$1.75<div class="sub">&#43; 1 unpriced</div></td>`,
 		// today: the running scan's one unpriced call, no cost to show
 		`<span class="pill run">in progress</span></td><td class="num">1<span class="of"> / 3</span></td><td class="num">1</td><td class="num">–<div class="sub">&#43; 1 unpriced</div></td>`,

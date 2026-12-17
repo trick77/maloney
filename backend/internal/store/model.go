@@ -71,9 +71,12 @@ type Scan struct {
 	FilesScanned   int
 	FilesSkipped   int
 	FailedAttempts int
-	StartedAt      time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	// ChunksScanned is the chunks the model answered since the cursor last
+	// started at index 0, held against config.Scan.MaxChunksPerRepo.
+	ChunksScanned int
+	StartedAt     time.Time
+	UpdatedAt     time.Time
+	FinishedAt    *time.Time
 	// ReportedAt is set once the completed scan's report posted every
 	// critical finding; nil on a completed scan means the report is retried.
 	ReportedAt *time.Time
@@ -223,4 +226,14 @@ type Claim struct {
 	Repo      string
 	ClaimedBy string
 	ClaimedAt time.Time
+}
+
+// DaySpend is what the team's model calls of a scan day cost (DaySpent):
+// NanoUSD sums the priced ones; Calls counts them all, Priced those with a
+// cost.
+//
+// Table: -
+type DaySpend struct {
+	NanoUSD       int64
+	Calls, Priced int
 }

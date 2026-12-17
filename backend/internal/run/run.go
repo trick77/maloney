@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 	"github.com/trick77/maloney/internal/tokens"
@@ -57,10 +58,13 @@ func BitbucketClients(log *slog.Logger) BitbucketFactory {
 // *llm.Client on the team's model, reasoning level and key.
 type ModelFactory func(team *config.Team) (scan.Asker, error)
 
-// Reporter reports a completed scan (its critical findings, as a PR). An
-// error is logged; it never fails the day.
+// Reporter reports a completed scan (its critical findings, as a PR) and
+// says what it did: whether it opened a PR (one of the day's repos) and how
+// many findings the comment cap left for the next PR. mayOpen, when not nil,
+// is asked right before it would open a new PR (report.Gate); false opens
+// none. An error is logged; it never fails the day.
 type Reporter interface {
-	Report(ctx context.Context, team *config.Team, scanID int64) error
+	Report(ctx context.Context, team *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error)
 }
 
 // Settler is a Reporter that can settle a repo's live report PR against
@@ -124,9 +128,11 @@ func New(d Deps) (*Runner, error) {
 	if d.DB == nil || d.Git == nil || d.Bitbucket == nil || d.Model == nil {
 		return nil, errors.New("run: DB, Git, Bitbucket and Model are required")
 	}
-	if d.Scan.MaxCallsPerDay < 1 || d.Scan.MaxReposPerDay < 1 || d.Scan.ChunkTokens < 1 {
-		return nil, fmt.Errorf("run: max calls per day %d, max repos per day %d and chunk tokens %d must be positive",
-			d.Scan.MaxCallsPerDay, d.Scan.MaxReposPerDay, d.Scan.ChunkTokens)
+	if d.Scan.MaxCallsPerDay < 1 || d.Scan.MaxReposPerDay < 1 || d.Scan.MaxChunksPerRepo < 1 || d.Scan.ChunkTokens < 1 ||
+		d.Scan.MaxNanoUSDPerDay < 1 {
+		return nil, fmt.Errorf("run: max calls per day %d, max repos per day %d, max chunks per repo %d, chunk tokens %d "+
+			"and max nano USD per day %d must be positive", d.Scan.MaxCallsPerDay, d.Scan.MaxReposPerDay,
+			d.Scan.MaxChunksPerRepo, d.Scan.ChunkTokens, d.Scan.MaxNanoUSDPerDay)
 	}
 	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(),
 		known: map[string][]store.RepoRef{}, judge: scan.Judge}

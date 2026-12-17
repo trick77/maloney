@@ -157,6 +157,7 @@ type pageView struct {
 	NextDay     cell
 	MaxCalls    int
 	MaxRepos    int
+	MaxUSD      string
 	DayLimit    int
 	Teams       []teamView
 	Rendered    string
@@ -225,6 +226,7 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 		NextDay:     nextDay(d.Scan, now),
 		MaxCalls:    d.Scan.MaxCallsPerDay,
 		MaxRepos:    d.Scan.MaxReposPerDay,
+		MaxUSD:      usd(d.Scan.MaxNanoUSDPerDay),
 		DayLimit:    DayLimit,
 		Rendered:    abs(now),
 		Zone:        now.Format("MST"),
@@ -326,7 +328,10 @@ func outcome(d store.DayStatus) cell {
 	case store.DayBudgetSpent:
 		return cell{Text: "budget spent", Class: "on", Title: "the day's calls are used up"}
 	case store.DayRepoLimit:
-		return cell{Text: "repo limit", Class: "on", Title: "the day's repositories were scanned, calls left over"}
+		return cell{Text: "repo limit", Class: "on", Title: "the day's repositories were scanned or got a report pull request, calls left over"}
+	case store.DayCostLimit:
+		return cell{Text: "cost limit", Class: "on",
+			Title: "the day's spend reached the cost limit, calls left over; a running scan goes on the next day"}
 	case store.DayNothingToScan:
 		return cell{Text: "nothing to scan", Title: "every repository was skipped before the budget ran out"}
 	case store.DayFailed:
@@ -373,6 +378,11 @@ func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
 		}
 	case store.ScanCompleted:
 		v.State = cell{Text: "completed", Class: "on"}
+		if s.EndReason != nil && *s.EndReason == store.EndChunkLimit {
+			v.State = cell{Text: "chunk limit", Class: "warn",
+				Title: fmt.Sprintf("completed at the chunk limit after %d of %d files", s.FilesScanned+s.FilesSkipped,
+					s.FilesTotal)}
+		}
 	case store.ScanAbandoned:
 		v.State = cell{Text: "abandoned", Class: "bad"}
 		if s.EndReason != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -190,10 +191,10 @@ type cancelOnReport struct {
 	cancel func()
 }
 
-func (c *cancelOnReport) Report(ctx context.Context, _ *config.Team, scanID int64) error {
+func (c *cancelOnReport) Report(ctx context.Context, _ *config.Team, scanID int64, _ report.Gate) (report.Result, error) {
 	c.mu.Lock()
 	c.reports[scanID]++
 	c.mu.Unlock()
 	c.cancel()
-	return ctx.Err()
+	return report.Result{}, ctx.Err()
 }

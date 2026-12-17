@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/prompts"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -149,11 +150,13 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	return w.work(ctx, sr)
 }
 
-// work scans the running scan from its cursor while calls remain: the
-// profile first, then chunk by chunk. At the last chunk it completes the
-// scan; when the calls run out first, it judges what was found so far and
-// leaves the scan running. A scan whose row vanished meanwhile ended
-// (vanished).
+// work scans the running scan from its cursor while calls and money remain:
+// the profile first, then chunk by chunk. At the last chunk, or once
+// Scan.MaxChunksPerRepo chunks were answered (store.EndChunkLimit), it
+// completes the scan, judged and reported whatever the day spent; when the
+// calls or the day's money run out first (spent), it judges what was found
+// so far and leaves the scan running. A scan whose row vanished meanwhile
+// ended (vanished).
 func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 	id, repo := sr.scan.ID, sr.repo
 	return w.vanished(ctx, id, repo, w.scanWork(ctx, sr))
@@ -168,8 +171,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	}
 	w.scanned[keyOf(s.Project, s.Repo)] = true
 	if s.RepoProfile == nil {
-		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
-		if err != nil || left == 0 {
+		if limit, err := w.spent(ctx); err != nil || limit != "" {
 			return err
 		}
 		if err := w.profile(ctx, sr); err != nil || s.RepoProfile == nil {
@@ -184,11 +186,14 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 		if cur.Index >= len(paths) {
 			return w.complete(ctx, sr)
 		}
-		left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, r.d.Scan.MaxCallsPerDay)
-		if err != nil {
-			return err
+		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo {
+			// The order puts entry points first: what the cap cuts is the
+			// tail, and the scan completes with what it has.
+			return w.completeAs(ctx, sr, store.EndChunkLimit)
 		}
-		if left == 0 {
+		if limit, err := w.spent(ctx); err != nil {
+			return err
+		} else if limit != "" {
 			_, err := w.judgeAll(ctx, sr, false)
 			return err
 		}
@@ -250,6 +255,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			w.keepCalls(ctx, s.ID, call)
 			return err
 		}
+		s.ChunksScanned++
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
 			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))
@@ -492,30 +498,44 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 // complete judges the scan's unjudged findings, ends it completed, reports
 // it and deletes its clone.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
+	return w.completeAs(ctx, sr, "")
+}
+
+// completeAs is complete with an end reason: "" for a scan that reached the
+// end of its order, store.EndChunkLimit for one cut at the chunk cap.
+func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) error {
 	r, s := w.r, sr.scan
 	if ended, err := w.judgeAll(ctx, sr, true); err != nil || ended {
 		return err
 	}
-	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, "", r.now()); err != nil {
+	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, reason, r.now()); err != nil {
 		return err
 	}
 	w.worked = true
-	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID)
+	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "reason", reason,
+		"chunks", s.ChunksScanned)
 	sr.close()
 	w.removeClone(ctx, sr.repo)
-	return w.report(ctx, s)
+	return w.report(ctx, s, nil)
 }
 
-// report hands a completed scan to the Reporter and records it reported
-// once every finding it had to post was posted (store.ReportSettled). A
-// failed or partial report is logged and left for the retry at the start of
-// a later day (retryReports); it never fails the day.
-func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
+// report hands a completed scan to the Reporter, mayOpen asked before it
+// opens a PR (nil opens), and records it reported once every finding it had
+// to post was posted (store.ReportSettled). A failed or partial report is
+// logged and left for the retry at the start of a later day (retryReports);
+// it never fails the day. A report that opened a PR counts as one of the
+// day's repos (Scan.MaxReposPerDay): the team got a PR to work on. One the
+// comment cap stopped is no failure: its rest waits for the next PR, which a
+// retry opens once the team closed this one.
+func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate) error {
 	r := w.r
 	if r.d.Reporter == nil {
 		return nil
 	}
-	err := r.d.Reporter.Report(ctx, w.team, s.ID)
+	res, err := r.d.Reporter.Report(ctx, w.team, s.ID, mayOpen)
+	if res.Opened {
+		w.scanned[keyOf(s.Project, s.Repo)] = true
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -527,16 +547,29 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan) error {
 	if err != nil {
 		return err
 	}
-	if !settled {
+	switch {
+	case settled:
+		return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+	case res.Left > 0 && res.Failed == 0:
+		if res.Opened || res.Posted > 0 {
+			r.log.InfoContext(ctx, "report_capped", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"posted", res.Posted, "left", res.Left)
+		}
+	default:
 		r.log.WarnContext(ctx, "report_incomplete", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		return nil
 	}
-	return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+	return nil
 }
 
 // retryReports reports again the team's completed scans whose report never
 // went through, on repos the team still holds. Report is idempotent per
-// finding, so a report that got halfway posts only the rest.
+// finding, so a report that got halfway posts only the rest, and one the
+// comment cap stopped opens the next PR once the team closed the full one.
+// A retry opens a PR only for a scan of the default branch's head and while
+// the day has a repo left (retryMayOpen): posting into a live PR is never
+// held back. A scan the branch moved past is marked reported instead, its
+// rest dropped: the rotation scans the new head, whose repeats of findings
+// never posted are reported then (store.UnreportedCritical).
 func (w *dayWork) retryReports(ctx context.Context) error {
 	if w.r.d.Reporter == nil {
 		return nil
@@ -551,11 +584,72 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 			continue
 		}
 		w.r.log.InfoContext(ctx, "report_retried", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		if err := w.report(ctx, s); err != nil {
+		moved, head := false, ""
+		mayOpen := func(ctx context.Context) bool {
+			var open bool
+			open, moved, head = w.retryMayOpen(ctx, s)
+			return open
+		}
+		if err := w.report(ctx, s, mayOpen); err != nil {
 			return err
 		}
+		if !moved {
+			continue
+		}
+		if err := store.MarkScanReported(ctx, w.r.d.DB, s.ID, w.r.now()); err != nil {
+			return err
+		}
+		w.r.log.InfoContext(ctx, "report_rest_dropped", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"old_head", shortSHA(s.CommitID), "new_head", shortSHA(head))
 	}
 	return nil
+}
+
+// retryMayOpen is the Gate of a retried report. A new PR is opened only
+// for a scan of the default branch's current head: a PR for a commit the
+// repo moved past reports stale findings and, live, keeps the rotation off
+// the new head. moved is set, with the new head ("" when the repo or the
+// branch is gone), when the head is another. A head that cannot be read
+// holds the retry back for today (logged). A new PR counts as one of the
+// day's repos, so it opens only while Scan.MaxReposPerDay is not reached,
+// or when the repo is counted already; held back, the rest waits for a
+// later day (logged).
+func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved bool, head string) {
+	head, found, err := w.currentHead(ctx, s.Project, s.Repo)
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			w.r.log.WarnContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"reason", "head_unreadable", logging.Err(err))
+		}
+		return false, false, ""
+	case !found || head != s.CommitID:
+		return false, true, head
+	}
+	k := keyOf(s.Project, s.Repo)
+	if w.scanned[k] || len(w.scanned) < w.r.d.Scan.MaxReposPerDay {
+		return true, false, head
+	}
+	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+		"reason", "repo_limit")
+	return false, false, head
+}
+
+// currentHead is the head of the repo's default branch; found is false when
+// the repo or the branch is gone.
+func (w *dayWork) currentHead(ctx context.Context, project, slug string) (head string, found bool, err error) {
+	ref, err := w.bb.DefaultBranch(ctx, project, slug)
+	if bitbucket.Status(err) == http.StatusNotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	head, found, err = w.bb.BranchHead(ctx, project, slug, strings.TrimPrefix(ref, "refs/heads/"))
+	if bitbucket.Status(err) == http.StatusNotFound {
+		return "", false, nil
+	}
+	return head, found, err
 }
 
 // judgeAll judges the scan's unjudged findings with scan.Judge, run after

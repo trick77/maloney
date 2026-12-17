@@ -219,6 +219,32 @@ func TestFetch_tightBoundHoldsOverRefetches(t *testing.T) {
 	}
 }
 
+func TestDirSize_linkedFileCountsOnce(t *testing.T) {
+	// Given: one file under two names, as git leaves an object between the
+	// link to its final name and the unlink of the temporary one
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmp_obj"), make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "ab"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "tmp_obj"), filepath.Join(dir, "ab", "cdef")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other"), make([]byte, 100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// When
+	got, err := dirSize(dir)
+
+	// Then
+	if err != nil || got != 4196 {
+		t.Fatalf("dirSize() = %d, %v; want 4196", got, err)
+	}
+}
+
 func TestFetch_refetchOverTheBoundStartsFromScratch(t *testing.T) {
 	// Given: git behind a wrapper that logs every command and skips gc, so
 	// a refetch keeps the old pack beside the new one

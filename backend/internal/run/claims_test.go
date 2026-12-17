@@ -6,6 +6,7 @@ import (
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -263,12 +264,12 @@ type unclaimOnReport struct {
 	done bool
 }
 
-func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64) error {
+func (u *unclaimOnReport) Report(ctx context.Context, tm *config.Team, scanID int64, mayOpen report.Gate) (report.Result, error) {
 	if !u.done {
 		u.done = true
 		u.do(ctx)
 	}
-	return u.fakeReporter.Report(ctx, tm, scanID)
+	return u.fakeReporter.Report(ctx, tm, scanID, mayOpen)
 }
 
 // A repo of a whole project the team holds is held unless excluded; one

@@ -6,7 +6,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/tiktoken-go/tokenizer v0.10.0
 	github.com/trick77/ship/kit v0.25.0
-	github.com/trick77/toolkit v0.15.0
+	github.com/trick77/toolkit v0.18.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
 

@@ -1,10 +1,16 @@
 package report
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -65,6 +71,34 @@ func TestReopened(t *testing.T) {
 	}
 	if want := []string{"PRState 8", "PRState 8"}; !slices.Equal(bb.calls, want) {
 		t.Errorf("calls = %v, want %v", bb.calls, want)
+	}
+}
+
+// A reopen check that fails in Report does not block the report: logged at
+// WARN, the declined PR counts as not reopened, and the call goes on to the
+// gate and opens the new PR.
+func TestReportReopenCheckFails(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	var logs bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	closedPR(t, d, 8, store.PRDeclined)
+	bb.prs = append(bb.prs, fakePR{id: 8, branch: day, state: "DECLINED"})
+	bb.failPRState = &bitbucket.StatusError{Method: "GET", Path: "/pull-requests/8", Status: http.StatusBadGateway}
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 1)...)
+
+	asked := 0
+	res, err := Gated(t.Context(), d, testTeam(config.EN), scanID, func(context.Context) bool { asked++; return true })
+	if err != nil || res != (Result{Opened: true, Posted: 1}) || asked != 1 {
+		t.Errorf("report = %+v, %v, gate asked %d; want the PR opened past the failed check", res, err, asked)
+	}
+	if len(bb.created) != 1 {
+		t.Errorf("PRs created = %d, want 1", len(bb.created))
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN msg=report_pr_reopen_unchecked") {
+		t.Errorf("logs = %s, want the failed check at WARN", got)
 	}
 }
 

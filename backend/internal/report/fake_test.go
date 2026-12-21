@@ -34,8 +34,10 @@ type fakeBB struct {
 	failComment string
 	// failStatus is the status a failed comment answers; 0 is 500.
 	failStatus int
-	nextID     int
-	calls      []string
+	// failPRState, when set, is the error PRState answers.
+	failPRState error
+	nextID      int
+	calls       []string
 }
 
 type fakePR struct {
@@ -147,6 +149,9 @@ func (b *fakeBB) PRState(_ context.Context, _, _ string, prID int) (string, erro
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.call(fmt.Sprintf("PRState %d", prID))
+	if b.failPRState != nil {
+		return "", b.failPRState
+	}
 	for _, p := range b.prs {
 		if p.id == prID {
 			return p.state, nil

@@ -131,7 +131,7 @@ func TestCostLimitDayStartsOver(t *testing.T) {
 	paid := 3 * usd / 2
 	site := store.CallSite{TeamSlug: "t1", Project: "PRJ", Repo: "a", Day: day1, Kind: store.CallScan}
 	if _, err := store.InsertCall(t.Context(), e.db, store.CallOf(site, llm.OutcomeOK,
-		llm.CallCost{Answered: true, NanoUSD: &paid})); err != nil {
+		llm.CallCost{Answered: true, Profile: "test", NanoUSD: &paid})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,6 +181,70 @@ func TestCostLimitUnpriced(t *testing.T) {
 	}
 	if w := warned[0]; !strings.Contains(w, "level=WARN") || strings.Contains(w, "bot-token") {
 		t.Errorf("cost_unpriced line = %q, want WARN, no token", w)
+	}
+}
+
+// unpricedLines are the cost_unpriced lines of logs.
+func unpricedLines(logs string) []string {
+	var out []string
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, "msg=cost_unpriced") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// A day with only some calls priced is measured short: said once, with the
+// counts, though the priced ones give the cap something to hold.
+func TestCostLimitPartlyUnpriced(t *testing.T) {
+	e := newEnv(t, 20)
+	e.model.setPrice(scan.ProfileSchemaName, usd/1000)
+	e.model.setPrice(scan.JudgeSchemaName, usd/1000)
+	e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	e.runDay(r, tm, day1)
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted {
+		t.Errorf("a = %+v, want completed", s)
+	}
+	warned := unpricedLines(logs.String())
+	if len(warned) != 1 {
+		t.Fatalf("cost_unpriced logged %d times, want once:\n%s", len(warned), logs.String())
+	}
+	if w := warned[0]; !strings.Contains(w, "level=WARN") || !strings.Contains(w, "calls=") ||
+		!strings.Contains(w, "priced=") || strings.Contains(w, "priced=0 ") {
+		t.Errorf("cost_unpriced line = %q, want WARN with the counts, priced calls among them", w)
+	}
+}
+
+// A call that never got an answer costs nothing: on a day whose answered
+// calls are all priced it is no reason to warn.
+func TestCostLimitUnansweredNoWarning(t *testing.T) {
+	e := newEnv(t, 20)
+	for _, schema := range []string{scan.ProfileSchemaName, scan.SchemaName, scan.JudgeSchemaName} {
+		e.model.setPrice(schema, usd/1000)
+	}
+	e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+	site := store.CallSite{TeamSlug: "t1", Project: "PRJ", Repo: "a", Day: day1, Kind: store.CallScan}
+	if _, err := store.InsertCall(t.Context(), e.db, store.CallOf(site, llm.OutcomeError,
+		llm.CallCost{Profile: "test"})); err != nil {
+		t.Fatal(err)
+	}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	e.runDay(r, tm, day1)
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted {
+		t.Errorf("a = %+v, want completed", s)
+	}
+	if warned := unpricedLines(logs.String()); len(warned) != 0 {
+		t.Errorf("cost_unpriced logged for a call without an answer:\n%s", logs.String())
 	}
 }
 

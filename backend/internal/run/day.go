@@ -202,9 +202,10 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 // before the repo limit, which only holds back a new repo. The cap is checked
 // before a call, not after: the call that crosses it is made, and so is the
 // judging of what the day found (judgeAll is never held back), so a day can
-// end over the cap by that call and the judge runs that follow it. A day
-// whose calls are all unpriced has nothing to hold against the cap: it is not
-// stopped, and that is logged once (cost_unpriced).
+// end over the cap by that call and the judge runs that follow it. An
+// answered call without a cost adds nothing to the spend, so the day is
+// measured short, never stopped by what is missing: logged once per day run
+// (cost_unpriced) as soon as one is among the day's calls.
 func (w *dayWork) spent(ctx context.Context) (string, error) {
 	db, s := w.r.d.DB, w.r.d.Scan
 	left, err := store.RemainingBudget(ctx, db, w.team.Slug, w.day, s.MaxCallsPerDay)
@@ -218,9 +219,10 @@ func (w *dayWork) spent(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if spend.Calls > 0 && spend.Priced == 0 && !w.unpricedLogged {
+	if spend.Unpriced > 0 && !w.unpricedLogged {
 		w.unpricedLogged = true
-		w.r.log.WarnContext(ctx, "cost_unpriced", "day", w.day, "calls", spend.Calls)
+		w.r.log.WarnContext(ctx, "cost_unpriced", "day", w.day, "calls", spend.Calls, "priced", spend.Priced,
+			"unpriced", spend.Unpriced)
 	}
 	if spend.NanoUSD >= s.MaxNanoUSDPerDay {
 		return store.DayCostLimit, nil

@@ -189,12 +189,15 @@ func RemainingBudget(ctx context.Context, q Querier, team, day string, maxCalls 
 
 // DaySpent is the team's spend on the scan day: every call of the day,
 // profile, scan and judge, failed ones included; an unpriced call (cost
-// NULL) adds nothing.
+// NULL) adds nothing. Unpriced counts the answered calls (profile set,
+// CallOf) without a cost: a call that never got an answer costs nothing and
+// is not among them.
 func DaySpent(ctx context.Context, q Querier, team, day string) (DaySpend, error) {
 	var s DaySpend
 	if err := q.QueryRowContext(ctx, `
-		SELECT coalesce(sum(cost_nano_usd), 0), count(*), count(cost_nano_usd) FROM calls
-		WHERE team_slug = ? AND day = ?`, team, day).Scan(&s.NanoUSD, &s.Calls, &s.Priced); err != nil {
+		SELECT coalesce(sum(cost_nano_usd), 0), count(*), count(cost_nano_usd),
+		       count(*) FILTER (WHERE profile IS NOT NULL AND cost_nano_usd IS NULL) FROM calls
+		WHERE team_slug = ? AND day = ?`, team, day).Scan(&s.NanoUSD, &s.Calls, &s.Priced, &s.Unpriced); err != nil {
 		return DaySpend{}, fmt.Errorf("day spend: %w", err)
 	}
 	return s, nil

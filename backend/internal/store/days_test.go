@@ -82,12 +82,13 @@ func TestBudget(t *testing.T) {
 }
 
 // A day's spend sums every priced call of the team's day, judge and failed
-// calls included; unpriced calls add nothing but are counted, another day's
+// calls included; unpriced calls add nothing but are counted, Unpriced only
+// those answered (a call with no answer has no cost to miss); another day's
 // or team's do not count.
 func TestDaySpent(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
-	price := func(n int64) llm.CallCost { return llm.CallCost{Answered: true, NanoUSD: &n} }
+	price := func(n int64) llm.CallCost { return llm.CallCost{Answered: true, Profile: "p", NanoUSD: &n} }
 	if s, err := DaySpent(ctx, db, "a", "2026-12-14"); err != nil || s != (DaySpend{}) {
 		t.Errorf("empty day = %+v, %v", s, err)
 	}
@@ -101,8 +102,8 @@ func TestDaySpent(t *testing.T) {
 		{CallScan, llm.OutcomeOK, price(2_000)},
 		{CallScan, llm.OutcomeTimedOut, price(30)},
 		{CallJudge, llm.OutcomeOK, price(400)},
-		{CallJudge, llm.OutcomeOK, llm.CallCost{Answered: true}},
-		{CallScan, llm.OutcomeError, llm.CallCost{}},
+		{CallJudge, llm.OutcomeOK, llm.CallCost{Answered: true, Profile: "p"}},
+		{CallScan, llm.OutcomeError, llm.CallCost{Profile: "p"}},
 	} {
 		s := site
 		s.Kind = c.kind
@@ -119,7 +120,7 @@ func TestDaySpent(t *testing.T) {
 	if _, err := InsertCall(ctx, db, CallOf(other, llm.OutcomeOK, price(1_000_000))); err != nil {
 		t.Fatal(err)
 	}
-	want := DaySpend{NanoUSD: 2_530, Calls: 6, Priced: 4}
+	want := DaySpend{NanoUSD: 2_530, Calls: 6, Priced: 4, Unpriced: 1}
 	if s, err := DaySpent(ctx, db, "a", "2026-12-14"); err != nil || s != want {
 		t.Errorf("spend = %+v, %v; want %+v", s, err, want)
 	}

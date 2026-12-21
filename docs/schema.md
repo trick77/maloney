@@ -277,13 +277,14 @@ Checks:
 
 ### store.DaySpend
 
-In `internal/store`. DaySpend is what the team's model calls of a scan day cost (DaySpent): NanoUSD sums the priced ones; Calls counts them all, Priced those with a cost.
+In `internal/store`. DaySpend is what the team's model calls of a scan day cost (DaySpent): NanoUSD sums the priced ones; Calls counts them all, Priced those with a cost, Unpriced those answered without one.
 
 | Field | Type | Doc |
 | --- | --- | --- |
 | `NanoUSD` | `int64` |  |
 | `Calls` | `int` |  |
 | `Priced` | `int` |  |
+| `Unpriced` | `int` |  |
 
 ## Diagram
 

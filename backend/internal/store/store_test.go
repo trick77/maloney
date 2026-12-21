@@ -9,6 +9,8 @@ import (
 
 	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/schemadoc"
+
+	"github.com/trick77/maloney/internal/scan"
 )
 
 // openTestDB opens a real SQLite file in t.TempDir() and migrates it. A real
@@ -94,6 +96,47 @@ func TestMigrateFromFirstRelease(t *testing.T) {
 	}
 	if _, err := db.Exec(`UPDATE scans SET chunks_scanned = -1 WHERE id = ?`, id); err == nil {
 		t.Error("negative chunks_scanned accepted")
+	}
+}
+
+// A database before 0003 (0001 and 0002, a finding in it) takes 0003: the
+// finding reads back with no comment failures counted, and a negative count
+// is refused.
+func TestMigrateCommentFailures(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	before := fstest.MapFS{}
+	for _, name := range []string{"0001_init.sql", "0002_chunks_scanned.sql"} {
+		body, err := migrationsFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	scanID, err := InsertScan(t.Context(), db, newScan("a", "r", "c1"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := InsertAnswer(t.Context(), db, FindingSite{ScanID: scanID, TeamSlug: "a", Project: "P", Repo: "r",
+		Day: "2026-12-14"}, scan.Answer{Kept: []scan.Finding{idor("idor", 5, "x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate over 0002: %v", err)
+	}
+	fs, err := ScanFindings(t.Context(), db, scanID)
+	if err != nil || len(fs) != 1 || fs[0].ID != ids.Kept[0] || fs[0].CommentFailures != 0 || fs[0].Line != 5 {
+		t.Fatalf("findings after migrating = %+v, %v", fs, err)
+	}
+	if _, err := db.Exec(`UPDATE findings SET comment_failures = -1 WHERE id = ?`, ids.Kept[0]); err == nil {
+		t.Error("negative comment_failures accepted")
 	}
 }
 

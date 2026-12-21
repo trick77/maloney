@@ -162,7 +162,10 @@ type Finding struct {
 	ScanPRID   *int64
 	CommentID  *int64
 	ReportedAt *time.Time
-	CreatedAt  time.Time
+	// CommentFailures counts the times Bitbucket refused its comment as a bad
+	// request (FailComment); at MaxCommentFailures it is given up.
+	CommentFailures int
+	CreatedAt       time.Time
 }
 
 // PR is the PR a scan reports its critical findings in. PRID is nil while

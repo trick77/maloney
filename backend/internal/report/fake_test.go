@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -31,8 +32,10 @@ type fakeBB struct {
 	reviewers   []string
 	refuseRevs  bool
 	failComment string
-	nextID      int
-	calls       []string
+	// failStatus is the status a failed comment answers; 0 is 500.
+	failStatus int
+	nextID     int
+	calls      []string
 }
 
 type fakePR struct {
@@ -169,7 +172,8 @@ func (b *fakeBB) PostPRComment(_ context.Context, _, _ string, prID int, text st
 	defer b.mu.Unlock()
 	b.call(fmt.Sprintf("PostPRComment %d", prID))
 	if b.failComment != "" && strings.Contains(text, b.failComment) {
-		return 0, 0, &bitbucket.StatusError{Method: "POST", Path: "/comments", Status: http.StatusInternalServerError}
+		return 0, 0, &bitbucket.StatusError{Method: "POST", Path: "/comments",
+			Status: cmp.Or(b.failStatus, http.StatusInternalServerError)}
 	}
 	b.nextID++
 	b.comments = append(b.comments, fakeComment{id: b.nextID, prID: prID, text: text})

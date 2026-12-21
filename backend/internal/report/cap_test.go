@@ -1,9 +1,12 @@
 package report
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -252,6 +255,98 @@ func TestCapRefusedCommentCapOne(t *testing.T) {
 	}
 	if !settled(t, db, scanID) {
 		t.Error("not settled")
+	}
+}
+
+// A comment Bitbucket refuses as a bad request every time is given up at
+// the third refusal (logged at ERROR, without the finding's text): it is no
+// longer posted, opens no further PR once the one holding nothing else is
+// declined, and the scan settles.
+func TestCapCommentGivenUp(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := capDeps(db, bb, 1)
+	var logs bytes.Buffer
+	d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	scanID := newScan(t, db, commit)
+	ids := insert(t, db, distinct(scanID, 2)...)
+	bb.failComment, bb.failStatus = "**finding 0**", http.StatusBadRequest
+
+	if res := mustReport(t, d, scanID); res != (Result{Opened: true, Posted: 1, Failed: 1}) {
+		t.Errorf("first report = %+v", res)
+	}
+	bb.prs[0].state = "DECLINED"
+	if res, err := Report(t.Context(), d, testTeam(config.EN), scanID); err == nil || res != (Result{Opened: true, Failed: 1}) {
+		t.Errorf("report of the refused one alone = %+v, %v; want an error with the PR opened", res, err)
+	}
+	if strings.Contains(logs.String(), "finding_comment_given_up") {
+		t.Fatalf("given up after two refusals:\n%s", logs.String())
+	}
+	if res, err := Report(t.Context(), d, testTeam(config.EN), scanID); err == nil || res != (Result{Failed: 1}) {
+		t.Errorf("third refusal = %+v, %v; want it failed into the live PR", res, err)
+	}
+	var given []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "msg=finding_comment_given_up") {
+			given = append(given, line)
+		}
+	}
+	if len(given) != 1 || !strings.Contains(given[0], "level=ERROR") ||
+		!strings.Contains(given[0], fmt.Sprintf("finding=%d", ids[0])) || !strings.Contains(given[0], "file=f0.go") ||
+		strings.Contains(given[0], "finding 0") || strings.Contains(given[0], "line 0") {
+		t.Errorf("given-up lines = %q, want one ERROR with id and file, no finding text", given)
+	}
+	if !settled(t, db, scanID) {
+		t.Error("not settled with the refused finding given up")
+	}
+}
+
+// A scan whose only finding left is given up opens no PR once the one
+// holding it is declined: nothing to post.
+func TestCapGivenUpOpensNothing(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	scanID := newScan(t, db, commit)
+	insert(t, db, distinct(scanID, 1)...)
+	bb.failComment, bb.failStatus = "**finding 0**", http.StatusUnprocessableEntity
+	for range store.MaxCommentFailures {
+		_, _ = Report(t.Context(), d, testTeam(config.EN), scanID)
+	}
+	if len(bb.created) != 1 || !settled(t, db, scanID) {
+		t.Fatalf("PRs = %d, settled %v; want the one PR, settled", len(bb.created), settled(t, db, scanID))
+	}
+	bb.prs[0].state = "DECLINED"
+	before := len(bb.writes())
+	if res := mustReport(t, d, scanID); res != (Result{}) {
+		t.Errorf("report after the give-up = %+v, want nothing", res)
+	}
+	if w := bb.writes(); len(w) != before || len(bb.created) != 1 {
+		t.Errorf("report after the give-up wrote %v, PRs %d; want nothing", w[before:], len(bb.created))
+	}
+}
+
+// Only a refusal of the request counts against the finding: a 5xx, a refused
+// token or a rate limit says nothing about it, and three of them give
+// nothing up.
+func TestCommentFailuresCountRefusalsOnly(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			db := openTestDB(t)
+			bb := newFakeBB()
+			d := deps(db, bb)
+			scanID := newScan(t, db, commit)
+			insert(t, db, distinct(scanID, 1)...)
+			bb.failComment, bb.failStatus = "**finding 0**", status
+			for range store.MaxCommentFailures {
+				_, _ = Report(t.Context(), d, testTeam(config.EN), scanID)
+			}
+			fs, err := store.UnreportedCritical(t.Context(), db, scanID)
+			if err != nil || len(fs) != 1 || fs[0].CommentFailures != 0 {
+				t.Errorf("findings to post = %+v, %v; want the finding, no failure counted", fs, err)
+			}
+		})
 	}
 }
 

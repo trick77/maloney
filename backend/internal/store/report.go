@@ -148,6 +148,27 @@ func MarkReported(ctx context.Context, q Querier, findingID, prRowID, commentID 
 		prRowID, commentID, formatTime(now), findingID)
 }
 
+// MaxCommentFailures is the refusals of a finding's comment (FailComment)
+// after which the finding is given up: Bitbucket refuses that comment every
+// time, and each retry would open a PR holding only it, empty.
+const MaxCommentFailures = 3
+
+// FailComment counts one refusal of the finding's comment and returns the
+// refusals now. ErrNotFound for a missing finding.
+func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `
+		UPDATE findings SET comment_failures = comment_failures + 1 WHERE id = ? RETURNING comment_failures`,
+		findingID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("fail comment of finding %d: %w", findingID, ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("fail comment of finding %d: %w", findingID, err)
+	}
+	return n, nil
+}
+
 // UnreportedCritical are the scan's findings to post, oldest first, none in
 // a live report PR (never reported, or reported in a PR that closed since:
 // declining mutes nothing):
@@ -156,12 +177,15 @@ func MarkReported(ctx context.Context, q Querier, findingID, prRowID, commentID 
 //     (stored as a repeat of it, AnswerMarks.RepeatOf), the first such
 //     repeat, unless the earlier row or a repeat of it here is in a live PR.
 //
-// Muted rows and repeats inside one answer are never among them.
+// Muted rows, repeats inside one answer and rows given up
+// (MaxCommentFailures) are never among them. A given-up repeat takes its
+// earlier row's turn in this scan with it, as a sibling repeat would be
+// refused the same way; a later scan's repeat has a count of its own.
 func UnreportedCritical(ctx context.Context, q Querier, scanID int64) ([]Finding, error) {
 	// A row is in a live PR when its scan_pr_id names an opening or open
 	// prs row.
 	return queryFindings(ctx, q, findingSelect+`
-		WHERE f.scan_id = ?1 AND (
+		WHERE f.scan_id = ?1 AND f.comment_failures < ?6 AND (
 		      (f.status = ?2 AND NOT EXISTS (
 		          SELECT 1 FROM prs p WHERE p.id = f.scan_pr_id AND p.state IN (?4, ?5)))
 		   OR f.id IN (
@@ -170,7 +194,7 @@ func UnreportedCritical(ctx context.Context, q Querier, scanID int64) ([]Finding
 		        AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.id = o.scan_pr_id AND p.state IN (?4, ?5))
 		      GROUP BY r.repeat_of
 		      HAVING sum(EXISTS (SELECT 1 FROM prs p WHERE p.id = r.scan_pr_id AND p.state IN (?4, ?5))) = 0))
-		ORDER BY f.id`, scanID, FindingCritical, FindingRepeat, PROpening, PROpen)
+		ORDER BY f.id`, scanID, FindingCritical, FindingRepeat, PROpening, PROpen, MaxCommentFailures)
 }
 
 // PRFindings are the findings linked to the PR row, oldest first: what the

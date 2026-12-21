@@ -521,8 +521,9 @@ func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) er
 
 // report hands a completed scan to the Reporter, mayOpen asked before it
 // opens a PR (nil opens), and records it reported once every finding it had
-// to post was posted (store.ReportSettled). A failed or partial report is
-// logged and left for the retry at the start of a later day (retryReports);
+// to post was posted (store.ReportSettled), after a call that failed on its
+// comments too. A failed or partial report with findings left is logged and
+// left for the retry at the start of a later day (retryReports);
 // it never fails the day. A report that opened a PR counts as one of the
 // day's repos (Scan.MaxReposPerDay): the team got a PR to work on. One the
 // comment cap stopped is no failure: its rest waits for the next PR, which a
@@ -539,10 +540,22 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err != nil {
+	failed := err != nil
+	if failed {
 		r.log.ErrorContext(ctx, "report_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, logging.Err(err))
-		return nil
+		if res.Failed == 0 {
+			return nil
+		}
 	}
+	return w.reportSettled(ctx, s, res, failed)
+}
+
+// reportSettled marks the scan reported once its report is settled, and
+// logs a report that is not. Asked after a call whose comments all failed
+// too (failed): the one that gives up the last finding left
+// (store.MaxCommentFailures) is such a call, and leaves nothing to retry.
+func (w *dayWork) reportSettled(ctx context.Context, s *store.Scan, res report.Result, failed bool) error {
+	r := w.r
 	settled, err := store.ReportSettled(ctx, r.d.DB, s.ID)
 	if err != nil {
 		return err
@@ -550,6 +563,7 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 	switch {
 	case settled:
 		return store.MarkScanReported(ctx, r.d.DB, s.ID, r.now())
+	case failed:
 	case res.Left > 0 && res.Failed == 0:
 		if res.Opened || res.Posted > 0 {
 			r.log.InfoContext(ctx, "report_capped", "project", s.Project, "repo", s.Repo, "scan", s.ID,

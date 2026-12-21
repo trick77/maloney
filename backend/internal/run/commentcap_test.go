@@ -149,6 +149,42 @@ func TestRetryCountsRunningScan(t *testing.T) {
 	}
 }
 
+// The report call that gives up the last finding left fails, as every
+// comment of it failed, yet leaves nothing to retry: the scan is marked
+// reported and not retried again.
+func TestReportGivenUpSettles(t *testing.T) {
+	e := newEnv(t, 20)
+	e.model.critical = true
+	e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.reporter.err, e.reporter.errRes = errors.New("comment refused"), report.Result{Failed: 1}
+	e.runDay(e.runner(), tm, day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
+		t.Fatalf("a after day 1 = %+v, want completed, unreported", a)
+	}
+	fs, err := store.UnreportedCritical(t.Context(), e.db, a.ID)
+	if err != nil || len(fs) == 0 {
+		t.Fatalf("findings to post = %v, %v", fs, err)
+	}
+	for _, f := range fs {
+		for range store.MaxCommentFailures {
+			if _, err := store.FailComment(t.Context(), e.db, f.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	if s, err := store.GetScan(t.Context(), e.db, a.ID); err != nil || s == nil || s.ReportedAt == nil {
+		t.Errorf("a after day 2 = %+v, %v; want it marked reported", s, err)
+	}
+	e.runDay(e.runner(), tm, day3)
+	if got := e.reporter.counts()[a.ID]; got != 2 {
+		t.Errorf("reports of a = %d, want day 1 and the retry of day 2 only", got)
+	}
+}
+
 // closeLivePR closes the repo's live report PR row as declined: the team
 // closed the full PR.
 func (e *env) closeLivePR(project, repo string) {

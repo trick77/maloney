@@ -86,10 +86,12 @@ func TestPRDescriptionCapped(t *testing.T) {
 	for lang, want := range map[config.Lang]string{
 		config.EN: "(scanned commit `0123456789`). Each finding is a comment on this pull request.\n\n" +
 			"This pull request holds 10 of these 25 findings. The rest follows in a further pull request " +
-			"once this one is merged or declined.\n\nThe scan covered only part",
+			"once this one is merged or declined; when the repository changed in the meantime, it is scanned " +
+			"again instead.\n\nThe scan covered only part",
 		config.DE: "(gescannter Commit `0123456789`). Jeder Befund ist ein Kommentar in diesem Pull Request.\n\n" +
 			"Dieser Pull Request enthält 10 dieser 25 Befunde. Der Rest folgt in einem weiteren Pull Request, " +
-			"sobald dieser gemergt oder abgelehnt ist.\n\nDer Scan hat nur einen Teil",
+			"sobald dieser gemergt oder abgelehnt ist; hat sich das Repository inzwischen geändert, wird es " +
+			"stattdessen neu gescannt.\n\nDer Scan hat nur einen Teil",
 	} {
 		both := capped
 		both.Cut, both.FilesReached, both.FilesTotal = true, 4, 9

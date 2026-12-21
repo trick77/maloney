@@ -67,7 +67,8 @@ func textsOf(lang config.Lang) texts {
 			intro: "maloney's daily security scan found %d critical %s in this repository " +
 				"(scanned commit `%s`). Each finding is a comment on this pull request.",
 			capped: "This pull request holds %d of these %d findings. The rest follows in a further pull request " +
-				"once this one is merged or declined.",
+				"once this one is merged or declined; when the repository changed in the meantime, it is scanned " +
+				"again instead.",
 			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
 				"files, the rest was not scanned.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
@@ -96,7 +97,8 @@ func textsOf(lang config.Lang) texts {
 		intro: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
 			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.",
 		capped: "Dieser Pull Request enthält %d dieser %d Befunde. Der Rest folgt in einem weiteren Pull Request, " +
-			"sobald dieser gemergt oder abgelehnt ist.",
+			"sobald dieser gemergt oder abgelehnt ist; hat sich das Repository inzwischen geändert, wird es " +
+			"stattdessen neu gescannt.",
 		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
 			"Dateien erreicht, der Rest wurde nicht gescannt.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +

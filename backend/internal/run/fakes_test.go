@@ -76,7 +76,7 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		t: t, db: db, clones: clones,
 		git:      gitrepo.New(gittest.Bin(t), clones, 1<<30),
 		clock:    clock,
-		bb:       &fakeBB{repos: map[repoKey]*fakeRepo{}, projects: map[string][]*fakeRepo{}},
+		bb:       &fakeBB{repos: map[repoKey]*fakeRepo{}, projects: map[string][]*fakeRepo{}, git: gittest.Bin(t)},
 		model:    &fakeModel{},
 		reporter: &fakeReporter{db: db, reports: map[int64]int{}, opened: map[int64]int{}, now: clock.Now},
 		// Each fixture file (5 lines) costs about 8 under lineCount: one file
@@ -263,6 +263,10 @@ type fakeBB struct {
 	// fail, when set, answers a call (method name, project, repo; repo ""
 	// for ListProjectRepos) with its error instead; nil goes on.
 	fail func(method, project, repo string) error
+	// git is the git binary ChangedPaths diffs the remote with.
+	git string
+	// compares counts the ChangedPaths calls.
+	compares int
 }
 
 // failing is f.fail's answer; f.mu held.
@@ -358,6 +362,33 @@ func (f *fakeBB) BranchHead(_ context.Context, project, repo, branch string) (st
 		return "", false, nil
 	}
 	return r.head, true, nil
+}
+
+// ChangedPaths is the diff of the remote's trees at a and b, as the client
+// unites the compare endpoint's two directions.
+func (f *fakeBB) ChangedPaths(_ context.Context, project, repo, a, b string) ([]string, error) {
+	f.mu.Lock()
+	f.compares++
+	err := f.failing("ChangedPaths", project, repo)
+	r, rerr := f.repo(project, repo)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if rerr != nil {
+		return nil, rerr
+	}
+	out, err := gittest.Run(f.git, r.remote.Bare, nil, nil, "diff", "--name-only", a, b)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
+func (f *fakeBB) compareCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.compares
 }
 
 // --- fake model ------------------------------------------------------------

@@ -80,7 +80,9 @@ type Scan struct {
 	MaxChunksPerRepo int
 	// MaxCommentsPerPR is the finding comments one report PR holds: a team
 	// cannot work through an unbounded PR. The findings over it wait for the
-	// next PR, opened once this one is merged or declined.
+	// next PR, opened once this one is merged or declined, unless the repo
+	// changed beyond the PR's marker file meanwhile: then the next scan
+	// reports them.
 	MaxCommentsPerPR int
 	// ChunkTokens is the repository content per scan call.
 	ChunkTokens int

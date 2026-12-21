@@ -15,6 +15,7 @@ var (
 	errNoBranch = errors.New("no such branch")
 	errExists   = errors.New("already exists")
 	errMoved    = errors.New("branch moved past the source commit")
+	errNoCommit = errors.New("no such commit")
 )
 
 // git runs git against a bare repository.
@@ -77,6 +78,44 @@ func (s *Server) branches(dir string) ([][2]string, error) {
 		}
 	}
 	return bs, nil
+}
+
+// changes are the file changes in from that to lacks, from their merge base
+// on, in the compare endpoint's shape: path, srcPath for a rename, type.
+// errNoCommit when either commit is unknown.
+func (s *Server) changes(dir, from, to string) ([]map[string]any, error) {
+	for _, c := range []string{from, to} {
+		if _, err := s.gitIn(dir, nil, nil, "rev-parse", "--verify", "-q", c+"^{commit}"); err != nil {
+			return nil, fmt.Errorf("commit %q: %w", c, errNoCommit)
+		}
+	}
+	out, err := s.gitIn(dir, nil, nil, "diff", "--name-status", "-z", "-M", to+"..."+from)
+	if err != nil {
+		return nil, err
+	}
+	pathJSON := func(p string) map[string]any { return map[string]any{"toString": p} }
+	types := map[byte]string{'A': "ADD", 'M': "MODIFY", 'D': "DELETE", 'R': "MOVE", 'C': "COPY", 'T': "MODIFY"}
+	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	var changes []map[string]any
+	for i := 0; i < len(fields) && fields[i] != ""; {
+		status := fields[i]
+		switch status[0] {
+		case 'R', 'C':
+			if i+2 >= len(fields) {
+				return nil, fmt.Errorf("diff output cut after %q", status)
+			}
+			changes = append(changes, map[string]any{"type": types[status[0]], "srcPath": pathJSON(fields[i+1]),
+				"path": pathJSON(fields[i+2])})
+			i += 3
+		default:
+			if i+1 >= len(fields) {
+				return nil, fmt.Errorf("diff output cut after %q", status)
+			}
+			changes = append(changes, map[string]any{"type": types[status[0]], "path": pathJSON(fields[i+1])})
+			i += 2
+		}
+	}
+	return changes, nil
 }
 
 // createBranch points a new branch at commit.

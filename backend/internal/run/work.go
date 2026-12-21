@@ -567,7 +567,8 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 // comment cap stopped opens the next PR once the team closed the full one.
 // A retry opens a PR only for a scan of the default branch's head and while
 // the day has a repo left (retryMayOpen): posting into a live PR is never
-// held back. A scan the branch moved past is marked reported instead, its
+// held back. A scan the branch moved past (beyond report PR marker files) is
+// marked reported instead, its
 // rest dropped: the rotation scans the new head, whose repeats of findings
 // never posted are reported then (store.UnreportedCritical).
 func (w *dayWork) retryReports(ctx context.Context) error {
@@ -608,23 +609,31 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // retryMayOpen is the Gate of a retried report. A new PR is opened only
 // for a scan of the default branch's current head: a PR for a commit the
 // repo moved past reports stale findings and, live, keeps the rotation off
-// the new head. moved is set, with the new head ("" when the repo or the
-// branch is gone), when the head is another. A head that cannot be read
-// holds the retry back for today (logged). A new PR counts as one of the
-// day's repos, so it opens only while Scan.MaxReposPerDay is not reached,
-// or when the repo is counted already; held back, the rest waits for a
-// later day (logged).
+// the new head. A head that differs from the scan's commit only under
+// markerDir counts as the same: merging a report PR lands its marker file
+// there, and the merged PR promised the rest a further one. moved is set,
+// with the new head ("" when the repo or the branch is gone), when the head
+// is another. A head, or its changes, that cannot be read holds the retry
+// back for today (logged). A new PR counts as one of the day's repos, so it
+// opens only while Scan.MaxReposPerDay is not reached, or when the repo is
+// counted already; held back, the rest waits for a later day (logged).
 func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved bool, head string) {
 	head, found, err := w.currentHead(ctx, s.Project, s.Repo)
 	switch {
 	case err != nil:
-		if ctx.Err() == nil {
-			w.r.log.WarnContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-				"reason", "head_unreadable", logging.Err(err))
-		}
+		w.retryHeld(ctx, s, "head_unreadable", err)
 		return false, false, ""
-	case !found || head != s.CommitID:
+	case !found:
 		return false, true, head
+	case head != s.CommitID:
+		markersOnly, err := w.markersOnly(ctx, s, head)
+		if err != nil {
+			w.retryHeld(ctx, s, "changes_unreadable", err)
+			return false, false, ""
+		}
+		if !markersOnly {
+			return false, true, head
+		}
 	}
 	k := keyOf(s.Project, s.Repo)
 	if w.scanned[k] || len(w.scanned) < w.r.d.Scan.MaxReposPerDay {
@@ -633,6 +642,34 @@ func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved 
 	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 		"reason", "repo_limit")
 	return false, false, head
+}
+
+// markerDir holds the report PRs' marker files (report.open).
+const markerDir = ".maloney/"
+
+// markersOnly reports whether every path changed between the scan's commit
+// and head lies under markerDir.
+func (w *dayWork) markersOnly(ctx context.Context, s *store.Scan, head string) (bool, error) {
+	paths, err := w.bb.ChangedPaths(ctx, s.Project, s.Repo, head, s.CommitID)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range paths {
+		if !strings.HasPrefix(p, markerDir) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// retryHeld logs a retry held back for today on a Bitbucket error; silent on
+// a shutdown.
+func (w *dayWork) retryHeld(ctx context.Context, s *store.Scan, reason string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	w.r.log.WarnContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+		"reason", reason, logging.Err(err))
 }
 
 // currentHead is the head of the repo's default branch; found is false when

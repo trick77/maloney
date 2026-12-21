@@ -115,12 +115,101 @@ func TestRetryRepoLimitAcrossRestart(t *testing.T) {
 // closed the full PR.
 func (e *env) closeLivePR(project, repo string) {
 	e.t.Helper()
+	e.closeLivePRAs(project, repo, store.PRDeclined)
+}
+
+// closeLivePRAs closes the repo's live report PR row in state.
+func (e *env) closeLivePRAs(project, repo, state string) {
+	e.t.Helper()
 	p, err := store.LivePR(e.t.Context(), e.db, "t1", project, repo)
 	if err != nil || p == nil {
 		e.t.Fatalf("LivePR(%s/%s) = %v, %v", project, repo, p, err)
 	}
-	if err := store.SetPRState(e.t.Context(), e.db, p.ID, store.PRDeclined, e.clock.Now()); err != nil {
+	if err := store.SetPRState(e.t.Context(), e.db, p.ID, state, e.clock.Now()); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+// Merging the full report PR lands its marker file on the default branch:
+// a head that moved only under .maloney/ is no move, and the retry opens the
+// remainder PR the merged one promised; the scan stays unreported.
+func TestRetryAfterMergedReportPR(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePRAs("PRJ", "a", store.PRMerged)
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, ".maloney/security-scan-2026-12-14-1.md", "# maloney security scan\n")
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 2 {
+		t.Errorf("PRs of the scan = %d, want the remainder PR", got)
+	}
+	if e.bb.compareCalls() == 0 {
+		t.Error("the head's changes were never read")
+	}
+	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt != nil {
+		t.Errorf("scan = %+v, %v; want it left unreported", s, err)
+	}
+	if got := logs.String(); strings.Contains(got, "report_rest_dropped") {
+		t.Errorf("logs = %s, want the rest kept", got)
+	}
+}
+
+// A marker file beside any other change is a move: the rest is dropped.
+func TestRetryRestDroppedMarkerAndCode(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePRAs("PRJ", "a", store.PRMerged)
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, ".maloney/security-scan-2026-12-14-1.md", "# maloney security scan\n")
+	e.commit(repo, "src/.maloney/f02.go", vulnFile("f02"))
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	e.runDay(e.runner(), tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the old scan = %d, want no remainder PR", got)
+	}
+	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt == nil {
+		t.Errorf("old scan = %+v, %v; want it marked reported", s, err)
+	}
+}
+
+// Changes that cannot be read hold the retry back for today, as a head that
+// cannot be read does.
+func TestRetryHeldChangesUnreadable(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePRAs("PRJ", "a", store.PRMerged)
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, ".maloney/security-scan-2026-12-14-1.md", "# maloney security scan\n")
+	e.bb.setFail(func(method, _, _ string) error {
+		if method == "ChangedPaths" {
+			return serverError("compare/changes")
+		}
+		return nil
+	})
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the scan = %d, want none opened", got)
+	}
+	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt != nil {
+		t.Errorf("scan = %+v, %v; want it left unreported", s, err)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN msg=report_retry_held") ||
+		!strings.Contains(got, "reason=changes_unreadable") {
+		t.Errorf("logs = %s, want the retry held as changes_unreadable", got)
 	}
 }
 

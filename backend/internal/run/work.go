@@ -616,7 +616,9 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // is another. A head, or its changes, that cannot be read holds the retry
 // back for today (logged). A new PR counts as one of the day's repos, so it
 // opens only while Scan.MaxReposPerDay is not reached, or when the repo is
-// counted already; held back, the rest waits for a later day (logged).
+// counted already; held back, the rest waits for a later day (logged). The
+// team's running scan, resumed after the retries, counts as one of the
+// day's repos from the start.
 func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved bool, head string) {
 	head, found, err := w.currentHead(ctx, s.Project, s.Repo)
 	switch {
@@ -636,7 +638,11 @@ func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved 
 		}
 	}
 	k := keyOf(s.Project, s.Repo)
-	if w.scanned[k] || len(w.scanned) < w.r.d.Scan.MaxReposPerDay {
+	repos := len(w.scanned)
+	if w.running != nil && !w.scanned[*w.running] {
+		repos++
+	}
+	if w.scanned[k] || (w.running != nil && *w.running == k) || repos < w.r.d.Scan.MaxReposPerDay {
 		return true, false, head
 	}
 	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,

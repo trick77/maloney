@@ -111,6 +111,44 @@ func TestRetryRepoLimitAcrossRestart(t *testing.T) {
 	}
 }
 
+// The running scan holds one of the day's repos before the retries run: it
+// is resumed after them and may open a PR. With a limit of one, a's retry
+// opens no remainder PR beside b's running scan, which goes on.
+func TestRetryCountsRunningScan(t *testing.T) {
+	e := newEnv(t, 4)
+	e.scan.MaxReposPerDay = 2
+	e.model.critical = true
+	e.addRepo("PRJ", "a", goFiles(1))
+	e.addRepo("PRJ", "b", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 2}}
+	e.runDay(e.runner(), tm, day1)
+	a := e.lastScan("t1", "PRJ", "a")
+	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
+		t.Fatalf("a after day 1 = %+v, want completed, its report capped", a)
+	}
+	if b := e.lastScan("t1", "PRJ", "b"); b.Status != store.ScanRunning {
+		t.Fatalf("b after day 1 = %+v, want running", b)
+	}
+	e.closeLivePR("PRJ", "a")
+
+	e.scan.MaxReposPerDay = 1
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[a.ID]; got != 1 {
+		t.Errorf("PRs of a = %d, want no remainder PR beside the running scan", got)
+	}
+	if got := logs.String(); !strings.Contains(got, "msg=report_retry_held") || !strings.Contains(got, "reason=repo_limit") {
+		t.Errorf("logs = %s, want a's retry held at the repo limit", got)
+	}
+	if b := e.lastScan("t1", "PRJ", "b"); b.Status != store.ScanCompleted {
+		t.Errorf("b after day 2 = %+v, want the running scan resumed and completed", b)
+	}
+}
+
 // closeLivePR closes the repo's live report PR row as declined: the team
 // closed the full PR.
 func (e *env) closeLivePR(project, repo string) {

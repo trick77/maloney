@@ -91,6 +91,10 @@ type dayWork struct {
 	// seeded from the store (store.DayRepos), so a restart within the day
 	// counts both. A repo only skipped is not.
 	scanned map[repoKey]bool
+	// running is the repo of the scan running when the day's retries began,
+	// nil for none: it is resumed after them and may open a PR, so the
+	// retries count it among the day's repos (retryMayOpen).
+	running *repoKey
 	// worked is set once a scan made a call or ended today; failed counts
 	// the repos passed over on an error.
 	worked bool
@@ -144,6 +148,12 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		refs = append(refs, c.ref)
 	}
 	r.setKnown(team.Slug, refs)
+	if running, err := store.RunningScan(ctx, r.d.DB, team.Slug); err != nil {
+		return "", err
+	} else if running != nil {
+		k := keyOf(running.Project, running.Repo)
+		w.running = &k
+	}
 	if err := w.retryReports(ctx); err != nil {
 		return "", err
 	}

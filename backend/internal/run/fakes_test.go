@@ -580,7 +580,9 @@ type fakeReporter struct {
 	mu      sync.Mutex
 	db      *sql.DB
 	reports map[int64]int
-	err     error
+	// err fails every report, with errRes as its result.
+	err    error
+	errRes report.Result
 	// prClosed, when set, is the state a repo's live PR row is closed with on
 	// Settle (store.PRDeclined, …; "" keeps it live) or the error Bitbucket
 	// answered; nil keeps every live PR live.
@@ -662,7 +664,7 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64,
 	defer f.mu.Unlock()
 	f.reports[scanID]++
 	if f.err != nil {
-		return report.Result{}, f.err
+		return f.errRes, f.err
 	}
 	if len(f.capped) > 0 {
 		res := f.capped[0]

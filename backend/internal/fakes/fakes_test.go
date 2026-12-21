@@ -150,6 +150,16 @@ func TestReposAndGit(t *testing.T) {
 	if now, _, _ := bot.BranchHead(ctx, SeedProject, SeedVulnerable, "main"); now != moved || now == head {
 		t.Errorf("head after a push = %q, want %q", now, moved)
 	}
+	// The push's change, whichever way round the commits are named.
+	for _, pair := range [][2]string{{head, moved}, {moved, head}} {
+		if paths, err := bot.ChangedPaths(ctx, SeedProject, SeedVulnerable, pair[0], pair[1]); err != nil ||
+			!slices.Equal(paths, []string{"NOTES.md"}) {
+			t.Errorf("ChangedPaths(%s, %s) = %v, %v; want NOTES.md", pair[0], pair[1], paths, err)
+		}
+	}
+	if _, err := bot.ChangedPaths(ctx, SeedProject, SeedVulnerable, head, "0000000"); bitbucket.Status(err) != http.StatusNotFound {
+		t.Errorf("ChangedPaths with an unknown commit = %v, want 404", err)
+	}
 	if _, err := e.f.Commit(SeedProject, "nope", "x", nil); err == nil {
 		t.Error("commit to an unknown repo went through")
 	}

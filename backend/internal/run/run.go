@@ -39,6 +39,9 @@ type Bitbucket interface {
 	// DefaultBranch is a ref id (refs/heads/main).
 	DefaultBranch(ctx context.Context, project, repo string) (string, error)
 	BranchHead(ctx context.Context, project, repo, branch string) (commit string, found bool, err error)
+	// ChangedPaths are the paths changed between two commits, either way
+	// round.
+	ChangedPaths(ctx context.Context, project, repo, a, b string) ([]string, error)
 }
 
 var _ Bitbucket = (*bitbucket.Client)(nil)

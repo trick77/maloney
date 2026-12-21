@@ -46,6 +46,8 @@ func TestPathsEscapeKeyAndSlug(t *testing.T) {
 		{"RepoInfo", func(c *Client) { _, _ = c.RepoInfo(ctx, key, slug) }, "/rest/api/1.0" + repo},
 		{"DefaultBranch", func(c *Client) { _, _ = c.DefaultBranch(ctx, key, slug) }, "/rest/api/1.0" + repo + "/default-branch"},
 		{"BranchHead", func(c *Client) { _, _, _ = c.BranchHead(ctx, key, slug, "feat/x") }, "/rest/api/1.0" + repo + "/branches"},
+		{"ChangedPaths", func(c *Client) { _, _ = c.ChangedPaths(ctx, key, slug, "a", "b") },
+			"/rest/api/1.0" + repo + "/compare/changes"},
 		{"CreateBranch", func(c *Client) { _ = c.CreateBranch(ctx, key, slug, "feat/x", "abc") }, "/rest/api/1.0" + repo + "/branches"},
 		{"DeleteBranch", func(c *Client) { _ = c.DeleteBranch(ctx, key, slug, "feat/x") }, "/rest/branch-utils/1.0" + repo + "/branches"},
 		{"EditFile", func(c *Client) { _, _ = c.EditFile(ctx, key, slug, "feat/x", "dir/a b?.md", "", "m", nil) },
@@ -194,6 +196,41 @@ func TestBranchHeadNotFound(t *testing.T) {
 	commit, found, err := c.BranchHead(context.Background(), "PROJ", "api", "scan")
 	if err != nil || found || commit != "" {
 		t.Errorf("head = %q found=%v err=%v, want not found and no error", commit, found, err)
+	}
+}
+
+// The changes are asked both ways, every page of each: a moved file's
+// source path counts, and a path both answers name comes back once.
+func TestChangedPaths(t *testing.T) {
+	f, c := newFake(t, replies(
+		`{"values":[{"path":{"toString":".maloney/a.md"},"type":"ADD"}],"isLastPage":false,"nextPageStart":1}`,
+		`{"values":[{"path":{"toString":"docs/b.md"},"srcPath":{"toString":"src/b.md"},"type":"MOVE"}],"isLastPage":true}`,
+		`{"values":[{"path":{"toString":".maloney/a.md"},"type":"DELETE"}],"isLastPage":true}`,
+	))
+	got, err := c.ChangedPaths(context.Background(), "PROJ", "r", "head", "scan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".maloney/a.md", "docs/b.md", "src/b.md"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
+	}
+	if f.calls() != 3 {
+		t.Fatalf("calls = %d, want 2 pages one way and 1 the other", f.calls())
+	}
+	for i, q := range []struct{ from, to, start string }{{"head", "scan", "0"}, {"head", "scan", "1"}, {"scan", "head", "0"}} {
+		wantCall(t, f.at(i), http.MethodGet, "/rest/api/1.0/projects/PROJ/repos/r/compare/changes")
+		wantQuery(t, f.at(i), "from", q.from)
+		wantQuery(t, f.at(i), "to", q.to)
+		wantQuery(t, f.at(i), "start", q.start)
+	}
+}
+
+// A change without a path (an answer in another shape) is an error, never
+// read as no change.
+func TestChangedPathsUnnamedChange(t *testing.T) {
+	_, c := newFake(t, jsonReply(200, `{"values":[{"type":"MODIFY"}],"isLastPage":true}`))
+	if paths, err := c.ChangedPaths(context.Background(), "PROJ", "r", "a", "b"); err == nil {
+		t.Errorf("ChangedPaths = %v, want an error", paths)
 	}
 }
 
@@ -510,6 +547,7 @@ func TestCallsSurfaceStatus(t *testing.T) {
 		"RepoInfo":         func(c *Client) error { _, err := c.RepoInfo(ctx, "P", "r"); return err },
 		"DefaultBranch":    func(c *Client) error { _, err := c.DefaultBranch(ctx, "P", "r"); return err },
 		"BranchHead":       func(c *Client) error { _, _, err := c.BranchHead(ctx, "P", "r", "b"); return err },
+		"ChangedPaths":     func(c *Client) error { _, err := c.ChangedPaths(ctx, "P", "r", "a", "b"); return err },
 		"CreateBranch":     func(c *Client) error { return c.CreateBranch(ctx, "P", "r", "b", "s") },
 		"DeleteBranch":     func(c *Client) error { return c.DeleteBranch(ctx, "P", "r", "b") },
 		"DefaultReviewers": func(c *Client) error {

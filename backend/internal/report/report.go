@@ -174,7 +174,8 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 // post opens nothing. A PR holds at most
 // Deps.MaxCommentsPerPR comments, counted over every call that posted into
 // it; the findings over the cap stay unreported (Result.Left) and go into
-// the next PR, opened by a later call once this one is merged or declined.
+// the next PR, opened by a later call once this one is merged or declined
+// (the caller's Gate decides whether the repo moved on meanwhile).
 // Safe to call again at any point, a crash included: each finding is marked
 // reported right after its comment, and the PR row is written before
 // Bitbucket is asked to open it. A comment that fails is logged and left for

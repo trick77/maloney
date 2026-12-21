@@ -229,6 +229,55 @@ func (c *Client) BranchHead(ctx context.Context, project, repo, branch string) (
 	return commit, found, nil
 }
 
+// ChangedPaths are the paths changed between commits a and b, each once, a
+// moved or copied file's source path included. The compare endpoint is asked
+// both ways (from a to b, and from b to a) and the answers are united: which
+// side it measures from, and whether it diffs from the merge base (where one
+// direction lists nothing), is unverified against a 10.x instance, and a
+// change missed would read as no change.
+func (c *Client) ChangedPaths(ctx context.Context, project, repo, a, b string) ([]string, error) {
+	type pathJSON struct {
+		ToString string `json:"toString"`
+	}
+	type change struct {
+		Path    pathJSON  `json:"path"`
+		SrcPath *pathJSON `json:"srcPath"`
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	path := targetPath(project, repo) + "/compare/changes"
+	for _, dir := range [][2]string{{a, b}, {b, a}} {
+		unnamed := false
+		err := walkPages(ctx, c, path, url.Values{"from": {dir[0]}, "to": {dir[1]}}, func(p pageOf[change]) bool {
+			for _, ch := range p.Values {
+				if ch.Path.ToString == "" || (ch.SrcPath != nil && ch.SrcPath.ToString == "") {
+					unnamed = true
+					return true
+				}
+				add(ch.Path.ToString)
+				if ch.SrcPath != nil {
+					add(ch.SrcPath.ToString)
+				}
+			}
+			return false
+		})
+		if err != nil {
+			return nil, err
+		}
+		if unnamed {
+			// A change whose path cannot be read is no proof of no change.
+			return nil, fmt.Errorf("compare %s/%s: a change without a path", project, repo)
+		}
+	}
+	return out, nil
+}
+
 // CreateBranch creates branch name at startPoint, a commit SHA.
 func (c *Client) CreateBranch(ctx context.Context, project, repo, name, startPoint string) error {
 	body := map[string]any{"name": name, "startPoint": startPoint}

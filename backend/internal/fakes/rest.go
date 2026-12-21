@@ -45,6 +45,7 @@ func (s *Server) restRoutes(mux *http.ServeMux) {
 	h("GET "+repoPrefix+"/default-branch", s.defaultBranch)
 	h("GET "+repoPrefix+"/branches", s.listBranches)
 	h("POST "+repoPrefix+"/branches", s.postBranch)
+	h("GET "+repoPrefix+"/compare/changes", s.compareChanges)
 	h("DELETE /rest/branch-utils/1.0/projects/{p}/repos/{r}/branches", s.deleteBranchREST)
 	h("PUT "+repoPrefix+"/browse/{path...}", s.editFile)
 	h("GET /rest/default-reviewers/1.0/projects/{p}/repos/{r}/reviewers", s.defaultReviewers)
@@ -204,6 +205,26 @@ func (s *Server) listBranches(w http.ResponseWriter, r *http.Request, _ string) 
 		}
 	}
 	page(w, r, out)
+}
+
+// compareChanges answers the changes in from that to lacks, measured from
+// their merge base: from a commit to one of its ancestors the changes since
+// then, the other way round none. A commit git does not know is a 404.
+func (s *Server) compareChanges(w http.ResponseWriter, r *http.Request, _ string) {
+	rp := s.lookupRepo(w, r)
+	if rp == nil {
+		return
+	}
+	from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
+	changes, err := s.changes(rp.dir, from, to)
+	switch {
+	case errors.Is(err, errNoCommit):
+		writeError(w, http.StatusNotFound, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		page(w, r, changes)
+	}
 }
 
 func (s *Server) postBranch(w http.ResponseWriter, r *http.Request, _ string) {

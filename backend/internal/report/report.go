@@ -540,7 +540,9 @@ func (r *run) reviewers(ctx context.Context, from, to string) []string {
 // the rest is left (Result.Left). Only a posted comment holds a slot: a
 // failed one is skipped and the next finding takes the slot, so a comment
 // Bitbucket refuses every time cannot keep the PR empty. The failed finding
-// stays unreported, for a later call to retry when a slot is free.
+// stays unreported, for a later call to retry when a slot is free, until
+// Bitbucket refused it store.MaxCommentFailures times (countRefusal): then
+// it is given up and no longer posted.
 func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) error {
 	slots := r.max - commentCount(held)
 	var failed []error
@@ -571,6 +573,9 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 			r.log.WarnContext(ctx, "finding_comment_failed", "finding", f.ID, "pr", *p.PRID, logging.Err(err))
 			failed = append(failed, fmt.Errorf("finding %d: %w", f.ID, err))
 			r.res.Failed++
+			if err := r.countRefusal(ctx, f, *p.PRID, err); err != nil {
+				return err
+			}
 			continue
 		}
 		commentID := int64(id)
@@ -586,6 +591,38 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 		return fmt.Errorf("post findings to PR #%d: %w", *p.PRID, errors.Join(failed...))
 	}
 	return nil
+}
+
+// countRefusal counts a failed comment against its finding when Bitbucket
+// refused the request itself (refusedRequest); the store.MaxCommentFailures-th
+// gives the finding up, logged at ERROR. Any other failure says nothing about
+// the finding and counts nothing.
+func (r *run) countRefusal(ctx context.Context, f store.Finding, prID int, cause error) error {
+	if !refusedRequest(cause) {
+		return nil
+	}
+	n, err := store.FailComment(ctx, r.db, f.ID)
+	if err != nil {
+		return err
+	}
+	if n >= store.MaxCommentFailures {
+		r.log.ErrorContext(ctx, "finding_comment_given_up", "finding", f.ID, "file", f.File, "pr", prID,
+			"failures", n, "status", bitbucket.Status(cause))
+	}
+	return nil
+}
+
+// refusedRequest reports whether Bitbucket answered with a 4xx that refuses
+// the request as sent: not 401 or 403 (the token), 408 (a timeout) or 429 (a
+// rate limit), which lift on their own or by an operator. A transport error
+// or a 5xx is no refusal.
+func refusedRequest(err error) bool {
+	s := bitbucket.Status(err)
+	switch s {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		return false
+	}
+	return s >= 400 && s < 500
 }
 
 // heldComment is the comment of a finding in held that f overlaps.

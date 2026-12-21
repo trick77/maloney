@@ -140,6 +140,7 @@ Go types:
 | `comment_id` | INTEGER | yes |  |  |
 | `reported_at` | TEXT | yes |  |  |
 | `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+| `comment_failures` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -157,6 +158,7 @@ Checks:
 - `CHECK (has_secret IN (0, 1))`
 - `CHECK (status IN ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted'))`
 - `CHECK (json_type(proof) = 'array')`
+- `CHECK (comment_failures >= 0)`
 
 ## mutes
 
@@ -368,6 +370,7 @@ erDiagram
         INTEGER comment_id
         TEXT reported_at
         TEXT created_at
+        INTEGER comment_failures
     }
     mutes {
         INTEGER id PK

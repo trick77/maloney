@@ -234,7 +234,8 @@ func MarkScanReported(ctx context.Context, q Querier, scanID int64, now time.Tim
 // ReportSettled reports whether every finding the scan has to post
 // (UnreportedCritical) was posted at least once: none is left that never
 // was. A finding posted in a PR that closed since counts as posted; it is
-// the next scan's to report again, not a retry's.
+// the next scan's to report again, not a retry's. A finding given up
+// (MaxCommentFailures) is none to post.
 func ReportSettled(ctx context.Context, q Querier, scanID int64) (bool, error) {
 	fs, err := UnreportedCritical(ctx, q, scanID)
 	if err != nil {

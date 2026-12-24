@@ -901,8 +901,8 @@ func (w *dayWork) endScan(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 		return err
 	}
 	w.worked = true
-	w.r.log.WarnContext(ctx, "scan_ended", "project", s.Project, "repo", s.Repo, "scan", s.ID, "status", status,
-		"reason", reason)
+	w.r.log.WarnContext(ctx, "scan_ended", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+		"scan_status", status, "reason", reason)
 	w.removeClone(ctx, repo)
 	return nil
 }

@@ -29,7 +29,8 @@ const dayFailed = store.DayFailed
 // the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
-	ctx = logging.With(ctx, "team", team.Slug)
+	// Team and day are the scan day's key in the store.
+	ctx = logging.With(ctx, "team", team.Slug, "run_id", team.Slug+"/"+day)
 	// A day a shutdown left open past the next day's start is never resumed:
 	// only the current day is. Its running scan goes on in this one.
 	if n, err := store.FinishDaysBefore(ctx, r.d.DB, team.Slug, day, store.DayInterrupted, r.now()); err != nil {

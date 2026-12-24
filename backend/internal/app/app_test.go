@@ -183,7 +183,7 @@ func TestInertClaimsLoggedAtBoot(t *testing.T) {
 	newApp(t, cfg, &logs)
 	got := logs.String()
 	if strings.Count(got, "claims_inert") != 1 || !strings.Contains(got, "team=alpha") ||
-		!strings.Contains(got, "count=2") || !strings.Contains(got, "server=old.example.invalid") ||
+		!strings.Contains(got, "count=2") || !strings.Contains(got, "host=old.example.invalid") ||
 		strings.Contains(got, "https://old") {
 		t.Errorf("log = %s", got)
 	}

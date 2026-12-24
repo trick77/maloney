@@ -14,8 +14,8 @@ Daily security scan of Bitbucket Data Center 10.x repos (on-prem), findings repo
 
 - Env vars `BACKEND_*` only, all in `config.go`; invalid values abort the boot naming the variable.
 - `teams.yaml`: secrets as env var names, never values. Unknown key or bad value disables that team only, logged
-  `team_disabled team=<slug>`; file faults (unparseable, duplicate slug, two teams claiming one repo on one
-  server) abort. Every team line carries `team=`.
+  `team_disabled` with `team` and `reason`; file faults (unparseable, duplicate slug, two teams claiming one repo
+  on one server) abort. Every team line carries the `team` attr.
 - No secret in logs, the DB, `/readyz` or a future status page.
 - DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
   table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.

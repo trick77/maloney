@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	_ "time/tzdata" // TZ loads whatever zoneinfo the image ships, or none
 
@@ -47,6 +48,7 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 			slog.Error("startup aborted", logging.Err(err))
 			return 1
 		}
+		slog.Info("stopped")
 		return 0
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
@@ -73,17 +75,19 @@ func healthcheck(getenv func(string) string) int {
 // with the daily scan until ctx ends.
 func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 	// Info until the config says otherwise: a config fault must be legible.
-	if _, err := logging.Setup(logging.Options{}); err != nil {
+	logOpts := logging.Options{Format: logging.ECS, Service: "maloney", LevelVar: config.EnvLogLevel}
+	if _, err := logging.Setup(logOpts); err != nil {
 		return err
 	}
 	cfg, err := config.Load(lookup)
 	if err != nil {
 		return err
 	}
-	if _, err := logging.Setup(logging.Options{Level: cfg.LogLevel, LevelVar: config.EnvLogLevel}); err != nil {
+	logOpts.Level = cfg.LogLevel
+	if _, err := logging.Setup(logOpts); err != nil {
 		return err
 	}
-	slog.Info("starting maloney", "version", version.String(), "data_dir", cfg.DataDir,
+	slog.Info("starting", "version", version.String(), "data_dir", cfg.DataDir,
 		"teams", len(cfg.Teams), "disabled", len(cfg.Disabled))
 	for _, t := range cfg.Teams {
 		slog.Info("team_ready", "team", t.Slug, "security_scan", t.SecurityScan)
@@ -95,6 +99,11 @@ func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 	}
 	defer func() { _ = a.Close() }()
 
-	slog.Info("listening", "addr", cfg.Addr)
-	return a.Serve(ctx, httpx.NewServer(cfg.Addr, a.Handler))
+	srv := httpx.NewServer(cfg.Addr, a.Handler)
+	// net/http calls it once, with the port bound: a failed bind never logs started.
+	srv.BaseContext = func(net.Listener) context.Context {
+		slog.Info("started", "addr", cfg.Addr)
+		return context.Background()
+	}
+	return a.Serve(ctx, srv)
 }

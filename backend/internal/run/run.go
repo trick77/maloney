@@ -179,8 +179,11 @@ func (r *Runner) Run(ctx context.Context) error {
 func (r *Runner) teamLoop(ctx context.Context, team *config.Team) {
 	for {
 		day, next := r.scanDay(r.now())
-		if err := r.safeRunDay(ctx, team, day); err != nil && ctx.Err() == nil {
-			r.log.ErrorContext(ctx, "scan_day_failed", "day", day, logging.Err(err))
+		// Bound here, not in RunDay: the lines on a day that failed or
+		// panicked are logged outside it.
+		dayCtx := logging.With(ctx, "run_id", team.Slug+"/"+day)
+		if err := r.safeRunDay(dayCtx, team, day); err != nil && ctx.Err() == nil {
+			r.log.ErrorContext(dayCtx, "scan_day_failed", "day", day, logging.Err(err))
 		}
 		if !r.sleep(ctx, next.Sub(r.now())) {
 			return

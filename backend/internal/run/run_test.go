@@ -3,6 +3,7 @@ package run
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/waittest"
 	"github.com/trick77/toolkit/llmwire"
 
@@ -1111,6 +1113,55 @@ func TestOneTeamFailingDoesNotStopTheOther(t *testing.T) {
 	cancel()
 	if err := waittest.Recv(t, "Run returns", done); err != nil {
 		t.Errorf("Run() = %v", err)
+	}
+}
+
+// Every line of a failed day carries its run_id, the one with the cause
+// included.
+func TestFailedDayLinesShareRunID(t *testing.T) {
+	for name, client := range map[string]func() (Bitbucket, error){
+		"error": func() (Bitbucket, error) { return nil, errors.New("client exploded") },
+		"panic": func() (Bitbucket, error) { panic("client exploded") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 10)
+			r := e.runner()
+			r.d.Teams = []*config.Team{team("t1", whole("PRJ"))}
+			r.d.Bitbucket = func(*config.Team) (Bitbucket, error) { return client() }
+			var logs bytes.Buffer
+			r.log = slog.New(logging.NewECSHandler(&logs, slog.LevelDebug, "maloney", "test", nil))
+			ctx, cancel := context.WithCancel(waittest.Context(t))
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- r.Run(ctx) }()
+			waittest.For(t, "the team asleep after the day", func() bool { return e.clock.sleepers() == 1 })
+			cancel()
+			if err := waittest.Recv(t, "Run returns", done); err != nil {
+				t.Fatalf("Run() = %v", err)
+			}
+
+			var msgs []string
+			for l := range strings.Lines(logs.String()) {
+				var line struct {
+					Message string `json:"message"`
+					TraceID string `json:"trace.id"`
+					Err     string `json:"error.message"`
+				}
+				if err := json.Unmarshal([]byte(l), &line); err != nil {
+					t.Fatalf("%v: %s", err, l)
+				}
+				msgs = append(msgs, line.Message)
+				if line.TraceID != "t1/"+day1 {
+					t.Errorf("trace.id = %q, want t1/%s: %s", line.TraceID, day1, l)
+				}
+				if line.Message == "scan_day_failed" && !strings.Contains(line.Err, "client exploded") {
+					t.Errorf("no cause on the line: %s", l)
+				}
+			}
+			if want := []string{"scan_day_started", "scan_day_finished", "scan_day_failed"}; !slices.Equal(msgs, want) {
+				t.Errorf("lines = %q, want %q", msgs, want)
+			}
+		})
 	}
 }
 

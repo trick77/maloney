@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -200,8 +201,9 @@ func (a *App) Close() error { return a.DB.Close() }
 // ctx ends or a shutdown signal arrives; then both stop and Serve returns
 // once the runner is done. Either one ending on its own stops the other: a
 // listener that cannot bind stops the runner, a runner that returns early
-// stops the server, and Serve returns the cause.
-func (a *App) Serve(ctx context.Context, srv *http.Server) error {
+// stops the server, and Serve returns the cause. ready, if not nil, is called
+// once the port is bound.
+func (a *App) Serve(ctx context.Context, srv *http.Server, ready func(net.Addr)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ran := make(chan error, 1)
@@ -216,7 +218,7 @@ func (a *App) Serve(ctx context.Context, srv *http.Server) error {
 		ran <- err
 		cancel()
 	}()
-	err := httpx.Serve(ctx, srv, ShutdownTimeout)
+	err := httpx.ServeReady(ctx, srv, ShutdownTimeout, ready)
 	cancel()
 	runErr := <-ran
 	if errors.Is(err, context.DeadlineExceeded) {

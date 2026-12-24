@@ -279,7 +279,7 @@ func TestServe(t *testing.T) {
 	_ = ln.Close()
 	ctx, cancel := context.WithCancel(waittest.Context(t))
 	done := make(chan error, 1)
-	go func() { done <- a.Serve(ctx, httpx.NewServer(addr, a.Handler)) }()
+	go func() { done <- a.Serve(ctx, httpx.NewServer(addr, a.Handler), nil) }()
 	waittest.For(t, "readiness or Serve's exit", func() bool {
 		if len(done) > 0 {
 			return true
@@ -303,7 +303,7 @@ func TestServeBindFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	if err := a.Serve(waittest.Context(t), httpx.NewServer(ln.Addr().String(), a.Handler)); err == nil {
+	if err := a.Serve(waittest.Context(t), httpx.NewServer(ln.Addr().String(), a.Handler), nil); err == nil {
 		t.Error("Serve on a taken port = nil")
 	}
 }

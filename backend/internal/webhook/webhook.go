@@ -156,7 +156,7 @@ func (d Deps) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			d.Log.WarnContext(ctx, "webhook_refused", "reason", "body over the cap", "limit", maxBodyBytes)
+			d.Log.WarnContext(ctx, "webhook_refused", "reason", "body over the cap", "limit_bytes", maxBodyBytes)
 			httpx.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return
 		}

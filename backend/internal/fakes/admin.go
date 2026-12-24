@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/trick77/ship/kit/logging"
 )
 
 // hook is a registered webhook on a project (repo "") or one repo.
@@ -253,7 +255,7 @@ func (s *Server) deliver(ds []pending, payload map[string]any) {
 	payload["date"] = time.Now().UTC().Format(time.RFC3339)
 	body, err := json.Marshal(payload)
 	if err != nil {
-		s.log.Error("fakes_webhook_encode", "err", err)
+		s.log.Error("fakes_webhook_encode", logging.Err(err))
 		return
 	}
 	for _, d := range ds {

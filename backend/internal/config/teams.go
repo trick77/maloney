@@ -208,7 +208,7 @@ func rawScalar(block *yaml.Node, key string) string {
 
 // LoadTeams resolves every team in the file: the enabled teams in file
 // order, and the disabled ones by slug with the reason. Every disabled team
-// is logged as `team_disabled team=<slug> reason=...` with the team bound.
+// is logged as team_disabled with its team and reason.
 func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, error) {
 	teams, disabled, _, err := loadTeams(path, lookup)
 	return teams, disabled, err
@@ -263,8 +263,7 @@ func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 		return nil, nil, nil, fileErrorf("teams file %s: %v", path, err)
 	}
 	for _, slug := range disabledOrder {
-		// Bound, not just in the message: the log pipeline extracts team.
-		slog.Error("team_disabled team="+slug+" reason="+disabled[slug], "team", slug)
+		slog.Error("team_disabled", "team", slug, "reason", disabled[slug])
 	}
 	return enabled, disabled, held, nil
 }

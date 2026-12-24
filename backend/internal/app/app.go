@@ -246,7 +246,7 @@ func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team
 			if u, err := url.Parse(srv); err == nil && u.Host != "" {
 				host = u.Host
 			}
-			log.Warn("claims_inert", "team", t.Slug, "count", inert[t.Slug][srv], "server", host,
+			log.Warn("claims_inert", "team", t.Slug, "count", inert[t.Slug][srv], "host", host,
 				"reason", "claimed on another Bitbucket server than the team's bitbucket.url")
 		}
 	}
@@ -280,7 +280,7 @@ func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *sl
 		if err != nil {
 			reason := "model: " + err.Error()
 			served.Disabled[t.Slug] = reason
-			log.Error("team_disabled team="+t.Slug+" reason="+reason, "team", t.Slug)
+			log.Error("team_disabled", "team", t.Slug, "reason", reason)
 			continue
 		}
 		models[t.Slug] = c

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -80,6 +81,51 @@ func TestServe(t *testing.T) {
 	cancel()
 	if err := waittest.Recv(t, "serve to return", done); err != nil {
 		t.Errorf("serve = %v, want nil", err)
+	}
+}
+
+// A taken port is a failed start: serve returns the error, no line claims the
+// service came up.
+func TestServePortTakenLogsNoStart(t *testing.T) {
+	dir := t.TempDir()
+	teams := filepath.Join(dir, "teams.yaml")
+	if err := os.WriteFile(teams, []byte(teamsYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	f, err := os.Create(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	stderr, logger := os.Stderr, slog.Default()
+	os.Stderr = f
+	defer func() {
+		os.Stderr = stderr
+		slog.SetDefault(logger)
+	}()
+
+	err = serve(waittest.Context(t), lookup(map[string]string{
+		config.EnvAddr:        ln.Addr().String(),
+		config.EnvDataDir:     filepath.Join(dir, "data"),
+		config.EnvTeamsConfig: teams,
+		"BB_TOKEN":            "t",
+		"HOOK_SECRET":         "s",
+	}))
+	if err == nil {
+		t.Error("serve on a taken port = nil")
+	}
+	out, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "starting" proves the log is captured.
+	if !bytes.Contains(out, []byte(`"starting"`)) || bytes.Contains(out, []byte(`"started"`)) {
+		t.Errorf("want starting and no started, got %s", out)
 	}
 }
 

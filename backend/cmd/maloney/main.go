@@ -99,11 +99,7 @@ func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 	}
 	defer func() { _ = a.Close() }()
 
-	srv := httpx.NewServer(cfg.Addr, a.Handler)
-	// net/http calls it once, with the port bound: a failed bind never logs started.
-	srv.BaseContext = func(net.Listener) context.Context {
+	return a.Serve(ctx, httpx.NewServer(cfg.Addr, a.Handler), func(net.Addr) {
 		slog.Info("started", "addr", cfg.Addr)
-		return context.Background()
-	}
-	return a.Serve(ctx, srv)
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,6 +32,14 @@ const (
 	// Bitbucket's ids: the report PR and the finding's comment on it.
 	testPRID       = 42
 	findingComment = 501
+)
+
+// Bitbucket's event keys.
+const (
+	EventCommentAdded = "pr:comment:added"
+	EventMerged       = "pr:merged"
+	EventDeclined     = "pr:declined"
+	EventDeleted      = "pr:deleted"
 )
 
 var t0 = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
@@ -186,7 +195,7 @@ func newHarness(t *testing.T, tweak func(*config.Team)) *harness {
 		Disabled: map[string]string{"legacy": "webhook_secret_env: environment variable X is not set"},
 		DB:       db,
 		Claims:   claims,
-		Bitbucket: func(tm *config.Team) (Replier, error) {
+		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, log)
 		},
 		Now: func() time.Time { return h.now },
@@ -220,7 +229,7 @@ func signature(body []byte, key string) string { return "sha256=" + sign(body, k
 
 func (h *harness) post(t *testing.T, slug string, body []byte, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodPost, "/webhooks/bitbucket/"+slug, bytes.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, "/webhooks/"+slug, bytes.NewReader(body))
 	for k, v := range headers {
 		r.Header.Set(k, v)
 	}
@@ -664,7 +673,7 @@ func TestMuteConfirmationTimesOut(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	h.h = Handler(Deps{
 		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
-		Bitbucket: func(tm *config.Team) (Replier, error) {
+		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
 		PostTimeout: 50 * time.Millisecond,
@@ -686,6 +695,58 @@ func TestMuteInResolvedThread(t *testing.T) {
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
 	if !h.muted(t) || h.count(t, "notices") != 1 {
 		t.Error("mute or claim missing")
+	}
+}
+
+// The forge delivers the bot's confirmation as a comment event of its own.
+// IsMute says yes to everything here, so only the author check stops it.
+func TestConfirmationDeliveredBackTriggersNothing(t *testing.T) {
+	h := newHarness(t, nil)
+	h.h = Handler(Deps{
+		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
+		Forge: func(tm *config.Team) (Forge, error) {
+			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
+		},
+		IsMute: func(string) bool { return true },
+	})
+	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
+	replies := h.bb.got()
+	if len(replies) != 1 {
+		t.Fatalf("replies = %+v, want one confirmation", replies)
+	}
+	back := payloadJSON(EventCommentAdded, "PLAT", "svc", comment(9001, findingComment, testBot, replies[0].Text))
+	wantBody(t, h.signed(t, back), 200, ignore("own comment"))
+	if got := h.bb.got(); len(got) != 1 {
+		t.Errorf("replies = %+v, want none after the confirmation came back", got)
+	}
+	if m, n := h.count(t, "mutes"), h.count(t, "notices"); m != 1 || n != 1 {
+		t.Errorf("mutes = %d, notices = %d, want 1 and 1", m, n)
+	}
+}
+
+func TestMuteReplyDeliveredTwiceConfirmsOnce(t *testing.T) {
+	h := newHarness(t, nil)
+	body := muteReply("Fehlalarm")
+	for range 2 {
+		wantBody(t, h.signed(t, body), 200, ok("muted"))
+	}
+	if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(config.DE) {
+		t.Errorf("replies = %+v, want one confirmation", got)
+	}
+	if m, n := h.count(t, "mutes"), h.count(t, "notices"); m != 1 || n != 1 {
+		t.Errorf("mutes = %d, notices = %d, want 1 and 1", m, n)
+	}
+}
+
+func TestNoForgeClientIs500(t *testing.T) {
+	h := newHarness(t, nil)
+	h.h = Handler(Deps{
+		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
+		Forge: func(*config.Team) (Forge, error) { return nil, errors.New("no client") },
+	})
+	wantBody(t, h.signed(t, muteReply("false positive")), 500, errBody("Internal Server Error"))
+	if h.muted(t) {
+		t.Error("finding muted")
 	}
 }
 
@@ -720,7 +781,7 @@ func TestCustomIsMute(t *testing.T) {
 	h := newHarness(t, nil)
 	h.h = Handler(Deps{
 		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
-		Bitbucket: func(tm *config.Team) (Replier, error) {
+		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
 		IsMute: func(s string) bool { return s == "/mute" },

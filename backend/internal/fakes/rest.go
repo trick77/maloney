@@ -25,6 +25,9 @@ type pullRequest struct {
 	author               string
 	comments             []*comment
 	fromCommit, toCommit string
+	// head and base are the branches' commits when the PR was closed; ""
+	// while it is open.
+	head, base string
 }
 
 // comment is one PR comment; parent 0 is a top-level one.
@@ -33,6 +36,9 @@ type comment struct {
 	text        string
 	author      string
 	parent      int
+	// review is set on a review comment, which only the GitHub API makes; a
+	// reply's parent is then the thread's first comment.
+	review *reviewSpot
 }
 
 func (s *Server) restRoutes(mux *http.ServeMux) {
@@ -455,22 +461,38 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, _ string) {
 func (s *Server) declinePR(w http.ResponseWriter, r *http.Request, user string) {
 	s.mu.Lock()
 	rp, pr := s.prOf(w, r)
+	s.mu.Unlock()
 	if pr == nil {
-		s.mu.Unlock()
 		return
 	}
-	if pr.state != "OPEN" {
-		s.mu.Unlock()
+	head, base := s.pullCommits(rp, pr)
+	prOut, ok := s.closePR(rp, pr, "DECLINED", user, head, base)
+	if !ok {
 		writeError(w, http.StatusConflict, "Pull request is not open")
 		return
 	}
-	pr.state = "DECLINED"
+	writeJSON(w, http.StatusOK, prOut)
+}
+
+// closePR moves an open PR to state (DECLINED or MERGED), its branches'
+// commits then being head and base, and delivers the event to Bitbucket and
+// GitHub hooks; false when the PR is not open.
+func (s *Server) closePR(rp *repo, pr *pullRequest, state, user, head, base string) (map[string]any, bool) {
+	event := "pr:" + strings.ToLower(state)
+	s.mu.Lock()
+	if pr.state != "OPEN" {
+		s.mu.Unlock()
+		return nil, false
+	}
+	pr.state, pr.head, pr.base = state, head, base
 	pr.version++
 	prOut := s.prJSON(rp, pr)
-	ds := s.deliveriesFor(rp, "pr:declined")
+	ds := s.deliveriesFor(rp, event)
+	ghDs := s.ghDeliveriesFor(rp, "pull_request")
 	s.mu.Unlock()
-	s.deliver(ds, map[string]any{"eventKey": "pr:declined", "actor": userJSON(user), "pullRequest": prOut})
-	writeJSON(w, http.StatusOK, prOut)
+	s.deliver(ds, map[string]any{"eventKey": event, "actor": userJSON(user), "pullRequest": prOut})
+	s.send(ghDs, ghPullEvent(rp, pr.id, "closed", state, user))
+	return prOut, true
 }
 
 func commentJSON(c *comment) map[string]any {
@@ -502,19 +524,25 @@ func (s *Server) postComment(w http.ResponseWriter, r *http.Request, user string
 		}
 		c.parent = body.Parent.ID
 	}
-	s.nextNote++
-	c.id = s.nextNote
-	pr.comments = append(pr.comments, c)
+	ds, event := s.addComment(rp, pr, c)
 	out := commentJSON(c)
-	event := map[string]any{"eventKey": "pr:comment:added", "actor": userJSON(user), "pullRequest": s.prJSON(rp, pr),
-		"comment": out}
-	if c.parent != 0 {
-		event["commentParentId"] = c.parent
-	}
-	ds := s.deliveriesFor(rp, "pr:comment:added")
 	s.mu.Unlock()
 	s.deliver(ds, event)
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// addComment numbers c, puts it on pr and returns its Bitbucket event, to
+// be delivered once s.mu is released. s.mu held.
+func (s *Server) addComment(rp *repo, pr *pullRequest, c *comment) ([]pending, map[string]any) {
+	s.nextNote++
+	c.id = s.nextNote
+	pr.comments = append(pr.comments, c)
+	event := map[string]any{"eventKey": "pr:comment:added", "actor": userJSON(c.author),
+		"pullRequest": s.prJSON(rp, pr), "comment": commentJSON(c)}
+	if c.parent != 0 {
+		event["commentParentId"] = c.parent
+	}
+	return s.deliveriesFor(rp, "pr:comment:added"), event
 }
 
 func (s *Server) getComment(w http.ResponseWriter, r *http.Request, _ string) {

@@ -3,6 +3,7 @@ package fakes
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -227,8 +228,12 @@ func (s *Server) Grant(target, user, permission string) {
 
 // --- webhook delivery ---
 
-// pending is one delivery to make once s.mu is released.
-type pending struct{ url, secret, event string }
+// pending is one delivery to make once s.mu is released; github selects
+// GitHub's headers over Bitbucket's.
+type pending struct {
+	url, secret, event string
+	github             bool
+}
 
 // deliveriesFor are the active hooks on rp or its project that take event.
 // s.mu held.
@@ -244,15 +249,20 @@ func (s *Server) deliveriesFor(rp *repo, event string) []pending {
 	return out
 }
 
-// deliver posts payload to each hook, signed with its secret, one after
-// the other and before returning: a receiver that calls back in (a reply
-// it posts) is served meanwhile, since no lock is held. A failed delivery
-// is recorded, never an error of the request that caused it.
+// deliver sends a Bitbucket event to its hooks.
 func (s *Server) deliver(ds []pending, payload map[string]any) {
+	payload["date"] = time.Now().UTC().Format(time.RFC3339)
+	s.send(ds, payload)
+}
+
+// send posts payload to each hook, signed with its secret, one after the
+// other and before returning: a receiver that calls back in (a reply it
+// posts) is served meanwhile, since no lock is held. A failed delivery is
+// recorded, never an error of the request that caused it.
+func (s *Server) send(ds []pending, payload map[string]any) {
 	if len(ds) == 0 {
 		return
 	}
-	payload["date"] = time.Now().UTC().Format(time.RFC3339)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		s.log.Error("fakes_webhook_encode", logging.Err(err))
@@ -272,12 +282,20 @@ func (s *Server) post(d pending, body []byte) int {
 	if err != nil {
 		return 0
 	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	req.Header.Set("X-Event-Key", d.event)
+	signature := "X-Hub-Signature"
+	if d.github {
+		signature = "X-Hub-Signature-256"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GitHub-Event", d.event)
+		req.Header.Set("X-GitHub-Delivery", rand.Text())
+	} else {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.Header.Set("X-Event-Key", d.event)
+	}
 	if d.secret != "" {
 		mac := hmac.New(sha256.New, []byte(d.secret))
 		mac.Write(body)
-		req.Header.Set("X-Hub-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set(signature, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, err := s.client.Do(req) //nolint:gosec // G704: the URL is one a test or admin registered
 	if err != nil {

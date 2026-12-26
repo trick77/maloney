@@ -3,6 +3,7 @@ package fakes
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,23 @@ var (
 	errMoved    = errors.New("branch moved past the source commit")
 	errNoCommit = errors.New("no such commit")
 )
+
+// gitAuthed lets a request through to git with a known bearer token, or
+// with one as the password of Basic auth; the user name is not checked.
+func (s *Server) gitAuthed(h http.Handler) http.HandlerFunc {
+	bearer := s.authed(func(w http.ResponseWriter, r *http.Request, _ string) { h.ServeHTTP(w, r) })
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, tok, ok := r.BasicAuth(); ok && s.opt.Tokens[tok] != "" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if s.user(r) == "" {
+			// Without the challenge git never sends a clone URL's credentials.
+			w.Header().Set("WWW-Authenticate", `Basic realm="fakes"`)
+		}
+		bearer(w, r)
+	}
+}
 
 // git runs git against a bare repository.
 func (s *Server) gitIn(dir string, stdin []byte, env []string, args ...string) (string, error) {

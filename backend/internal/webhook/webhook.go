@@ -323,14 +323,14 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	httpx.WriteJSON(w, http.StatusOK, result{Status: "ok", Reason: "muted"})
 }
 
-// confirm posts the confirmation under the mute reply, and gives the
+// confirm posts the confirmation under ev.ReplyTo, and gives the
 // thread's claim back when the post fails, so the next delivery retries.
 // Detached from the request: a client gone mid-post must not leave the claim
 // behind. A thread resolved since keeps its claim: it never takes a reply.
 func (d Deps) confirm(ctx context.Context, ev event) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.PostTimeout)
 	defer cancel()
-	_, err := ev.client.ReplyToComment(ctx, ev.Project, ev.Repo, ev.PRID, int(ev.CommentID), confirmation(ev.team.Language))
+	_, err := ev.client.ReplyToComment(ctx, ev.Project, ev.Repo, ev.PRID, int(ev.ReplyTo), confirmation(ev.team.Language))
 	switch {
 	case err == nil:
 		return nil

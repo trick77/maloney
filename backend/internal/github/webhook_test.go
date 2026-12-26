@@ -66,13 +66,13 @@ func TestDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(forge.Event{Kind: forge.EventComment, Name: "pull_request_review_comment", PRID: pr, CommentID: int64(root),
-		Text: "finding", Author: fakes.BotUser, AuthorSlug: fakes.BotUser})
+		ReplyTo: int64(root), Text: "finding", Author: fakes.BotUser, AuthorSlug: fakes.BotUser})
 	answer, err := e.client(t, fakes.AliceToken).ReplyToComment(ctx, owner, repo, pr, root, "mute")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want(forge.Event{Kind: forge.EventComment, Name: "pull_request_review_comment", PRID: pr, CommentID: int64(answer),
-		ParentID: int64(root), Text: "mute", Author: fakes.AliceUser, AuthorSlug: fakes.AliceUser})
+		ParentID: int64(root), ReplyTo: int64(root), Text: "mute", Author: fakes.AliceUser, AuthorSlug: fakes.AliceUser})
 
 	if err := e.bot.do(ctx, http.MethodPatch, pullPath(owner, repo, pr), nil, map[string]any{"state": "closed"}, nil); err != nil {
 		t.Fatal(err)

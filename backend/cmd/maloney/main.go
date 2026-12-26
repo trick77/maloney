@@ -1,5 +1,5 @@
-// Command maloney audits a team's Bitbucket Data Center repositories for
-// security vulnerabilities on a daily schedule.
+// Command maloney audits a team's repositories for security vulnerabilities
+// on a daily schedule.
 //
 //	maloney serve         run the service (default)
 //	maloney version       print the version and exit

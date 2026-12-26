@@ -65,11 +65,11 @@ func TestDecodeWebhook(t *testing.T) {
 		{"reply", `{"eventKey":"pr:comment:added","commentParentId":501,"pullRequest":{"id":42,"toRef":` + plat + `},
 			"comment":{"id":7,"text":"Fehlalarm","author":{"name":"Bob","slug":"bob"}}}`,
 			forge.Event{Kind: forge.EventComment, Name: "pr:comment:added", Project: "PLAT", Repo: "svc", PRID: 42,
-				CommentID: 7, ParentID: 501, Text: "Fehlalarm", Author: "Bob", AuthorSlug: "bob"}},
+				CommentID: 7, ParentID: 501, ReplyTo: 7, Text: "Fehlalarm", Author: "Bob", AuthorSlug: "bob"}},
 		{"top-level comment, author without a slug", `{"eventKey":"pr:comment:added","pullRequest":{"id":42,"toRef":` + plat + `},
 			"comment":{"id":7,"text":"hi","author":{"name":"Bob"}}}`,
 			forge.Event{Kind: forge.EventComment, Name: "pr:comment:added", Project: "PLAT", Repo: "svc", PRID: 42,
-				CommentID: 7, Text: "hi", Author: "Bob"}},
+				CommentID: 7, ReplyTo: 7, Text: "hi", Author: "Bob"}},
 		{"unhandled event", `{"eventKey":"repo:refs_changed","changes":[]}`,
 			forge.Event{Kind: forge.EventIgnored, Name: "repo:refs_changed"}},
 	} {

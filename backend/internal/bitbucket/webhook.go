@@ -115,7 +115,7 @@ func (c *Client) DecodeWebhook(_ http.Header, body []byte) (forge.Event, error) 
 		case cm.Author.Name == "" && cm.Author.Slug == "":
 			return forge.Event{}, fmt.Errorf("%w: comment.author is required", errInvalidPayload)
 		default:
-			ev.CommentID, ev.ParentID, ev.Text = cm.ID, d.CommentParentID, cm.Text
+			ev.CommentID, ev.ParentID, ev.ReplyTo, ev.Text = cm.ID, d.CommentParentID, cm.ID, cm.Text
 			ev.Author, ev.AuthorSlug = cm.Author.Name, cm.Author.Slug
 		}
 	}

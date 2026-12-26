@@ -343,6 +343,25 @@ func TestTeamsExample(t *testing.T) {
 	}
 }
 
+// The example's commented GitHub team loads once uncommented.
+func TestTeamsExampleGitHub(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "teams.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReplacer("\n  #- ", "\n  - ", "\n  #  ", "\n    ").Replace(string(raw))
+	teams, disabled, err := LoadTeams(writeTeams(t, body), mapLookup(map[string]string{
+		"PAYMENTS_BITBUCKET_TOKEN": "t", "PAYMENTS_WEBHOOK_SECRET": "h", "PAYMENTS_LLM_KEY": "k",
+		"STOREFRONT_GITHUB_TOKEN": "t", "STOREFRONT_WEBHOOK_SECRET": "h",
+	}))
+	if err != nil || len(teams) != 2 || len(disabled) != 0 {
+		t.Fatalf("teams = %v, disabled = %v, err = %v", teams, disabled, err)
+	}
+	if teams[1].Slug != "storefront" || teams[1].Forge.Kind != KindGitHub {
+		t.Errorf("team = %+v", teams[1])
+	}
+}
+
 func TestLoadStopsOnEnvFault(t *testing.T) {
 	if _, err := Load(mapLookup(map[string]string{EnvScanMaxCalls: "0"})); err == nil {
 		t.Error("accepted")
@@ -472,6 +491,65 @@ func TestLoadKeepsWhatADisabledBlockHolds(t *testing.T) {
 	}
 }
 
+const githubRest = "    github: {token_env: %s, username: octo-bot}\n" +
+	"    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
+
+func TestLoadGitHubTeam(t *testing.T) {
+	rest := fmt.Sprintf(githubRest, "WEB_BB_TOKEN")
+	body := "teams:\n" +
+		"  - slug: a\n    projects: [{key: octo-org, repos: [.github, My.Api]}]\n    exclude_repos: [\"x-*\"]\n" + rest +
+		"  - slug: b\n    projects: [{key: Octo-Org, repos: [web]}]\n" + rest +
+		"  - slug: claims-only\n" + rest
+	teams, disabled, err := LoadTeams(writeTeams(t, body), mapLookup(validEnv))
+	if err != nil || len(teams) != 3 || len(disabled) != 0 {
+		t.Fatalf("teams = %v, disabled = %v, err = %v", teams, disabled, err)
+	}
+	a := teams[0]
+	if a.Forge != (Forge{Kind: KindGitHub, BaseURL: "https://github.com", Token: "t2", Username: "octo-bot"}) {
+		t.Errorf("forge = %+v", a.Forge)
+	}
+	if want := []ProjectScope{{Key: "octo-org", Repos: []string{".github", "My.Api"}}}; !reflect.DeepEqual(a.Projects, want) {
+		t.Errorf("projects = %+v", a.Projects)
+	}
+	if a.WebhookSecret != "h2" || !reflect.DeepEqual(a.ExcludeRepos, []string{"x-*"}) {
+		t.Errorf("team = %+v", a)
+	}
+
+	// One repo in two teams' blocks, in whatever spelling, is the file's fault.
+	_, _, err = LoadTeams(writeTeams(t, strings.Replace(body, "[web]", "[my.api]", 1)), mapLookup(validEnv))
+	var fe *TeamsFileError
+	if !errors.As(err, &fe) || !strings.Contains(err.Error(), "teams a and b both claim octo-org/My.Api") {
+		t.Errorf("overlap = %v", err)
+	}
+}
+
+// A disabled GitHub block holds the repos it names; an owner without any
+// holds nothing, as does a block naming both forges.
+func TestLoadKeepsWhatADisabledGitHubBlockHolds(t *testing.T) {
+	const both = "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
+	body := "teams:\n" +
+		"  - slug: down\n    projects: [{key: octo-org, repos: [api, ..]}, {key: whole}, {key: PAY_2, repos: [a]}]\n" +
+		fmt.Sprintf(githubRest, "UNSET_TOKEN") +
+		"  - slug: both\n    projects: [{key: acme, repos: [api]}]\n" + both + fmt.Sprintf(githubRest, "WEB_BB_TOKEN") +
+		"  - slug: ok\n    projects: [{key: octo-org, repos: [api]}]\n" + fmt.Sprintf(githubRest, "WEB_BB_TOKEN")
+	env := map[string]string{EnvTeamsConfig: writeTeams(t, body)}
+	for k, v := range validEnv {
+		env[k] = v
+	}
+	c, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Teams) != 1 || c.Teams[0].Slug != "ok" || len(c.Disabled) != 2 || len(c.Held) != 1 {
+		t.Fatalf("teams = %v, disabled = %v, held = %v", c.Teams, c.Disabled, c.Held)
+	}
+	want := &Team{Slug: "down", Projects: []ProjectScope{{Key: "octo-org", Repos: []string{"api"}}},
+		Forge: Forge{Kind: KindGitHub, BaseURL: "https://github.com"}}
+	if !reflect.DeepEqual(c.Held[0], want) {
+		t.Errorf("held = %+v, want %+v", c.Held[0], want)
+	}
+}
+
 func TestLoadTeamsMissingFile(t *testing.T) {
 	_, _, err := LoadTeams(filepath.Join(t.TempDir(), "nope.yaml"), mapLookup(nil))
 	if err == nil || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), EnvTeamsConfig) {
@@ -484,6 +562,20 @@ func TestLoadTeamsDirectory(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cannot be read") {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// githubBlock turns the base block of TestLoadTeamsBlockErrors into a GitHub
+// team's, block being its `github:` value ("" a good one), and sets one more
+// key.
+func githubBlock(block string, kv ...string) map[string]string {
+	if block == "" {
+		block = "{token_env: WEB_BB_TOKEN, username: bot}"
+	}
+	set := map[string]string{"bitbucket": "", "github": block, "projects": "[{key: octo-org, repos: [api]}]"}
+	for i := 0; i+1 < len(kv); i += 2 {
+		set[kv[i]] = kv[i+1]
+	}
+	return set
 }
 
 // A bad block disables that team only; the other still loads.
@@ -525,7 +617,17 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"repos blank entry", map[string]string{"projects": `[{key: BAD, repos: [""]}]`}, "projects.0.repos.0: Value error"},
 		{"exclude_repos not list", map[string]string{"exclude_repos": "x"}, "exclude_repos: Input should be a valid list"},
 		{"exclude_repos bad glob", map[string]string{"exclude_repos": `["a[", ok]`}, "exclude_repos.0: Value error, not a valid glob"},
-		{"bitbucket missing", map[string]string{"bitbucket": ""}, "bitbucket: Field required"},
+		{"bitbucket missing", map[string]string{"bitbucket": ""}, "bitbucket, github: Value error, exactly one of the two is required"},
+		{"bitbucket and github", map[string]string{"github": "{token_env: WEB_BB_TOKEN, username: bot}"}, "bitbucket, github: Value error, exactly one of the two is required"},
+		{"github not mapping", githubBlock("x"), "github: Input should be a valid dictionary"},
+		{"github url", githubBlock("{url: https://github.com, token_env: WEB_BB_TOKEN, username: bot}"), "github.url: Extra inputs"},
+		{"github username missing", githubBlock("{token_env: WEB_BB_TOKEN}"), "github.username: Field required"},
+		{"github token unset", githubBlock("{token_env: NOPE, username: bot}"), "github.token_env: environment variable NOPE is not set"},
+		{"github owner without repos", githubBlock("", "projects", "[{key: octo-org}]"), "projects.0.repos: Field required, repositories are named one by one on GitHub"},
+		{"github owner with no repo", githubBlock("", "projects", "[{key: octo-org, repos: []}]"), "projects.0.repos: Value error"},
+		{"github owner format", githubBlock("", "projects", "[{key: PAY_2, repos: [a]}]"), "projects.0.key: Value error, not an owner name"},
+		{"github repo format", githubBlock("", "projects", `[{key: octo-org, repos: [".."]}]`), "projects.0.repos.0: Value error, not a repository name"},
+		{"github webhook secret missing", githubBlock("", "webhook_secret_env", ""), "webhook_secret_env: Field required"},
 		{"bitbucket not mapping", map[string]string{"bitbucket": "x"}, "bitbucket: Input should be a valid dictionary"},
 		{"bitbucket unknown key", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot, token: x}"}, "bitbucket.token: Extra inputs"},
 		{"bitbucket url missing", map[string]string{"bitbucket": "{token_env: WEB_BB_TOKEN, username: bot}"}, "bitbucket.url: Field required"},
@@ -568,7 +670,7 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 			var b strings.Builder
 			b.WriteString("teams:\n" + good)
 			first := true
-			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
+			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "github", "webhook_secret_env",
 				"model", "api_key_env", "reasoning_effort", "language", "security_scan", "name", "model: m\n    model"} {
 				v, ok := kv[k]
 				if !ok {
@@ -719,6 +821,28 @@ func TestForgeNames(t *testing.T) {
 	}
 	if !bb.WholeProjects() || !(Forge{}).WholeProjects() || gh.WholeProjects() {
 		t.Error("whole projects are Bitbucket's alone")
+	}
+}
+
+func TestPRURL(t *testing.T) {
+	for _, tc := range []struct{ kind, base, project, repo, want string }{
+		{KindBitbucket, "https://bb.example/ctx/", "P", "a b",
+			"https://bb.example/ctx/projects/P/repos/a%20b/pull-requests/7/overview"},
+		{"", "https://bb.example", "P", "r", "https://bb.example/projects/P/repos/r/pull-requests/7/overview"},
+		{KindBitbucket, "https://u:p@bb.example?x=1#f", "P", "a b",
+			"https://bb.example/projects/P/repos/a%20b/pull-requests/7/overview"},
+		// A key or slug never adds a path segment.
+		{KindBitbucket, "https://bb.example/ctx", "X/", "a b",
+			"https://bb.example/ctx/projects/X%2F/repos/a%20b/pull-requests/7/overview"},
+		{KindBitbucket, "not a url", "P", "r", ""},
+		{KindBitbucket, "://", "P", "r", ""},
+		{KindGitHub, "https://github.com", "octo-org", "my.repo", "https://github.com/octo-org/my.repo/pull/7"},
+		{KindGitHub, "https://u:p@ghe.example/ctx?x=1#f", "o/x", "a b", "https://ghe.example/ctx/o%2Fx/a%20b/pull/7"},
+		{KindGitHub, "not a url", "o", "r", ""},
+	} {
+		if got := (Forge{Kind: tc.kind, BaseURL: tc.base}).PRURL(tc.project, tc.repo, 7); got != tc.want {
+			t.Errorf("PRURL(%q, %q) = %q, want %q", tc.kind, tc.base, got, tc.want)
+		}
 	}
 }
 

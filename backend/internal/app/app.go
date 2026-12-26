@@ -1,7 +1,8 @@
 // Package app builds the service from its configuration: the store, the
-// boot checks, one Bitbucket and one model client per team, the daily scan
-// runner and the HTTP surface (onboarding, webhook, status page, probes).
-// main serves it; the end-to-end test builds it the same way.
+// boot checks, one forge client (Bitbucket or GitHub) and one model client
+// per team, the daily scan runner and the HTTP surface (onboarding, webhook,
+// status page, probes). main serves it; the end-to-end tests build it the
+// same way.
 package app
 
 import (
@@ -29,6 +30,8 @@ import (
 	"github.com/trick77/maloney/internal/api"
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
+	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/onboarding"
@@ -130,10 +133,10 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		return nil, err
 	}
 
-	bb := newClients(log)
+	forges := newClients(log)
 	reporter := report.New(report.Deps{
 		DB:               db,
-		Forge:            func(t *config.Team) (report.Forge, error) { return bb.get(t) },
+		Forge:            func(t *config.Team) (report.Forge, error) { return forges.get(t) },
 		Clock:            clock(now),
 		Log:              log,
 		MaxCommentsPerPR: cfg.Scan.MaxCommentsPerPR,
@@ -143,7 +146,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		Teams: served.Teams,
 		Scan:  cfg.Scan,
 		Git:   git,
-		Forge: func(t *config.Team) (run.Forge, error) { return bb.get(t) },
+		Forge: func(t *config.Team) (run.Forge, error) { return forges.get(t) },
 		Model: func(t *config.Team) (scan.Asker, error) {
 			if m, ok := models[t.Slug]; ok {
 				return m, nil
@@ -170,12 +173,12 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
 		Teams: served.Teams, Disabled: served.Disabled, Holders: holders, PublicURL: cfg.PublicURL,
 		Claims: claims, Log: log,
-		Forge: func(t *config.Team) (api.Forge, error) { return bb.get(t) },
+		Forge: func(t *config.Team) (api.Forge, error) { return forges.get(t) },
 	}))
 	mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
 		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims, IsMute: report.IsMuteReply,
 		Now: now, Log: log,
-		Forge: func(t *config.Team) (webhook.Forge, error) { return bb.get(t) },
+		Forge: func(t *config.Team) (webhook.Forge, error) { return forges.get(t) },
 	}))
 	page := status.Routes(status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
@@ -227,9 +230,9 @@ func (a *App) Serve(ctx context.Context, srv *http.Server, ready func(net.Addr))
 // when made against teams.yaml, so this is teams.yaml changed since, and as
 // for two blocks claiming one repo the file is at fault.
 //
-// Claims a team made on another server than its current bitbucket.url are
-// inert; each such team is logged once, claims_inert, with the count per
-// server host (never the full url).
+// Claims a team made on another server than its current forge's are inert;
+// each such team is logged once, claims_inert, with the count per server
+// host (never the full url).
 func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team, log *slog.Logger) error {
 	all, err := claims.All(ctx)
 	if err != nil {
@@ -243,7 +246,7 @@ func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team
 				host = u.Host
 			}
 			log.Warn("claims_inert", "team", t.Slug, "count", inert[t.Slug][srv], "host", host,
-				"reason", "claimed on another Bitbucket server than the team's bitbucket.url")
+				"reason", "claimed on another server than the one the team's forge block names")
 		}
 	}
 	overlaps := onboarding.YAMLOverlaps(all, teams)
@@ -335,7 +338,7 @@ func pruneClones(ctx context.Context, db *sql.DB, root string, log *slog.Logger)
 	return nil
 }
 
-// clients holds one Bitbucket client per team, shared by the runner, the
+// clients holds one forge client per team, shared by the runner, the
 // report, the webhook and onboarding: each holds a connection pool.
 type clients struct {
 	mu  sync.Mutex
@@ -345,7 +348,7 @@ type clients struct {
 
 type clientEntry struct {
 	cfg    config.Forge
-	client *bitbucket.Client
+	client forge.Client
 }
 
 func newClients(log *slog.Logger) *clients {
@@ -354,18 +357,27 @@ func newClients(log *slog.Logger) *clients {
 
 // get is the team's client, built on first use and kept while the team's
 // forge settings stay the same.
-func (c *clients) get(t *config.Team) (*bitbucket.Client, error) {
+func (c *clients) get(t *config.Team) (forge.Client, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e, ok := c.by[t.Slug]; ok && e.cfg == t.Forge {
 		return e.client, nil
 	}
-	b, err := bitbucket.New(t.Slug, t.Forge, c.log)
+	var client forge.Client
+	var err error
+	switch t.Forge.Kind {
+	case config.KindBitbucket, "":
+		client, err = bitbucket.New(t.Slug, t.Forge, c.log)
+	case config.KindGitHub:
+		client, err = github.New(t.Slug, t.Forge, c.log)
+	default:
+		err = fmt.Errorf("team %s: unknown forge %q", t.Slug, t.Forge.Kind)
+	}
 	if err != nil {
 		return nil, err
 	}
-	c.by[t.Slug] = clientEntry{cfg: t.Forge, client: b}
-	return b, nil
+	c.by[t.Slug] = clientEntry{cfg: t.Forge, client: client}
+	return client, nil
 }
 
 // clock is a func as report's Clock.

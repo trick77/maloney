@@ -36,7 +36,9 @@ func hookBody(spec forge.HookSpec) map[string]any {
 	}
 }
 
-// Hooks are the repo's webhooks. GitHub masks their secrets.
+// Hooks are the repo's webhooks. GitHub masks their secrets. To a token
+// without admin on a repo it can read GitHub answers 404, as for a repo that
+// is gone: told apart here, the former is a 403 StatusError.
 func (c *Client) Hooks(ctx context.Context, project, repo string) ([]forge.Hook, error) {
 	path, err := hooksPath(project, repo)
 	if err != nil {
@@ -51,6 +53,11 @@ func (c *Client) Hooks(ctx context.Context, project, repo string) ([]forge.Hook,
 		}
 		return false
 	})
+	if forge.Status(err) == http.StatusNotFound &&
+		c.do(ctx, http.MethodGet, repoPath(project, repo), nil, nil, nil) == nil {
+		return nil, &forge.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusForbidden,
+			Body: "the token has no admin rights on the repository"}
+	}
 	if err != nil {
 		return nil, err
 	}

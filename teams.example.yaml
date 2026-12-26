@@ -22,3 +22,17 @@ teams:
     reasoning_effort: high          # a level the model's profile lists; default high
     language: de                    # de or en, the finding texts' language; default de
     security_scan: true             # default false
+
+  # A team on github.com: a `github:` block in place of `bitbucket:`, never both. Uncomment and adapt.
+  #- slug: storefront
+  #  projects:                       # on GitHub the key is the owner (user or organization)
+  #    - key: example-org
+  #      repos: [shop-web, shop-api] # required: repositories are named one by one, never a whole owner
+  #  github:
+  #    token_env: STOREFRONT_GITHUB_TOKEN # classic personal access token, scope `repo`, of a separate bot account
+  #    username: storefront-maloney  # that bot account; a reply it writes itself never mutes a finding, so not your own
+  #  webhook_secret_env: STOREFRONT_WEBHOOK_SECRET # signs the webhook; also the bearer token of POST /onboard/storefront
+  #  model: mimo-v2.6-pro
+  #  security_scan: true
+  # Onboarding is the same POST /onboard/<team>, with OWNER/repo targets; the caller's own token (X-Forge-Token)
+  # needs admin on the repository.

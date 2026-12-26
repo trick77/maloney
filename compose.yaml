@@ -1,5 +1,6 @@
-# One maloney service. Bitbucket must reach it for the webhook (put it behind
-# your reverse proxy); the scans themselves are outbound only.
+# One maloney service. The forge (Bitbucket or GitHub) must reach it for the
+# webhook (put it behind your reverse proxy); the scans themselves are outbound
+# only.
 #
 #   cp teams.example.yaml teams.yaml       # one block per team
 #   mkdir -p data && sudo chown -R 65532:65532 data
@@ -43,9 +44,10 @@ services:
       BACKEND_SCAN_MAX_COMMENTS_PER_PR: "${BACKEND_SCAN_MAX_COMMENTS_PER_PR:-}"
       BACKEND_SCAN_CHUNK_TOKENS: "${BACKEND_SCAN_CHUNK_TOKENS:-}"
       BACKEND_CLONE_MAX_BYTES: "${BACKEND_CLONE_MAX_BYTES:-}"
-      # The host name Bitbucket reaches this instance on (maloney.example.com,
-      # no scheme, no port), from PUBLIC_FQDN in .env: webhooks go to
-      # https://<it>/webhooks/bitbucket/<team>. Empty leaves onboarding off.
+      # The host name the forge (Bitbucket or GitHub) reaches this instance on
+      # (maloney.example.com, no scheme, no port), from PUBLIC_FQDN in .env:
+      # webhooks go to https://<it>/webhooks/<team>. Empty leaves onboarding
+      # off.
       BACKEND_PUBLIC_FQDN: "${PUBLIC_FQDN:-}"
       # Not with an empty fallback: a blank scan day start fails the boot.
       BACKEND_SCAN_DAY_START: "${BACKEND_SCAN_DAY_START:-02:00}"

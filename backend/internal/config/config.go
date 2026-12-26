@@ -102,7 +102,7 @@ type Config struct {
 	// own store: the git binary ignores SSL_CERT_FILE, so a TLS-inspecting
 	// proxy's CA reaches it only this way. Empty: git's own store.
 	GitCAFile string
-	// PublicURL is how Bitbucket reaches this instance, the webhook URLs'
+	// PublicURL is how the forges reach this instance, the webhook URLs'
 	// base: https://<BACKEND_PUBLIC_FQDN>, no trailing slash. "" (no host
 	// name set) leaves onboarding off.
 	PublicURL string
@@ -255,7 +255,7 @@ var hostLabelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // publicURL is https://<fqdn> for a bare host name. Judged by the parsed
 // host, so a scheme, a port, a path or a trailing dot (which would boot and
-// then write webhook URLs Bitbucket cannot reach) is a startup error.
+// then write webhook URLs no forge can reach) is a startup error.
 func publicURL(fqdn string) (string, bool) {
 	u, err := url.Parse("https://" + fqdn)
 	if err != nil || u.Hostname() != fqdn || len(fqdn) > 253 {

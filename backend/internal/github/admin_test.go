@@ -52,8 +52,14 @@ func TestHookLifecycle(t *testing.T) {
 		t.Errorf("drift after the update = %q", drift)
 	}
 
-	if _, err := e.bot.Hooks(ctx, owner, repo); forge.Status(err) != http.StatusNotFound {
-		t.Errorf("hooks without admin rights = %v, want a 404", err)
+	// GitHub's 404 is "no admin rights" on a repo the token reads, and stays
+	// a 404 on one that does not exist.
+	alice := e.bot.WithToken(fakes.AliceToken)
+	if hooks, err := alice.Hooks(ctx, owner, repo); hooks != nil || forge.Status(err) != http.StatusForbidden {
+		t.Errorf("hooks without admin rights = %v, %v, want a 403", hooks, err)
+	}
+	if _, err := alice.Hooks(ctx, owner, "gone"); forge.Status(err) != http.StatusNotFound {
+		t.Errorf("hooks of no repo = %v, want a 404", err)
 	}
 	if err := admin.DeleteHook(ctx, owner, repo, id); err != nil {
 		t.Fatal(err)

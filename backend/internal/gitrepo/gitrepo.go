@@ -117,7 +117,7 @@ func (c *Client) dir(r Repo) (string, error) {
 }
 
 // checkSegment refuses what could leave its directory or read as an option.
-// A blacklist, not a format: Bitbucket's personal project keys start with ~.
+// A blacklist, not a format: a forge's personal project keys may start with ~.
 func checkSegment(s string) error {
 	if s == "" || s == "." || s == ".." || strings.HasPrefix(s, "-") || strings.ContainsAny(s, "/\\\x00") {
 		return fmt.Errorf("path segment %q: not a plain name", s)

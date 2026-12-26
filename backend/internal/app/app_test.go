@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -253,8 +254,27 @@ func TestClientsKeepOnePerTeam(t *testing.T) {
 	if b, _ := c.get(tm); b == a {
 		t.Error("new token, old client")
 	}
-	if _, err := c.get(&config.Team{Slug: "x", Forge: config.Forge{BaseURL: "not a url"}}); err == nil {
-		t.Error("bad URL accepted")
+	if a, err := c.get(&config.Team{Slug: "x", Forge: config.Forge{BaseURL: "not a url"}}); err == nil || a != nil {
+		t.Errorf("bad URL = %v, %v", a, err)
+	}
+}
+
+func TestClientsByForgeKind(t *testing.T) {
+	c := newClients(slog.New(slog.DiscardHandler))
+	tm := team("red", "mimo-v2.6-pro")
+	for _, kind := range []string{config.KindGitHub, config.KindBitbucket, ""} {
+		tm.Forge.Kind = kind
+		client, err := c.get(tm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := client.(*github.Client); ok != (kind == config.KindGitHub) {
+			t.Errorf("kind %q: client %T", kind, client)
+		}
+	}
+	tm.Forge.Kind = "other"
+	if client, err := c.get(tm); err == nil || client != nil {
+		t.Errorf("unknown kind = %v, %v", client, err)
 	}
 }
 

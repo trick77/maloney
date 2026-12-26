@@ -311,22 +311,13 @@ type formatError struct{ msg string }
 
 func (e *formatError) Error() string { return e.msg }
 
-// formats describe a project key and a repo slug on f in an error.
-func formats(f config.Forge) (project, repo string) {
-	if f.Kind == config.KindGitHub {
-		return "not an owner name (a letter or digit, then letters, digits or -; at most 39)",
-			"not a repository name (letters, digits, ., _ or -; at most 100)"
-	}
-	return config.ProjectKeyFormat, config.RepoSlugFormat
-}
-
 // scopesOf applies the project-scope rules to the JSON path: the key is
 // trimmed and required, each repo is trimmed, blanks are dropped, and a
 // present-but-empty repos list is refused. Keys and slugs must be names on
 // the team's forge (ValidProject, ValidRepo): they become URL path segments
 // and claims.
 func scopesOf(f config.Forge, in []projectScopeView) ([]config.ProjectScope, error) {
-	projectFormat, repoFormat := formats(f)
+	projectFormat, repoFormat := f.NameFormats()
 	out := make([]config.ProjectScope, 0, len(in))
 	for i, p := range in {
 		key := strings.TrimSpace(p.Key)

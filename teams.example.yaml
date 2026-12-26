@@ -28,6 +28,8 @@ teams:
   #  projects:                       # on GitHub the key is the owner (user or organization)
   #    - key: example-org
   #      repos: [shop-web, shop-api] # required: repositories are named one by one, never a whole owner
+  #                                # findings are posted as pull request comments: on a PUBLIC repository everyone can
+  #                                # read unfixed ones, so name only private repositories unless that is intended
   #  github:
   #    token_env: STOREFRONT_GITHUB_TOKEN # classic personal access token, scope `repo`, of a separate bot account
   #    username: storefront-maloney  # that bot account; a reply it writes itself never mutes a finding, so not your own

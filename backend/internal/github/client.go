@@ -200,6 +200,16 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	resp.Body = newIdleBody(resp.Body, c.idleTimeout)
 	defer func() { _ = resp.Body.Close() }()
 
+	if movedRepo(path, resp.StatusCode) {
+		// Neither the Location nor GitHub's body, which repeats it.
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, &forge.StatusError{
+			Method: method,
+			Path:   path,
+			Status: http.StatusNotFound,
+			Body:   fmt.Sprintf("the repository moved: renamed or transferred (GitHub answered HTTP %d)", resp.StatusCode),
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &forge.StatusError{
 			Method: method,
@@ -216,6 +226,16 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 		return nil, fmt.Errorf("decode %s %s: %w", method, path, err)
 	}
 	return resp.Header, nil
+}
+
+// movedRepo reports a redirect on a repository's path: GitHub's answer for a
+// repo that no longer lives under this name, which callers take as gone.
+func movedRepo(path string, status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return strings.HasPrefix(path, "/repos/")
+	}
+	return false
 }
 
 // readErrorBody keeps the first limit bytes of an error answer as text and

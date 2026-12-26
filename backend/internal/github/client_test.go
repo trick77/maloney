@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -261,15 +262,35 @@ func TestOtherFailures(t *testing.T) {
 	}
 }
 
+// No redirect is followed. On a repo's path a permanent one or its like is
+// the repo renamed or transferred: gone under this name, a 404.
 func TestRedirectsAreNotFollowed(t *testing.T) {
-	s, c := newStub(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/api/v3/repositories/1", http.StatusMovedPermanently)
-	})
-	if _, err := c.RepoInfo(t.Context(), "P", "r"); forge.Status(err) != http.StatusMovedPermanently {
-		t.Fatalf("err = %v, want a 301 StatusError", err)
-	}
-	if n := len(s.requests()); n != 1 {
-		t.Errorf("%d requests, want 1", n)
+	for _, tc := range []struct {
+		path       string
+		sent, want int
+	}{
+		{"/repos/P/r", 301, 404},
+		{"/repos/P/r/hooks", 307, 404},
+		{"/repos/P/r/pulls/1", 308, 404},
+		{"/repos/P/r", 302, 302},
+		{"/users/P", 301, 301},
+	} {
+		s, c := newStub(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/api/v3/repositories/1")
+			w.WriteHeader(tc.sent)
+			_, _ = w.Write([]byte(`{"message":"Moved Permanently","url":"/api/v3/repositories/1"}`))
+		})
+		err := c.do(t.Context(), http.MethodGet, tc.path, nil, nil, nil)
+		if forge.Status(err) != tc.want {
+			t.Errorf("%s: a %d = %v, want status %d", tc.path, tc.sent, err, tc.want)
+		}
+		if tc.want == http.StatusNotFound && (!strings.Contains(err.Error(), "the repository moved") ||
+			!strings.Contains(err.Error(), strconv.Itoa(tc.sent)) || strings.Contains(err.Error(), "repositories/1")) {
+			t.Errorf("%s: a %d reads %q", tc.path, tc.sent, err)
+		}
+		if n := len(s.requests()); n != 1 {
+			t.Errorf("%s: %d requests, want 1", tc.path, n)
+		}
 	}
 }
 

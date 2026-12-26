@@ -147,6 +147,19 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 					return TargetResult{}, err
 				}
 			}
+			// The grant went to the configured name: it reaches the bot only
+			// if its token belongs to that account.
+			access, err := o.admin.Access(ctx, target.Project, target.Repo, bot)
+			if err != nil {
+				if forge.Status(err) != 0 {
+					return failed(target, fmt.Sprintf("read the access of %s after granting %s: %s", bot, label, httpDetail(err))), nil
+				}
+				return TargetResult{}, err
+			}
+			if !access.CanWrite {
+				return failed(target, fmt.Sprintf("%s was granted %s but still cannot write: "+
+					"is `username` the account the token belongs to, and is the invitation accepted?", bot, label)), nil
+			}
 		}
 		notes = append(notes, fmt.Sprintf("%s granted %s", bot, label))
 	}

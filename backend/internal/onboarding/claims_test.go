@@ -28,9 +28,9 @@ func TestHasAdmin(t *testing.T) {
 		{name: "403", err: statusErr(403, "x")},
 		{name: "401", err: statusErr(401, "x")},
 		{name: "404 is upstream, not a no", err: statusErr(404, "x"), upstream: true,
-			msg: "Bitbucket answered HTTP 404 on PROJ/r"},
+			msg: "the forge answered HTTP 404 on PROJ/r"},
 		{name: "transport", err: transportErr("dial tcp: timeout"), upstream: true,
-			msg: "Bitbucket unreachable on PROJ/r: dial tcp: timeout"},
+			msg: "the forge is unreachable on PROJ/r: dial tcp: timeout"},
 	}
 	for _, c := range cases {
 		admin := &fakeAdmin{hooks: map[string][]map[string]any{"PROJ/r": {}}, hookErr: map[string]error{}}
@@ -497,7 +497,7 @@ func TestRemoveAndUnclaimDeletedTarget(t *testing.T) {
 		t.Fatalf("dry run: %v", err)
 	}
 	if res.PurgedScans != 5 || len(st.rows) != 2 || len(admin.deleted) != 0 ||
-		!strings.Contains(res.Text, "dry-run: PROJ/a no longer exists in Bitbucket (HTTP 404); would drop the claim; dry-run: would purge 4 scan(s)") {
+		!strings.Contains(res.Text, "dry-run: PROJ/a no longer exists on the forge (HTTP 404); would drop the claim; dry-run: would purge 4 scan(s)") {
 		t.Errorf("dry run: purged %d rows %v deleted %v\n%s", res.PurgedScans, st.rows, admin.deleted, res.Text)
 	}
 
@@ -512,7 +512,7 @@ func TestRemoveAndUnclaimDeletedTarget(t *testing.T) {
 			gone = &res.Results[i]
 		}
 	}
-	want := "PROJ/a no longer exists in Bitbucket (HTTP 404); its webhook went with it; claim dropped; purged 4 scan(s)"
+	want := "PROJ/a no longer exists on the forge (HTTP 404); its webhook went with it; claim dropped; purged 4 scan(s)"
 	if gone == nil || gone.Status != "ok" || gone.Detail != want {
 		t.Errorf("gone row = %+v, want %q", gone, want)
 	}
@@ -633,7 +633,7 @@ func TestRemoveAndUnclaimUpstreamErrorAborts(t *testing.T) {
 	_, err := RemoveAndUnclaim(context.Background(), request(admin, botReading(), st, newTeam(), Options{}),
 		[]config.ProjectScope{whole("PROJ")})
 	var ue *UpstreamError
-	if !errors.As(err, &ue) || ue.Error() != "Bitbucket unreachable on PROJ/b: dial tcp: timeout" {
+	if !errors.As(err, &ue) || ue.Error() != "the forge is unreachable on PROJ/b: dial tcp: timeout" {
 		t.Fatalf("err = %v, want *UpstreamError", err)
 	}
 	if len(admin.deleted) != 0 || len(st.purged) != 0 || len(st.removed) != 0 {

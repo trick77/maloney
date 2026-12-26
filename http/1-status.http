@@ -2,12 +2,13 @@
 # http-client.env.json.example to http-client.env.json (gitignored), fill in host, team, secret and token there; do not
 # commit secret or token.
 #   {{secret}}  the team's webhook secret (from the maloney admin): authenticates every call
-#   {{token}}   your own Bitbucket HTTP access token with project admin, NOT the team bot's token (it has no admin)
+#   {{token}}   your own access token with admin on the targets, NOT the team bot's token (it has no admin)
+# On GitHub every target is a repository, OWNER/repo; there are no whole projects.
 
 ### Status of everything the team holds: ownership, bot write access, webhook state, stray repo hooks. No writes.
 POST {{host}}/onboard/{{team}}
 Authorization: Bearer {{secret}}
-X-Bitbucket-Token: {{token}}
+X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {"action": "status"}
@@ -15,7 +16,7 @@ Content-Type: application/json
 ### The same for some targets only
 POST {{host}}/onboard/{{team}}
 Authorization: Bearer {{secret}}
-X-Bitbucket-Token: {{token}}
+X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {"action": "status", "targets": ["PLAT", "INFRA/terraform-core"]}

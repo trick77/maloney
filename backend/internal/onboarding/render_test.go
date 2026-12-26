@@ -11,8 +11,8 @@ func TestRenderStatusGolden(t *testing.T) {
 		{Target{Project: "OTHER"}, false, false,
 			"not held by this team; claim it first (projects in the body)", nil, nil},
 		{Target{Project: "LONGPROJECTKEY"}, true, true,
-			"stale: url: None -> 'https://m.test/webhooks/bitbucket/p'; active: False -> True",
-			[]string{"A/b", "A/c"}, []string{"A/d -> https://old.test/webhooks/bitbucket/p"}},
+			"stale: url: None -> 'https://m.test/webhooks/p'; active: False -> True",
+			[]string{"A/b", "A/c"}, []string{"A/d -> https://old.test/webhooks/p"}},
 	}
 	if got, want := RenderStatus(rows), golden(t, "status.golden"); got != want {
 		t.Errorf("RenderStatus =\n%s\n---want---\n%s", got, want)

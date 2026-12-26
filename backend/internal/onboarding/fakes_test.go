@@ -52,19 +52,24 @@ func repos(key string, rs ...string) config.ProjectScope {
 
 // goodHook is a hook that needs no changes, with the given overrides applied.
 func goodHook(over map[string]any) map[string]any {
-	events := make([]any, 0, len(WebhookEvents))
-	for _, e := range WebhookEvents {
-		events = append(events, e)
-	}
 	h := map[string]any{
 		"id": float64(7), "name": DefaultWebhookName, "url": webhookURL, "active": true,
-		"events": events, "configuration": map[string]any{"secret": "x"},
+		"events":                  []any{"pr:comment:added", "pr:declined", "pr:deleted", "pr:merged"},
+		"configuration":           map[string]any{"secret": "x"},
 		"sslVerificationRequired": true,
 	}
 	for k, v := range over {
 		h[k] = v
 	}
 	return h
+}
+
+// asHook is a raw hook as a client returns it.
+func asHook(raw map[string]any) forge.Hook {
+	id, _ := raw["id"].(float64)
+	name, _ := raw["name"].(string)
+	url, _ := raw["url"].(string)
+	return forge.Hook{ID: int(id), Name: name, URL: url, Raw: raw}
 }
 
 // hookKey addresses one webhook listing: "PROJ" or "PROJ/repo".
@@ -82,28 +87,28 @@ type fakeAdmin struct {
 	repos    map[string][]string
 	reposErr map[string]error
 
-	created []bitbucket.Webhook
+	created []forge.HookSpec
 	updated []int
 	deleted []string
 	grants  []string
 	// perms is the bot's effective permission per target, and permErr the
 	// failure to read it. A grant writes into perms, so grant-bot behaves
 	// the way Bitbucket does: after granting, the bot can write.
-	perms   map[string]bitbucket.UserPermission
+	perms   map[string]string
 	permErr map[string]error
 	// noPerm makes every unset target answer "no permission at all".
 	noPerm   bool
-	createFn func() (*bitbucket.Webhook, error)
+	createFn func() (int, error)
 	deleteFn func(project, repo string, id int) error
 	updateFn func() error
 
-	// inFlight tracks the concurrency of ListWebhooks.
+	// inFlight tracks the concurrency of Hooks.
 	inFlight, maxInFlight atomic.Int64
-	// onList runs inside ListWebhooks, for ordering tests.
+	// onList runs inside Hooks, for ordering tests.
 	onList func(project, repo string)
 }
 
-func (f *fakeAdmin) ListWebhooks(_ context.Context, project, repo string) ([]map[string]any, error) {
+func (f *fakeAdmin) Hooks(_ context.Context, project, repo string) ([]forge.Hook, error) {
 	n := f.inFlight.Add(1)
 	for {
 		m := f.maxInFlight.Load()
@@ -121,39 +126,46 @@ func (f *fakeAdmin) ListWebhooks(_ context.Context, project, repo string) ([]map
 	if err, ok := f.hookErr[k]; ok {
 		return nil, err
 	}
-	if h, ok := f.hooks[k]; ok {
-		return h, nil
+	raw, ok := f.hooks[k]
+	if !ok {
+		return nil, statusErr(404, "no such target")
 	}
-	return nil, statusErr(404, "no such target")
+	hooks := make([]forge.Hook, len(raw))
+	for i, h := range raw {
+		hooks[i] = asHook(h)
+	}
+	return hooks, nil
 }
 
-func (f *fakeAdmin) CreateWebhook(_ context.Context, _, _ string, body bitbucket.Webhook) (*bitbucket.Webhook, error) {
+// HookDrift is the real client's: the drift texts below are the ones an
+// operator reads.
+func (f *fakeAdmin) HookDrift(h forge.Hook, spec forge.HookSpec) []string {
+	return (&bitbucket.Client{}).HookDrift(h, spec)
+}
+
+func (f *fakeAdmin) CreateHook(_ context.Context, _, _ string, spec forge.HookSpec) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.created = append(f.created, body)
+	f.created = append(f.created, spec)
 	if f.createFn != nil {
 		return f.createFn()
 	}
-	out := body
-	out.ID = 42
-	return &out, nil
+	return 42, nil
 }
 
-func (f *fakeAdmin) UpdateWebhook(_ context.Context, _, _ string, id int, body bitbucket.Webhook) (*bitbucket.Webhook, error) {
+func (f *fakeAdmin) UpdateHook(_ context.Context, _, _ string, id int, _ forge.HookSpec) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.updateFn != nil {
 		if err := f.updateFn(); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	f.updated = append(f.updated, id)
-	out := body
-	out.ID = id
-	return &out, nil
+	return nil
 }
 
-func (f *fakeAdmin) DeleteWebhook(_ context.Context, project, repo string, id int) error {
+func (f *fakeAdmin) DeleteHook(_ context.Context, project, repo string, id int) error {
 	if f.deleteFn != nil {
 		if err := f.deleteFn(project, repo, id); err != nil {
 			return err
@@ -165,40 +177,39 @@ func (f *fakeAdmin) DeleteWebhook(_ context.Context, project, repo string, id in
 	return nil
 }
 
-func (f *fakeAdmin) GrantUserPermission(_ context.Context, project, repo, username, permission string) error {
+func (f *fakeAdmin) GrantWrite(_ context.Context, project, repo, username string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err, ok := f.hookErr["grant:"+hookKey(project, repo)]; ok {
-		return err
+		return "", err
 	}
+	permission := Target{Project: project, Repo: repo}.BotPermission()
 	f.grants = append(f.grants, fmt.Sprintf("%s:%s:%s", hookKey(project, repo), username, permission))
 	if f.perms == nil {
-		f.perms = map[string]bitbucket.UserPermission{}
+		f.perms = map[string]string{}
 	}
-	f.perms[hookKey(project, repo)] = bitbucket.UserPermission(permission)
-	return nil
+	f.perms[hookKey(project, repo)] = permission
+	return permission, nil
 }
 
-// UserPermissionOn answers WRITE unless a test says otherwise, so the flows
-// that are not about permissions stay short. A test that cares sets perms
-// (or noPerm) explicitly.
-func (f *fakeAdmin) UserPermissionOn(_ context.Context, project, repo, _ string) (bitbucket.UserPermission, error) {
+// Access answers WRITE unless a test says otherwise, so the flows that are
+// not about permissions stay short. A test that cares sets perms (or noPerm)
+// explicitly.
+func (f *fakeAdmin) Access(_ context.Context, project, repo, _ string) (forge.Access, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := hookKey(project, repo)
 	if err, ok := f.permErr[key]; ok {
-		return "", err
+		return forge.Access{}, err
 	}
-	if p, ok := f.perms[key]; ok {
-		return p, nil
+	label, ok := f.perms[key]
+	switch {
+	case ok:
+	case f.noPerm:
+	default:
+		label = Target{Project: project, Repo: repo}.BotPermission()
 	}
-	if f.noPerm {
-		return "", nil
-	}
-	if repo == "" {
-		return "PROJECT_WRITE", nil
-	}
-	return "REPO_WRITE", nil
+	return forge.Access{CanWrite: bitbucket.UserPermission(label).CanWrite(), Label: label}, nil
 }
 
 func (f *fakeAdmin) ListProjectRepos(_ context.Context, project string) ([]forge.Repo, error) {
@@ -219,6 +230,9 @@ func (f *fakeAdmin) ListProjectRepos(_ context.Context, project string) ([]forge
 type fakeBot struct {
 	readable map[string]bool
 	err      error
+	// accepted are the targets AcceptAccess was asked for; acceptErr fails it.
+	accepted  []string
+	acceptErr error
 }
 
 func (f *fakeBot) answer(key string) error {
@@ -240,6 +254,11 @@ func (f *fakeBot) RepoInfo(_ context.Context, project, repo string) (forge.Repo,
 }
 
 func (f *fakeBot) BotUsername() string { return botName }
+
+func (f *fakeBot) AcceptAccess(_ context.Context, project, repo string) error {
+	f.accepted = append(f.accepted, hookKey(project, repo))
+	return f.acceptErr
+}
 
 func botReading(keys ...string) *fakeBot {
 	m := map[string]bool{}

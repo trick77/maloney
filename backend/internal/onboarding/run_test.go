@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/trick77/maloney/internal/bitbucket"
 )
 
 func TestStatusOkWithStrayAndForeign(t *testing.T) {
@@ -22,7 +20,7 @@ func TestStatusOkWithStrayAndForeign(t *testing.T) {
 	if strings.Join(row.Stray, ",") != "PROJ/my-repo" {
 		t.Errorf("stray = %v", row.Stray)
 	}
-	if strings.Join(row.Foreign, ",") != "PROJ/other -> https://old.test/webhooks/bitbucket/p" {
+	if strings.Join(row.Foreign, ",") != "PROJ/other -> https://old.test/webhooks/p" {
 		t.Errorf("foreign = %v", row.Foreign)
 	}
 	// Foreign alone does not spoil health; the stray hook does.
@@ -60,8 +58,8 @@ func TestStatusVerdicts(t *testing.T) {
 		sub  bool
 	}{
 		{name: "missing", hook: []map[string]any{}, want: "missing"},
-		{name: "foreign", hook: []map[string]any{goodHook(map[string]any{"url": "https://old.test/webhooks/bitbucket/x"})},
-			want: "foreign: https://old.test/webhooks/bitbucket/x"},
+		{name: "foreign", hook: []map[string]any{goodHook(map[string]any{"url": "https://old.test/webhooks/x"})},
+			want: "foreign: https://old.test/webhooks/x"},
 		{name: "stale", hook: []map[string]any{stale},
 			want: "stale: events: missing=", sub: true},
 		{name: "http 401", err: statusErr(401, "not permitted"), want: "HTTP 401"},
@@ -260,7 +258,7 @@ func TestOnboardWithoutGrantBotIsSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Onboard: %v", err)
 	}
-	want := "maloney-bot cannot write to it; grant maloney-bot PROJECT_WRITE in Bitbucket or run grant-bot"
+	want := "maloney-bot cannot write to it; grant maloney-bot PROJECT_WRITE on the forge or run grant-bot"
 	if res.Status != "skipped" || res.Detail != want {
 		t.Errorf("detail = %q, want %q", res.Detail, want)
 	}
@@ -274,7 +272,7 @@ func TestOnboardWithoutGrantBotIsSkipped(t *testing.T) {
 func TestReadOnlyBotIsNotOnboarded(t *testing.T) {
 	admin := &fakeAdmin{
 		hooks: map[string][]map[string]any{"PROJ": {}},
-		perms: map[string]bitbucket.UserPermission{"PROJ": "PROJECT_READ"},
+		perms: map[string]string{"PROJ": "PROJECT_READ"},
 	}
 	res, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading("PROJ"), Options{}).
 		Onboard(context.Background(), Target{Project: "PROJ"})
@@ -364,7 +362,7 @@ func TestOnboardUpsertFailure(t *testing.T) {
 	}
 	admin := &fakeAdmin{
 		hooks:    map[string][]map[string]any{"PROJ": {}, "PROJ/my-repo": {}},
-		createFn: func() (*bitbucket.Webhook, error) { return nil, statusErr(400, "bad name") },
+		createFn: func() (int, error) { return 0, statusErr(400, "bad name") },
 	}
 	res, err := newOnboarder(t, tm, admin, botReading("PROJ/my-repo"), Options{}).Onboard(ctx, target)
 	if err != nil || res.Status != "failed" || res.Detail != "upsert webhook HTTP 400: bad name" {

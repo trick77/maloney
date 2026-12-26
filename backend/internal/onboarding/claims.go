@@ -18,11 +18,11 @@ import (
 //
 // It is not a boolean: only 401 and 403 are a plain "no". Any other status
 // (404 included) and any transport failure come back as *UpstreamError,
-// because that is Bitbucket's fault and not the caller's. The caller aborts
+// because that is the forge's fault and not the caller's. The caller aborts
 // the whole request on one, never one target; only RemoveAndUnclaim reads a
-// 404 as the target deleted in Bitbucket.
+// 404 as the target deleted on the forge.
 func HasAdmin(ctx context.Context, admin AdminClient, target Target) (bool, error) {
-	if _, err := admin.ListWebhooks(ctx, target.Project, target.Repo); err != nil {
+	if _, err := admin.Hooks(ctx, target.Project, target.Repo); err != nil {
 		s := forge.Status(err)
 		if s == http.StatusUnauthorized || s == http.StatusForbidden {
 			return false, nil
@@ -41,7 +41,7 @@ type Request struct {
 	// are read from Claims.
 	Team *config.Team
 	// Others are the other enabled teams: what their teams.yaml blocks hold
-	// on the same Bitbucket server cannot be claimed. Their claims are the
+	// on the same server cannot be claimed. Their claims are the
 	// store's to refuse.
 	Others     []*config.Team
 	WebhookURL string
@@ -92,9 +92,13 @@ type ClaimResult struct {
 // (or, on a dry run, would have been) claimed.
 //
 // A *ClaimConflict comes back unwrapped, for the HTTP layer's 409. An
-// *UpstreamError from the admin proof aborts everything.
+// *UpstreamError from the admin proof aborts everything, a *ProjectTarget
+// comes before the forge or the store is asked.
 func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectScope) (*ClaimResult, error) {
 	log := req.log()
+	if err := refuseProjects(req.Team, scopes); err != nil {
+		return nil, err
+	}
 	for _, scope := range scopes {
 		if c := yamlHolder(req.Others, req.Team.Forge.BaseURL, scope); c != nil {
 			return nil, c
@@ -226,7 +230,7 @@ func actionFor(opts Options) Action {
 
 // yamlHolder is the conflict when another team's teams.yaml block holds any
 // of scope on the same server, nil when none does. Project keys and repo
-// slugs compare case-insensitively, as Bitbucket's do.
+// slugs compare case-insensitively, as the forge's do.
 func yamlHolder(others []*config.Team, server string, scope config.ProjectScope) *ClaimConflict {
 	for _, other := range others {
 		if other.Forge.BaseURL != server {
@@ -275,8 +279,8 @@ func (o ClaimOverlap) String() string {
 
 // YAMLOverlaps lists, in claims' order, every claim that another team's
 // teams.yaml block holds on the server the claim was made on. A claim counts
-// only on that server (ClaimsOn): one left behind when the team's
-// bitbucket.url changed is inert and overlaps nothing on the new server. A
+// only on that server (ClaimsOn): one left behind when the team's forge
+// url changed is inert and overlaps nothing on the new server. A
 // claim is refused when made against teams.yaml; an overlap here means
 // teams.yaml changed afterwards. teams are the enabled teams.
 func YAMLOverlaps(claims []StoredClaim, teams []*config.Team) []ClaimOverlap {
@@ -300,7 +304,7 @@ func YAMLOverlaps(claims []StoredClaim, teams []*config.Team) []ClaimOverlap {
 }
 
 // InertClaims counts, per enabled team, its stored claims made on a server
-// other than its current bitbucket.url, by that server: they count nowhere
+// other than its current forge url, by that server: they count nowhere
 // until the url points there again. Teams without any are left out.
 func InertClaims(claims []StoredClaim, teams []*config.Team) map[string]map[string]int {
 	current := map[string]string{}
@@ -339,10 +343,13 @@ type RemoveResult struct {
 // hook and data kept. A whole-project scope means every claim the team has
 // on that project, whether it holds the project or some of its repos.
 // Giving a target up needs the same proof as taking it: admin on it. A
-// target deleted in Bitbucket (404 on the proof) is given up without: its
+// target deleted on the forge (404 on the proof) is given up without: its
 // claim and data go, there is no hook left to remove.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
+	if err := refuseProjects(req.Team, scopes); err != nil {
+		return nil, err
+	}
 	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Forge.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
@@ -387,7 +394,7 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 	}
 	// A claim that teams.yaml covers in full (shadowed) is only a stored row:
 	// dropping it leaves the hook and the scan data, which teams.yaml still
-	// relies on, and needs no admin proof since Bitbucket is not touched. A
+	// relies on, and needs no admin proof since the forge is not touched. A
 	// claim teams.yaml covers in part (a whole-project claim over repos it
 	// lists) is refused: its project hook and project-wide purge would take
 	// those repos along.
@@ -403,7 +410,7 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		}
 	}
 
-	// A 404 from the admin proof is the target deleted in Bitbucket: the
+	// A 404 from the admin proof is the target deleted on the forge: the
 	// claim (and with it the target, for every other team) could otherwise
 	// never be given up. The caller is the team, by its secret; the target
 	// is its own claim. Only here: claiming keeps failing on a 404.
@@ -437,12 +444,12 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 	if len(proven) > 0 {
 		_, hookResults, _, _ = Run(ctx, o, ActionRemove, proven)
 	}
-	// A target gone from Bitbucket took its webhook along: no hook step,
+	// A target gone from the forge took its webhook along: no hook step,
 	// only the claim and the data go.
 	for _, t := range gone {
-		detail := fmt.Sprintf("%s no longer exists in Bitbucket (HTTP 404); its webhook went with it; claim dropped", t.Key())
+		detail := fmt.Sprintf("%s no longer exists on the forge (HTTP 404); its webhook went with it; claim dropped", t.Key())
 		if req.Opts.DryRun {
-			detail = fmt.Sprintf("dry-run: %s no longer exists in Bitbucket (HTTP 404); would drop the claim", t.Key())
+			detail = fmt.Sprintf("dry-run: %s no longer exists on the forge (HTTP 404); would drop the claim", t.Key())
 		}
 		hookResults = append(hookResults, TargetResult{Target: t, Status: "ok", Detail: detail, Diff: []string{}})
 	}

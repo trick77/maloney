@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -11,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/waittest"
 )
 
@@ -23,7 +24,7 @@ func newOnboarder(t *testing.T, tm *config.Team, admin *fakeAdmin, bot *fakeBot,
 
 func TestWebhookURL(t *testing.T) {
 	for _, base := range []string{"https://maloney.test", "https://maloney.test/"} {
-		if got := WebhookURL(base, "platform"); got != "https://maloney.test/webhooks/bitbucket/platform" {
+		if got := WebhookURL(base, "platform"); got != "https://maloney.test/webhooks/platform" {
 			t.Errorf("WebhookURL(%q) = %q", base, got)
 		}
 	}
@@ -31,9 +32,9 @@ func TestWebhookURL(t *testing.T) {
 
 func TestInstanceURLCutsAtTheLastSeparator(t *testing.T) {
 	cases := []struct{ url, want string }{
-		{"https://maloney.test/webhooks/bitbucket/platform", "https://maloney.test"},
+		{"https://maloney.test/webhooks/platform", "https://maloney.test"},
 		// The cut is at the LAST separator, not the first.
-		{"https://a/webhooks/bitbucket/x/webhooks/bitbucket/y", "https://a/webhooks/bitbucket/x"},
+		{"https://a/webhooks/x/webhooks/y", "https://a/webhooks/x"},
 		{"https://a/other", "https://a/other"},
 	}
 	for _, c := range cases {
@@ -53,64 +54,29 @@ func TestIsOursNeedsTheTrailingSlash(t *testing.T) {
 		{webhookURL, true},
 		{publicURL + WebhookPath + "other", true},
 		// The evil lookalike: same prefix, different host.
-		{"https://maloney.test.evil/webhooks/bitbucket/platform", false},
+		{"https://maloney.test.evil/webhooks/platform", false},
 		// The bare instance URL with no path is not ours either.
 		{publicURL, false},
 		{nil, false},
 	}
 	for _, c := range cases {
-		if got := o.isOurs(map[string]any{"name": DefaultWebhookName, "url": c.url}); got != c.want {
+		hook := asHook(map[string]any{"name": DefaultWebhookName, "url": c.url})
+		if got := o.isOurs(&hook); got != c.want {
 			t.Errorf("isOurs(url=%v) = %t, want %t", c.url, got, c.want)
 		}
 	}
 }
 
-// Every diff string is golden: these go into operator-facing messages, so a
-// reworded diff is a behavior change and must fail here.
-func TestDiffWebhook(t *testing.T) {
-	o := newOnboarder(t, newTeam(whole("PROJ")), &fakeAdmin{}, botReading(), Options{})
-	allMissing := "events: missing=['pr:comment:added', 'pr:declined', 'pr:deleted', 'pr:merged'] extra=[]"
-	cases := []struct {
-		name string
-		hook map[string]any
-		want []string
-	}{
-		{"up to date", goodHook(nil), nil},
-		{"empty hook", map[string]any{}, []string{
-			"url: None -> 'https://maloney.test/webhooks/bitbucket/platform'",
-			allMissing,
-			"configuration.secret: (unset) -> (set)",
-		}},
-		{"stale events and no secret", goodHook(map[string]any{
-			"events": []any{"pr:merged", "pr:opened"}, "configuration": map[string]any{},
-		}), []string{
-			"events: missing=['pr:comment:added', 'pr:declined', 'pr:deleted'] extra=['pr:opened']",
-			"configuration.secret: (unset) -> (set)",
-		}},
-		{"inactive", goodHook(map[string]any{"active": false}), []string{"active: False -> True"}},
-		{"active null", goodHook(map[string]any{"active": nil}), []string{"active: False -> True"}},
-		{"ssl off", goodHook(map[string]any{"sslVerificationRequired": false}),
-			[]string{"sslVerificationRequired: False -> True"}},
-		{"wrong url", goodHook(map[string]any{"url": "https://old.test/webhooks/bitbucket/p"}),
-			[]string{"url: 'https://old.test/webhooks/bitbucket/p' -> 'https://maloney.test/webhooks/bitbucket/platform'"}},
-		{"url not a string", goodHook(map[string]any{"url": float64(3)}),
-			[]string{"url: 3 -> 'https://maloney.test/webhooks/bitbucket/platform'"}},
-		{"url with a quote", goodHook(map[string]any{"url": "https://o'ld"}),
-			[]string{`url: "https://o'ld" -> 'https://maloney.test/webhooks/bitbucket/platform'`}},
-		// Order in the events list is irrelevant: the compare is a set.
-		{"events reordered", goodHook(map[string]any{"events": func() []any {
-			out := make([]any, 0, len(WebhookEvents))
-			for i := len(WebhookEvents) - 1; i >= 0; i-- {
-				out = append(out, WebhookEvents[i])
-			}
-			return out
-		}()}), nil},
-	}
-	for _, c := range cases {
-		got := o.diffWebhook(c.hook)
-		if strings.Join(got, "|") != strings.Join(c.want, "|") {
-			t.Errorf("%s: diff =\n%#v\nwant\n%#v", c.name, got, c.want)
-		}
+// A hook left on a route of this instance that is no longer the team's is
+// still ours: it is stale, not foreign, and updated in place.
+func TestUpsertWebhookMovesAnOldRoute(t *testing.T) {
+	old := publicURL + "/webhooks/old/" + team
+	admin := &fakeAdmin{hooks: map[string][]map[string]any{"PROJ": {goodHook(map[string]any{"url": old})}}}
+	id, diff, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading(), Options{}).
+		UpsertWebhook(context.Background(), Target{Project: "PROJ"})
+	want := "url: '" + old + "' -> '" + webhookURL + "'"
+	if err != nil || id != 7 || strings.Join(diff, "|") != want || !slices.Equal(admin.updated, []int{7}) {
+		t.Errorf("id = %d diff = %v err = %v updated = %v, want %s", id, diff, err, admin.updated, want)
 	}
 }
 
@@ -126,35 +92,11 @@ func TestQuoted(t *testing.T) {
 	}
 }
 
-func TestIsTruthy(t *testing.T) {
-	for _, c := range []struct {
-		v    any
-		want bool
-	}{
-		{nil, false}, {false, false}, {true, true}, {"", false}, {"x", true},
-		{float64(0), false}, {float64(1), true}, {[]any{}, false}, {[]any{1}, true},
-		{map[string]any{}, false}, {map[string]any{"a": 1}, true}, {struct{}{}, true},
-	} {
-		if got := isTruthy(c.v); got != c.want {
-			t.Errorf("isTruthy(%#v) = %t, want %t", c.v, got, c.want)
-		}
-	}
-}
-
-// The body sent to Bitbucket carries the team's secret and exactly the
-// events maloney handles.
-func TestBuildWebhookBody(t *testing.T) {
+// The hook asked for carries the team's own URL and secret.
+func TestHookSpec(t *testing.T) {
 	o := newOnboarder(t, newTeam(whole("PROJ")), &fakeAdmin{}, botReading(), Options{})
-	body := o.buildWebhookBody()
-	if body.Name != DefaultWebhookName || body.URL != webhookURL || !body.Active || !body.SSLVerificationRequired {
-		t.Errorf("body = %+v", body)
-	}
-	if body.Configuration.Secret != secret {
-		t.Errorf("secret = %q, want %q", body.Configuration.Secret, secret)
-	}
-	want := []string{"pr:comment:added", "pr:declined", "pr:deleted", "pr:merged"}
-	if !slices.Equal(body.Events, want) {
-		t.Errorf("events = %v, want %v", body.Events, want)
+	if got, want := o.hookSpec(), (forge.HookSpec{Name: DefaultWebhookName, URL: webhookURL, Secret: secret}); got != want {
+		t.Errorf("spec = %+v, want %+v", got, want)
 	}
 }
 
@@ -209,7 +151,7 @@ func TestUpsertWebhookCreatesUpdatesAndRefusesForeign(t *testing.T) {
 	if err != nil || id != 42 || strings.Join(diff, ",") != "create" {
 		t.Fatalf("create: id=%d diff=%v err=%v", id, diff, err)
 	}
-	if len(admin.created) != 1 || admin.created[0].Configuration.Secret != secret {
+	if len(admin.created) != 1 || admin.created[0].Secret != secret {
 		t.Errorf("created = %+v", admin.created)
 	}
 
@@ -236,13 +178,13 @@ func TestUpsertWebhookCreatesUpdatesAndRefusesForeign(t *testing.T) {
 
 	// foreign -> never rewritten
 	admin = &fakeAdmin{hooks: map[string][]map[string]any{
-		"PROJ/my-repo": {goodHook(map[string]any{"url": "https://old.test/webhooks/bitbucket/p"})}}}
+		"PROJ/my-repo": {goodHook(map[string]any{"url": "https://old.test/webhooks/p"})}}}
 	_, _, err = newOnboarder(t, tm, admin, botReading(), Options{}).UpsertWebhook(ctx, target)
 	var fh *ForeignHook
 	if !errors.As(err, &fh) {
 		t.Fatalf("err = %v, want *ForeignHook", err)
 	}
-	want := "'maloney' hook points at another maloney instance (https://old.test/webhooks/bitbucket/p); " +
+	want := "'maloney' hook points at another maloney instance (https://old.test/webhooks/p); " +
 		"gone? remove it with that instance first, else use another name"
 	if fh.Error() != want {
 		t.Errorf("message =\n%q\nwant\n%q", fh.Error(), want)
@@ -264,7 +206,7 @@ func TestUpsertWebhookErrors(t *testing.T) {
 	}
 	admin = &fakeAdmin{
 		hooks:    map[string][]map[string]any{"PROJ": {}},
-		createFn: func() (*bitbucket.Webhook, error) { return nil, statusErr(400, "bad") },
+		createFn: func() (int, error) { return 0, statusErr(400, "bad") },
 	}
 	if _, _, err := newOnboarder(t, tm, admin, botReading(), Options{}).UpsertWebhook(ctx, target); err == nil {
 		t.Error("create failure swallowed")
@@ -283,9 +225,12 @@ func TestUpsertWebhookErrors(t *testing.T) {
 	}
 }
 
-func TestHookIDAcceptsAnInt(t *testing.T) {
-	if id, err := hookID(map[string]any{"id": 5}); err != nil || id != 5 {
+func TestHookID(t *testing.T) {
+	if id, err := hookID(&forge.Hook{ID: 5}); err != nil || id != 5 {
 		t.Errorf("hookID = %d, %v", id, err)
+	}
+	if _, err := hookID(&forge.Hook{}); err == nil {
+		t.Error("a hook without an id has one")
 	}
 }
 
@@ -311,7 +256,7 @@ func strayAdmin() *fakeAdmin {
 		repos: map[string][]string{"PROJ": {"my-repo", "", "other", "clean"}},
 		hooks: map[string][]map[string]any{
 			"PROJ/my-repo": {goodHook(map[string]any{"id": float64(8)})},
-			"PROJ/other":   {goodHook(map[string]any{"id": float64(9), "url": "https://old.test/webhooks/bitbucket/p"})},
+			"PROJ/other":   {goodHook(map[string]any{"id": float64(9), "url": "https://old.test/webhooks/p"})},
 			"PROJ/clean":   {{"name": "something-else", "url": webhookURL + "/x"}},
 		},
 	}
@@ -326,7 +271,7 @@ func TestStrayRepoHooksSplitsOursFromForeignInListingOrder(t *testing.T) {
 	if len(stray) != 1 || stray[0].Target.Key() != "PROJ/my-repo" || stray[0].ID != 8 {
 		t.Errorf("stray = %+v", stray)
 	}
-	if len(foreign) != 1 || foreign[0] != "PROJ/other -> https://old.test/webhooks/bitbucket/p" {
+	if len(foreign) != 1 || foreign[0] != "PROJ/other -> https://old.test/webhooks/p" {
 		t.Errorf("foreign = %v", foreign)
 	}
 }
@@ -397,7 +342,15 @@ func TestStrayRepoHooksPropagatesTheFirstError(t *testing.T) {
 		StrayRepoHooks(context.Background(), "PROJ"); err == nil {
 		t.Error("a failed repo listing was swallowed")
 	}
-	// So does one of our hooks without an id.
+	// A forge that cannot list a project has no project targets: no stray
+	// hooks, not a failure.
+	admin = strayAdmin()
+	admin.reposErr = map[string]error{"PROJ": fmt.Errorf("list: %w", forge.ErrUnsupported)}
+	if stray, foreign, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading(), Options{}).
+		StrayRepoHooks(context.Background(), "PROJ"); err != nil || len(stray)+len(foreign) != 0 {
+		t.Errorf("no project listing = %v, %v, %v", stray, foreign, err)
+	}
+	// One of our hooks without an id is a failure again.
 	admin = strayAdmin()
 	admin.hooks["PROJ/my-repo"] = []map[string]any{goodHook(map[string]any{"id": nil})}
 	if _, _, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading(), Options{}).
@@ -467,7 +420,7 @@ func TestRefuseRepoTarget(t *testing.T) {
 
 	// A foreign project hook is not ours and does not block.
 	admin = &fakeAdmin{hooks: map[string][]map[string]any{
-		"PROJ": {goodHook(map[string]any{"url": "https://old.test/webhooks/bitbucket/p"})}}}
+		"PROJ": {goodHook(map[string]any{"url": "https://old.test/webhooks/p"})}}}
 	if got, err := newOnboarder(t, newTeam(repos("PROJ", "my-repo")), admin, botReading(), Options{}).
 		refuseRepoTarget(ctx, repoTarget, Claim{Kind: "repos"}); got != "" || err != nil {
 		t.Errorf("foreign project hook blocked: %q %v", got, err)

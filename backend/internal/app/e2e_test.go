@@ -95,7 +95,7 @@ func TestEndToEnd(t *testing.T) {
 
 	// 1. Onboard: the admin claims SHOP for the team and grants the bot.
 	status, body := post(t, appSrv.URL+"/onboard/e2e", `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`,
-		"Authorization", "Bearer "+e2eSecret, "X-Bitbucket-Token", fakes.AdminToken)
+		"Authorization", "Bearer "+e2eSecret, "X-Forge-Token", fakes.AdminToken)
 	if status != http.StatusOK || !strings.Contains(body, `"healthy":true`) {
 		t.Fatalf("onboard = %d %s", status, body)
 	}

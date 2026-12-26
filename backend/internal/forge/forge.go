@@ -8,10 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
-
-	"github.com/trick77/maloney/internal/config"
 )
 
 // MarkerDir holds the report PRs' marker files, on a repo's default branch
@@ -168,7 +164,9 @@ type Event struct {
 	// ParentID is the comment replied to (on a flat-thread forge the thread's
 	// first comment), 0 for a top-level comment.
 	ParentID int64
-	Text     string
+	// ReplyTo is the comment an answer to this event is posted under.
+	ReplyTo int64
+	Text    string
 	// Author is the commenter's login, AuthorSlug its URL-safe form; the two
 	// may be equal, the slug may be empty.
 	Author, AuthorSlug string
@@ -209,24 +207,4 @@ type Admin interface {
 	// for the permission granted.
 	GrantWrite(ctx context.Context, project, repo, username string) (label string, err error)
 	ListProjectRepos(ctx context.Context, project string) ([]Repo, error)
-}
-
-// PRURL is a pull request's page on f, each path segment escaped, without a
-// client or a token; "" when f.BaseURL is no absolute URL. Userinfo, query
-// and fragment of the base URL are dropped.
-func PRURL(f config.Forge, project, repo string, id int) string {
-	u, err := url.Parse(strings.TrimSuffix(f.BaseURL, "/"))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
-	project, repo = url.PathEscape(project), url.PathEscape(repo)
-	page := fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
-	if f.Kind == config.KindGitHub {
-		page = fmt.Sprintf("/%s/%s/pull/%d", project, repo, id)
-	}
-	u.RawPath = u.EscapedPath() + page
-	// The escapes come from url.PathEscape, so unescaping cannot fail.
-	u.Path, _ = url.PathUnescape(u.RawPath)
-	return u.String()
 }

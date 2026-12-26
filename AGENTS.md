@@ -1,7 +1,7 @@
 # AGENTS.md
 
-Daily security scan of Bitbucket Data Center 10.x repos (on-prem), findings reported as a PR. Go module in
-`backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, plumbing from ship's kit.
+Daily security scan of Bitbucket Data Center 10.x (on-prem) and github.com repos, findings reported as a PR.
+Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, plumbing from ship's kit.
 
 ## Commands
 
@@ -16,6 +16,8 @@ Daily security scan of Bitbucket Data Center 10.x repos (on-prem), findings repo
 - `teams.yaml`: secrets as env var names, never values. Unknown key or bad value disables that team only, logged
   `team_disabled` with `team` and `reason`; file faults (unparseable, duplicate slug, two teams claiming one repo
   on one server) abort. Every team line carries the `team` attr.
+- Forge-specific code only in `internal/bitbucket`, `internal/github`, `config`, `app`; everything else speaks
+  `internal/forge`.
 - No secret in logs, the DB, `/readyz` or a future status page.
 - DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
   table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.

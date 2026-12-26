@@ -137,6 +137,17 @@ func TestPage(t *testing.T) {
 	}
 }
 
+func TestPRLinkOnGitHub(t *testing.T) {
+	tm := alpha()
+	tm.Forge = config.Forge{Kind: config.KindGitHub, BaseURL: "https://github.com", Username: "bot"}
+	d := deps(t, []*config.Team{tm}, nil)
+	seedAlpha(t, &d)
+	_, body := get(t, Routes(d), "/")
+	if want := `<a href="https://github.com/PAY/api/pull/42" rel="noopener noreferrer">PR #42</a>`; !strings.Contains(body, want) {
+		t.Errorf("page lacks %s", want)
+	}
+}
+
 // Nothing of a finding's text, its file, the repo profile or a team's
 // secrets reaches the page.
 func TestPageLeaksNothing(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/logging"
 )
@@ -204,7 +203,7 @@ func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, er
 	existing := o.findHook(hooks)
 	if existing == nil {
 		detail := fmt.Sprintf("no %s webhook found", quoted(o.opts.WebhookName))
-		if o.team.Forge.Kind == config.KindGitHub { // its hooks have no name
+		if !o.team.Forge.WholeProjects() { // such a forge's hooks have no name
 			detail = "no webhook of this instance found"
 		}
 		return TargetResult{target, "skipped", detail, []string{}}, nil

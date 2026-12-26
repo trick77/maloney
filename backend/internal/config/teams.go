@@ -69,6 +69,9 @@ const (
 	RepoSlugFormat   = "not a Bitbucket repo slug (a letter or digit, then letters, digits, ., _ or -; at most 128)"
 )
 
+// githubURL is a GitHub team's server: github.com alone is supported.
+const githubURL = "https://github.com"
+
 // ValidProjectKey reports whether key is a project key. Keys and slugs
 // become URL path segments and claims, so nothing else gets through: a `/`
 // or `..` would let Bitbucket resolve the path to another project than the
@@ -128,9 +131,38 @@ func (f Forge) ValidRepo(slug string) bool {
 	return ValidRepoSlug(slug)
 }
 
+// NameFormats describe what ValidProject and ValidRepo ask for, for an error.
+func (f Forge) NameFormats() (project, repo string) {
+	if f.Kind == KindGitHub {
+		return "not an owner name (a letter or digit, then letters, digits or -; at most 39)",
+			"not a repository name (letters, digits, ., _ or -; at most 100)"
+	}
+	return ProjectKeyFormat, RepoSlugFormat
+}
+
 // WholeProjects reports whether a team on f can hold a whole project; a
 // GitHub team names its repos one by one.
 func (f Forge) WholeProjects() bool { return f.Kind != KindGitHub }
+
+// PRURL is a pull request's page on f, each path segment escaped, without a
+// client or a token; "" when f.BaseURL is no absolute URL. Userinfo, query
+// and fragment of the base URL are dropped.
+func (f Forge) PRURL(project, repo string, id int) string {
+	u, err := url.Parse(strings.TrimSuffix(f.BaseURL, "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
+	project, repo = url.PathEscape(project), url.PathEscape(repo)
+	page := fmt.Sprintf("/projects/%s/repos/%s/pull-requests/%d/overview", project, repo, id)
+	if f.Kind == KindGitHub {
+		page = fmt.Sprintf("/%s/%s/pull/%d", project, repo, id)
+	}
+	u.RawPath = u.EscapedPath() + page
+	// The escapes come from url.PathEscape, so unescaping cannot fail.
+	u.Path, _ = url.PathUnescape(u.RawPath)
+	return u.String()
+}
 
 // ProjectScope is a project a team owns on its forge, optionally narrowed to
 // some repos (nil = the whole project). Team.Projects is nil for a team whose
@@ -311,19 +343,16 @@ func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 // they free while it is down, another team could claim them, and once the
 // block is repaired the boot check would refuse the overlap.
 //
-// Only what parses is kept: the url must pass the same check as an enabled
+// Only what parses is kept: the server must pass the same check as an enabled
 // team's (claims are compared by server), each project key and repo slug its
 // format check. A scope with a bad key, or whose repos list does not parse
 // or keeps no valid slug, is dropped, never widened to the whole project. A
-// block whose url or projects do not parse at all holds nothing: there is no
-// server or key to hold, so another team can claim those until it is fixed.
+// block whose server or projects do not parse at all holds nothing: there is
+// no server or key to hold, so another team can claim those until it is
+// fixed.
 func HeldBy(block *yaml.Node, slug string) *Team {
-	bb := mappingGet(block, "bitbucket")
-	if bb == nil || bb.Kind != yaml.MappingNode {
-		return nil
-	}
-	base, err := baseURL(strings.TrimSpace(rawScalar(bb, "url")))
-	if err != nil {
+	fg, ok := heldForge(block)
+	if !ok {
 		return nil
 	}
 	pn := mappingGet(block, "projects")
@@ -336,12 +365,14 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 			continue
 		}
 		key := strings.TrimSpace(rawScalar(item, "key"))
-		if !ValidProjectKey(key) {
+		if !fg.ValidProject(key) {
 			continue
 		}
 		rn := mappingGet(item, "repos")
 		if rn == nil {
-			scopes = append(scopes, ProjectScope{Key: key})
+			if fg.WholeProjects() {
+				scopes = append(scopes, ProjectScope{Key: key})
+			}
 			continue
 		}
 		var raw []string
@@ -350,7 +381,7 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 		}
 		var repos []string
 		for _, r := range raw {
-			if r = strings.TrimSpace(r); ValidRepoSlug(r) {
+			if r = strings.TrimSpace(r); fg.ValidRepo(r) {
 				repos = append(repos, r)
 			}
 		}
@@ -361,7 +392,37 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 	if len(scopes) == 0 {
 		return nil
 	}
-	return &Team{Slug: slug, Projects: scopes, Forge: Forge{Kind: KindBitbucket, BaseURL: base}}
+	return &Team{Slug: slug, Projects: scopes, Forge: fg}
+}
+
+// heldForge is the kind and server a block names, false when it names no
+// forge, both, or a server that does not parse.
+func heldForge(block *yaml.Node) (Forge, bool) {
+	switch forgeKind(block) {
+	case KindGitHub:
+		return Forge{Kind: KindGitHub, BaseURL: githubURL}, true
+	case KindBitbucket:
+		bb := mappingGet(block, KindBitbucket)
+		if bb.Kind != yaml.MappingNode {
+			return Forge{}, false
+		}
+		base, err := baseURL(strings.TrimSpace(rawScalar(bb, "url")))
+		return Forge{Kind: KindBitbucket, BaseURL: base}, err == nil
+	}
+	return Forge{}, false
+}
+
+// forgeKind is the kind of the one forge block (its key is the kind), ""
+// when there is none or both are there.
+func forgeKind(block *yaml.Node) string {
+	bb, gh := mappingGet(block, KindBitbucket) != nil, mappingGet(block, KindGitHub) != nil
+	switch {
+	case bb == gh:
+		return ""
+	case gh:
+		return KindGitHub
+	}
+	return KindBitbucket
 }
 
 // checkOverlap refuses two teams claiming the same repo on the same server:
@@ -387,7 +448,7 @@ func checkOverlap(teams []*Team) error {
 }
 
 // overlap names what two scopes share, "" for nothing. Project keys and repo
-// slugs compare case-insensitively, as Bitbucket's do.
+// slugs compare case-insensitively, as the forges' do.
 func overlap(a, b ProjectScope) string {
 	if !strings.EqualFold(a.Key, b.Key) {
 		return ""
@@ -414,6 +475,7 @@ type teamBlock struct {
 	slug             string
 	projects         []ProjectScope
 	excludeRepos     []string
+	forgeKind        string
 	bitbucketURL     string
 	tokenEnv         string
 	username         string
@@ -507,14 +569,9 @@ func (b *blockErrors) stringList(m *yaml.Node, path, key string) []string {
 	return out
 }
 
-func (b *blockErrors) mapping(m *yaml.Node, key string, required bool) *yaml.Node {
+// mapping is the mapping under key, which is present.
+func (b *blockErrors) mapping(m *yaml.Node, key string) *yaml.Node {
 	n := mappingGet(m, key)
-	if n == nil {
-		if required {
-			b.add(key, "Field required")
-		}
-		return nil
-	}
 	if n.Kind != yaml.MappingNode {
 		b.add(key, "Input should be a valid dictionary")
 		return nil
@@ -524,8 +581,8 @@ func (b *blockErrors) mapping(m *yaml.Node, key string, required bool) *yaml.Nod
 
 func parseBlock(m *yaml.Node) (*teamBlock, error) {
 	var e blockErrors
-	tb := &teamBlock{language: DefaultLang, reasoningEffort: DefaultReasoningEffort}
-	e.checkKeys(m, "", "slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
+	tb := &teamBlock{language: DefaultLang, reasoningEffort: DefaultReasoningEffort, forgeKind: forgeKind(m)}
+	e.checkKeys(m, "", "slug", "projects", "exclude_repos", KindBitbucket, KindGitHub, "webhook_secret_env",
 		"model", "api_key_env", "reasoning_effort", "language", "security_scan")
 
 	if slug, ok := e.scalar(m, "", "slug", true); ok {
@@ -535,7 +592,10 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 		tb.slug = slug
 	}
 
-	tb.projects = e.projects(m)
+	// Without one forge there are no rules to read the names by.
+	if tb.forgeKind != "" {
+		tb.projects = e.projects(m, Forge{Kind: tb.forgeKind})
+	}
 	tb.excludeRepos = e.stringList(m, "", "exclude_repos")
 	for i, glob := range tb.excludeRepos {
 		if _, err := path.Match(glob, ""); err != nil {
@@ -543,11 +603,17 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 		}
 	}
 
-	if bb := e.mapping(m, "bitbucket", true); bb != nil {
-		e.checkKeys(bb, "bitbucket", "url", "token_env", "username")
-		tb.bitbucketURL = e.nonEmpty(bb, "bitbucket", "url")
-		tb.tokenEnv = e.nonEmpty(bb, "bitbucket", "token_env")
-		tb.username = e.nonEmpty(bb, "bitbucket", "username")
+	if tb.forgeKind == "" {
+		e.add("bitbucket, github", "Value error, exactly one of the two is required")
+	} else if fb := e.mapping(m, tb.forgeKind); fb != nil {
+		if tb.forgeKind == KindBitbucket {
+			e.checkKeys(fb, tb.forgeKind, "url", "token_env", "username")
+			tb.bitbucketURL = e.nonEmpty(fb, tb.forgeKind, "url")
+		} else {
+			e.checkKeys(fb, tb.forgeKind, "token_env", "username")
+		}
+		tb.tokenEnv = e.nonEmpty(fb, tb.forgeKind, "token_env")
+		tb.username = e.nonEmpty(fb, tb.forgeKind, "username")
 	}
 	tb.webhookSecretEnv = e.nonEmpty(m, "", "webhook_secret_env")
 	tb.model = e.nonEmpty(m, "", "model")
@@ -581,8 +647,9 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 // projects parses the optional projects list. Without the key the team has
 // no projects of its own and holds only what it claims through POST
 // /onboard; an empty list is refused, since it reads as a mistake rather
-// than as "claims only".
-func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
+// than as "claims only". Keys and repos are checked by fg's rules.
+func (b *blockErrors) projects(m *yaml.Node, fg Forge) []ProjectScope {
+	projectFormat, repoFormat := fg.NameFormats()
 	pn := mappingGet(m, "projects")
 	if pn == nil {
 		return nil
@@ -604,16 +671,19 @@ func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
 		}
 		b.checkKeys(item, path, "key", "repos")
 		scope := ProjectScope{Key: b.nonEmpty(item, path, "key")}
-		if scope.Key != "" && !ValidProjectKey(scope.Key) {
-			b.add(path+".key", "Value error, "+ProjectKeyFormat)
+		if scope.Key != "" && !fg.ValidProject(scope.Key) {
+			b.add(path+".key", "Value error, "+projectFormat)
+		}
+		if !fg.WholeProjects() && mappingGet(item, "repos") == nil {
+			b.add(path+".repos", "Field required, repositories are named one by one on GitHub")
 		}
 		if repos := b.stringList(item, path, "repos"); repos != nil {
 			if len(repos) == 0 {
 				b.add(path+".repos", "Value error, repos must list at least one slug when present")
 			}
 			for j, r := range repos {
-				if !ValidRepoSlug(r) {
-					b.add(fmt.Sprintf("%s.repos.%d", path, j), "Value error, "+RepoSlugFormat)
+				if !fg.ValidRepo(r) {
+					b.add(fmt.Sprintf("%s.repos.%d", path, j), "Value error, "+repoFormat)
 				}
 			}
 			scope.Repos = repos
@@ -682,11 +752,13 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 	if err != nil {
 		return nil, err
 	}
-	base, err := baseURL(tb.bitbucketURL)
-	if err != nil {
-		return nil, err
+	base := githubURL
+	if tb.forgeKind == KindBitbucket {
+		if base, err = baseURL(tb.bitbucketURL); err != nil {
+			return nil, err
+		}
 	}
-	token, err := secretFromEnv("bitbucket.token_env", tb.tokenEnv, lookup)
+	token, err := secretFromEnv(tb.forgeKind+".token_env", tb.tokenEnv, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +786,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 		Slug:            tb.slug,
 		Projects:        tb.projects,
 		ExcludeRepos:    exclude,
-		Forge:           Forge{Kind: KindBitbucket, BaseURL: base, Token: token, Username: tb.username},
+		Forge:           Forge{Kind: tb.forgeKind, BaseURL: base, Token: token, Username: tb.username},
 		WebhookSecret:   webhookSecret,
 		Model:           tb.model,
 		APIKey:          apiKey,

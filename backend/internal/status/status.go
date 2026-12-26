@@ -28,7 +28,6 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/maloney/internal/config"
-	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -397,7 +396,7 @@ func repoRow(rs store.RepoStatus, f config.Forge, now time.Time) repoView {
 	if p := rs.LivePR; p != nil {
 		v.PR = prView{Text: "opening"}
 		if p.PRID != nil {
-			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: forge.PRURL(f, rs.Project, rs.Repo, *p.PRID)}
+			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: f.PRURL(rs.Project, rs.Repo, *p.PRID)}
 		}
 	}
 	return v

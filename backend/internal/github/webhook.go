@@ -87,6 +87,10 @@ func (c *Client) DecodeWebhook(h http.Header, body []byte) (forge.Event, error) 
 	case name == eventReviewComment && p.Action == "created":
 		ev.Kind = forge.EventComment
 		ev.CommentID, ev.ParentID, ev.Text = p.Comment.ID, p.Comment.InReplyToID, p.Comment.Body
+		// GitHub takes a reply under a thread's first comment only.
+		if ev.ReplyTo = ev.ParentID; ev.ReplyTo == 0 {
+			ev.ReplyTo = ev.CommentID
+		}
 		ev.Author, ev.AuthorSlug = p.Comment.User.Login, p.Comment.User.Login
 		if ev.CommentID <= 0 || ev.Author == "" {
 			return forge.Event{}, fmt.Errorf("%w: comment.id and comment.user.login are required", errInvalidPayload)

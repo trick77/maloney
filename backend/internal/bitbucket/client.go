@@ -67,6 +67,8 @@ type Client struct {
 	idleTimeout time.Duration
 }
 
+var _ forge.Client = (*Client)(nil)
+
 // New builds the client for team's account. Every line it logs carries
 // team=<team>.
 func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {

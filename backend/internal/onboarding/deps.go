@@ -3,33 +3,24 @@ package onboarding
 import (
 	"context"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
 )
 
-// AdminClient is Bitbucket on the team admin's own token: everything that
+// AdminClient is the forge on the team admin's own token: everything that
 // writes, plus the webhook listings that double as the admin-rights proof.
-type AdminClient interface {
-	ListWebhooks(ctx context.Context, project, repo string) ([]map[string]any, error)
-	CreateWebhook(ctx context.Context, project, repo string, body bitbucket.Webhook) (*bitbucket.Webhook, error)
-	UpdateWebhook(ctx context.Context, project, repo string, webhookID int, body bitbucket.Webhook) (*bitbucket.Webhook, error)
-	DeleteWebhook(ctx context.Context, project, repo string, webhookID int) error
-	GrantUserPermission(ctx context.Context, project, repo, username, permission string) error
-	// UserPermissionOn reads the bot's effective permission on a target. On
-	// the ADMIN client, not the bot's: reading another user's permissions
-	// needs admin rights there, which the caller's token has and the bot's
-	// deliberately does not.
-	UserPermissionOn(ctx context.Context, project, repo, username string) (bitbucket.UserPermission, error)
-	ListProjectRepos(ctx context.Context, project string) ([]forge.Repo, error)
-}
+// The bot's permission is read here too, not on the bot's client: reading
+// another user's permissions needs admin rights, which the caller's token has
+// and the bot's deliberately does not.
+type AdminClient = forge.Admin
 
-// BotClient is Bitbucket on the team's bot account, used for one thing only:
-// proving the bot can reach a target at all.
+// BotClient is the forge on the team's bot account: it proves the bot can
+// reach a target at all, and accepts what the admin granted it.
 type BotClient interface {
 	GetProject(ctx context.Context, project string) error
 	RepoInfo(ctx context.Context, project, repo string) (forge.Repo, error)
 	BotUsername() string
+	AcceptAccess(ctx context.Context, project, repo string) error
 }
 
 // ClaimStore is the claims and scan-data side of the store, as the two
@@ -40,7 +31,7 @@ type BotClient interface {
 //
 //	-- Projects and repos a team claimed through POST /onboard, on top of the
 //	-- projects its teams.yaml block lists. server is the team's
-//	-- bitbucket.url: a project key is unique per Bitbucket server only.
+//	-- forge url: a project key is unique per server only.
 //	-- repo_slug '' is the whole project (one project webhook), so the unique
 //	-- index covers it too (NULLs would never collide). claimed_by is who
 //	-- claimed it ('team:<slug>').
@@ -55,7 +46,7 @@ type BotClient interface {
 //	) STRICT;
 //
 //	-- A project or a repo has one holder per server. Project keys compare
-//	-- case-insensitively, as Bitbucket's do. The overlap the index cannot
+//	-- case-insensitively, as the forge's do. The overlap the index cannot
 //	-- express, a whole project against another team's repo claims on it (and
 //	-- the reverse), is checked inside the write transaction (BEGIN
 //	-- IMMEDIATE), which serializes concurrent claims.
@@ -79,7 +70,7 @@ type ClaimStore interface {
 	// target, in purge's order.
 	Unclaim(ctx context.Context, teamSlug, server string, drop []config.ProjectScope, purge []Target) ([]string, []int, error)
 	// ClaimsOn returns the team's claims on server (its current
-	// bitbucket.url): whole projects first, repo claims grouped per project,
+	// forge url): whole projects first, repo claims grouped per project,
 	// both in first-claimed order. Claims made on another server are inert.
 	ClaimsOn(ctx context.Context, teamSlug, server string) ([]config.ProjectScope, error)
 	// CountScans is the number of scans Unclaim would purge on the target

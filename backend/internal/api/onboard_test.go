@@ -30,58 +30,56 @@ const (
 	testPublic = "https://maloney.test"
 )
 
-// fakeBB stands in for both the bot client and the per-request admin copy.
-type fakeBB struct {
+// fakeForge stands in for both the bot client and the per-request admin copy.
+type fakeForge struct {
 	mu        sync.Mutex
 	listErr   error
 	lastToken string
-	hooks     []map[string]any
+	hooks     []forge.Hook
 	created   int
 }
 
-func (f *fakeBB) GetProject(context.Context, string) error { return nil }
-func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
+func (f *fakeForge) GetProject(context.Context, string) error { return nil }
+func (f *fakeForge) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
 	return forge.Repo{Project: project, Slug: repo}, nil
 }
-func (f *fakeBB) BotUsername() string { return testBot }
+func (f *fakeForge) BotUsername() string                                { return testBot }
+func (f *fakeForge) AcceptAccess(context.Context, string, string) error { return nil }
 
-func (f *fakeBB) WithToken(token string) onboarding.AdminClient {
+func (f *fakeForge) WithToken(token string) forge.Admin {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastToken = token
 	return f
 }
 
-func (f *fakeBB) ListWebhooks(context.Context, string, string) ([]map[string]any, error) {
+func (f *fakeForge) Hooks(context.Context, string, string) ([]forge.Hook, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
 	return f.hooks, nil
 }
 
-func (f *fakeBB) CreateWebhook(_ context.Context, _, _ string, b bitbucket.Webhook) (*bitbucket.Webhook, error) {
+func (f *fakeForge) HookDrift(forge.Hook, forge.HookSpec) []string { return nil }
+
+func (f *fakeForge) CreateHook(context.Context, string, string, forge.HookSpec) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.created++
-	b.ID = 1
-	return &b, nil
+	return 1, nil
 }
 
-func (f *fakeBB) UpdateWebhook(_ context.Context, _, _ string, id int, b bitbucket.Webhook) (*bitbucket.Webhook, error) {
-	b.ID = id
-	return &b, nil
-}
-func (f *fakeBB) DeleteWebhook(context.Context, string, string, int) error { return nil }
-func (f *fakeBB) GrantUserPermission(context.Context, string, string, string, string) error {
+func (f *fakeForge) UpdateHook(context.Context, string, string, int, forge.HookSpec) error {
 	return nil
 }
-func (f *fakeBB) UserPermissionOn(_ context.Context, _, repo, _ string) (bitbucket.UserPermission, error) {
-	if repo == "" {
-		return "PROJECT_WRITE", nil
-	}
-	return "REPO_WRITE", nil
+func (f *fakeForge) DeleteHook(context.Context, string, string, int) error { return nil }
+func (f *fakeForge) GrantWrite(context.Context, string, string, string) (string, error) {
+	return "WRITE", nil
 }
-func (f *fakeBB) ListProjectRepos(context.Context, string) ([]forge.Repo, error) { return nil, nil }
+func (f *fakeForge) Access(context.Context, string, string, string) (forge.Access, error) {
+	return forge.Access{CanWrite: true, Label: "WRITE"}, nil
+}
+func (f *fakeForge) ListProjectRepos(context.Context, string) ([]forge.Repo, error) { return nil, nil }
 
 // memClaims is an in-memory claim store: claims per team, every claim of
 // another team a conflict.
@@ -148,14 +146,14 @@ func testTeam(scopes ...config.ProjectScope) *config.Team {
 
 type harness struct {
 	deps OnboardDeps
-	bb   *fakeBB
+	bb   *fakeForge
 	cl   *memClaims
 	log  bytes.Buffer
 }
 
 func newHarness(t *testing.T, scopes ...config.ProjectScope) *harness {
 	t.Helper()
-	h := &harness{bb: &fakeBB{}, cl: &memClaims{}}
+	h := &harness{bb: &fakeForge{}, cl: &memClaims{}}
 	if scopes == nil {
 		scopes = []config.ProjectScope{{Key: "PLAT"}}
 	}
@@ -163,7 +161,7 @@ func newHarness(t *testing.T, scopes ...config.ProjectScope) *harness {
 		Teams:     []*config.Team{testTeam(scopes...)},
 		Disabled:  map[string]string{"broken": "bitbucket.token_env: environment variable X is not set"},
 		PublicURL: testPublic,
-		Bitbucket: func(*config.Team) (Bitbucket, error) { return h.bb, nil },
+		Forge:     func(*config.Team) (Forge, error) { return h.bb, nil },
 		Claims:    h.cl,
 		Log:       slog.New(logging.NewSplunkHandler(&h.log, slog.LevelInfo, "maloney", "test")),
 	}
@@ -179,7 +177,7 @@ func (h *harness) post(t *testing.T, slug, auth, token, body string) *httptest.R
 		r.Header.Set("Authorization", auth)
 	}
 	if token != "" {
-		r.Header.Set("X-Bitbucket-Token", token)
+		r.Header.Set("X-Forge-Token", token)
 	}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
@@ -224,7 +222,7 @@ func TestOnboardStatusCodes(t *testing.T) {
 		{name: "public URL unset", token: "t", body: `{}`, publicURL: "-", want: http.StatusServiceUnavailable,
 			msg: "BACKEND_PUBLIC_FQDN is not set on this instance; onboarding is disabled"},
 		{name: "no caller token", body: `{}`, want: http.StatusUnauthorized,
-			msg: "X-Bitbucket-Token: <your Bitbucket HTTP access token with project admin> required"},
+			msg: "X-Forge-Token: <your own access token with admin on the target> required"},
 		{name: "empty body", token: "t", body: ``, want: http.StatusBadRequest,
 			msg: "body must be a single JSON object"},
 		{name: "malformed", token: "t", body: `{"action":`, want: http.StatusBadRequest},
@@ -321,7 +319,7 @@ func TestOnboardUpstreamFailureIs502(t *testing.T) {
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 (body %s)", w.Code, w.Body.String())
 	}
-	if got := decode(t, w)["error"]; got != "Bitbucket answered HTTP 500 on NEW" {
+	if got := decode(t, w)["error"]; got != "the forge answered HTTP 500 on NEW" {
 		t.Errorf("error = %q", got)
 	}
 }
@@ -369,7 +367,7 @@ func TestOnboardBodyKeys(t *testing.T) {
 				t.Errorf("keys = %v, want %v", keys, c.want)
 			}
 			got := decode(t, w)
-			if got["webhook_url"] != "https://maloney.test/webhooks/bitbucket/platform" || got["team"] != testSlug {
+			if got["webhook_url"] != "https://maloney.test/webhooks/platform" || got["team"] != testSlug {
 				t.Errorf("body = %v", got)
 			}
 		})
@@ -488,7 +486,7 @@ func TestOnboardUnmappedErrorIs500WithoutTheCause(t *testing.T) {
 		}
 	}
 	h := newHarness(t)
-	h.deps.Bitbucket = func(*config.Team) (Bitbucket, error) { return nil, errors.New("bad url") }
+	h.deps.Forge = func(*config.Team) (Forge, error) { return nil, errors.New("bad url") }
 	if w := h.onboard(t, `{}`); w.Code != http.StatusInternalServerError {
 		t.Errorf("factory failure: status = %d", w.Code)
 	}
@@ -498,8 +496,7 @@ func TestOnboardUnmappedErrorIs500WithoutTheCause(t *testing.T) {
 func TestOnboardRemove(t *testing.T) {
 	h := newHarness(t)
 	h.cl.claims = map[string][]config.ProjectScope{testSlug: {{Key: "NEW"}}}
-	h.bb.hooks = []map[string]any{{"id": float64(4), "name": "maloney",
-		"url": "https://maloney.test/webhooks/bitbucket/platform"}}
+	h.bb.hooks = []forge.Hook{{ID: 4, Name: "maloney", URL: "https://maloney.test/webhooks/platform"}}
 	w := h.onboard(t, `{"action":"remove","projects":[{"key":"NEW"}]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (body %s)", w.Code, w.Body.String())
@@ -537,8 +534,13 @@ func TestOnboardLogsCarryTheTeamAndNoSecret(t *testing.T) {
 	}
 }
 
-// The production factory wires the real client: the bot proves reachability
-// on its own token, every admin call carries the caller's.
+// realClient is the Bitbucket client itself, as the app hands it in.
+func realClient(team *config.Team) (Forge, error) {
+	return bitbucket.New(team.Slug, team.Forge, slog.New(slog.DiscardHandler))
+}
+
+// With the real client the bot proves reachability on its own token, every
+// admin call carries the caller's.
 func TestOnboardWithTheRealClient(t *testing.T) {
 	var mu sync.Mutex
 	auth := map[string]string{}
@@ -549,7 +551,7 @@ func TestOnboardWithTheRealClient(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/rest/api/1.0/projects/PLAT/webhooks":
-			_, _ = io.WriteString(w, `{"values":[{"id":3,"name":"maloney","url":"https://maloney.test/webhooks/bitbucket/platform",`+
+			_, _ = io.WriteString(w, `{"values":[{"id":3,"name":"maloney","url":"https://maloney.test/webhooks/platform",`+
 				`"active":true,"sslVerificationRequired":true,"configuration":{"secret":"x"},`+
 				`"events":["pr:comment:added","pr:declined","pr:deleted","pr:merged"]}],"isLastPage":true}`)
 		case "/rest/api/1.0/projects/PLAT/permissions/users":
@@ -564,7 +566,7 @@ func TestOnboardWithTheRealClient(t *testing.T) {
 
 	h := newHarness(t)
 	h.deps.Teams[0].Forge.BaseURL = bb.URL
-	h.deps.Bitbucket = BitbucketClients(slog.New(slog.DiscardHandler))
+	h.deps.Forge = realClient
 	w := h.onboard(t, `{"action":"status"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (body %s)", w.Code, w.Body.String())
@@ -586,29 +588,65 @@ func TestOnboardWithTheRealClient(t *testing.T) {
 
 	h = newHarness(t)
 	h.deps.Teams[0].Forge.BaseURL = "not a url"
-	h.deps.Bitbucket = BitbucketClients(slog.New(slog.DiscardHandler))
+	h.deps.Forge = realClient
 	if w := h.onboard(t, `{}`); w.Code != http.StatusInternalServerError {
 		t.Errorf("bad base URL: status = %d", w.Code)
 	}
 }
 
-// One client per team, kept across requests: each holds a connection pool.
-func TestBitbucketClientsReusesTheTeamsClient(t *testing.T) {
-	factory := BitbucketClients(slog.New(slog.DiscardHandler))
-	a, err := factory(testTeam())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := factory(testTeam())
-	other := testTeam()
-	other.Slug = "web"
-	c, _ := factory(other)
-	if a.(bitbucketClient).Client != b.(bitbucketClient).Client {
-		t.Error("a second request built a second client")
-	}
-	if a.(bitbucketClient).Client == c.(bitbucketClient).Client {
-		t.Error("two teams share one client")
+// The header's former name is no token.
+func TestOnboardOldTokenHeaderIsRefused(t *testing.T) {
+	h := newHarness(t)
+	r := httptest.NewRequest(http.MethodPost, "/onboard/"+testSlug, strings.NewReader(`{}`))
+	r.SetPathValue("team", testSlug)
+	r.Header.Set("Authorization", "Bearer "+testSecret)
+	r.Header.Set("X-Bitbucket-Token", "caller-token")
+	w := httptest.NewRecorder()
+	Onboard(h.deps).ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized || h.bb.lastToken != "" {
+		t.Errorf("status = %d, token used = %q, want 401 and none", w.Code, h.bb.lastToken)
 	}
 }
 
-var _ Bitbucket = bitbucketClient{}
+// On a GitHub team targets are OWNER/repo: names are checked by GitHub's
+// rules, and a whole project is a 400 on every action, with nothing written.
+func TestOnboardGitHubTargets(t *testing.T) {
+	const everyRepo = "acme: on this forge every repository is named, OWNER/repo"
+	for _, c := range []struct {
+		body string
+		want int
+		msg  string
+	}{
+		{`{"action":"onboard","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
+		{`{"action":"grant-bot","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
+		{`{"action":"remove","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
+		{`{"action":"status","targets":["acme"]}`, http.StatusBadRequest, everyRepo},
+		{`{"action":"onboard","targets":["acme"]}`, http.StatusBadRequest, everyRepo},
+		{`{"action":"onboard","projects":[{"key":"a_b","repos":["api"]}]}`, http.StatusBadRequest,
+			"projects[0].key: not an owner name (a letter or digit, then letters, digits or -; at most 39)"},
+		{`{"action":"onboard","projects":[{"key":"acme","repos":[".."]}]}`, http.StatusBadRequest,
+			"projects[0].repos[0]: not a repository name (letters, digits, ., _ or -; at most 100)"},
+		{`{"action":"status"}`, http.StatusOK, ""},
+	} {
+		h := newHarness(t, config.ProjectScope{Key: "acme", Repos: []string{"api"}})
+		h.deps.Teams[0].Forge.Kind = config.KindGitHub
+		w := h.onboard(t, c.body)
+		if w.Code != c.want {
+			t.Errorf("%s: status = %d, want %d (body %s)", c.body, w.Code, c.want, w.Body.String())
+		}
+		if got, _ := decode(t, w)["error"].(string); got != c.msg {
+			t.Errorf("%s: error = %q, want %q", c.body, got, c.msg)
+		}
+		if h.bb.created != 0 || len(h.cl.claims) != 0 || len(h.cl.purged) != 0 {
+			t.Errorf("%s: wrote created=%d claims=%v purged=%v", c.body, h.bb.created, h.cl.claims, h.cl.purged)
+		}
+	}
+
+	// A name only GitHub takes: digits first, a dash in the owner.
+	h := newHarness(t, config.ProjectScope{Key: "acme", Repos: []string{"api"}})
+	h.deps.Teams[0].Forge.Kind = config.KindGitHub
+	w := h.onboard(t, `{"action":"onboard","projects":[{"key":"1-acme","repos":[".github"]}]}`)
+	if w.Code != http.StatusOK || h.bb.created != 1 || len(h.cl.claims) != 1 {
+		t.Errorf("claim = %d %s, created %d, claims %v", w.Code, w.Body.String(), h.bb.created, h.cl.claims)
+	}
+}

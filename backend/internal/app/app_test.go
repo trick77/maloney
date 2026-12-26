@@ -116,10 +116,10 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 		t.Errorf("log = %s", logs.String())
 	}
 	for path, want := range map[string]int{
-		"/webhooks/bitbucket/bad":  http.StatusServiceUnavailable,
-		"/onboard/bad":             http.StatusServiceUnavailable,
-		"/webhooks/bitbucket/good": http.StatusUnauthorized,
-		"/webhooks/bitbucket/none": http.StatusNotFound,
+		"/webhooks/bad":  http.StatusServiceUnavailable,
+		"/onboard/bad":   http.StatusServiceUnavailable,
+		"/webhooks/good": http.StatusUnauthorized,
+		"/webhooks/none": http.StatusNotFound,
 	} {
 		if got := call(a.Handler, http.MethodPost, path); got != want {
 			t.Errorf("POST %s = %d, want %d", path, got, want)
@@ -202,7 +202,7 @@ func TestModelDisabledTeamStillHolds(t *testing.T) {
 	onboard := func(slug, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/onboard/"+slug, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer secret-"+slug)
-		r.Header.Set("X-Bitbucket-Token", "admin-token")
+		r.Header.Set("X-Forge-Token", "admin-token")
 		w := httptest.NewRecorder()
 		a.Handler.ServeHTTP(w, r)
 		return w
@@ -228,7 +228,7 @@ func TestBlockDisabledTeamStillHolds(t *testing.T) {
 	a := newApp(t, cfg, &logBuf{})
 	r := httptest.NewRequest(http.MethodPost, "/onboard/ops", strings.NewReader(`{"action":"onboard","projects":[{"key":"PAY"}]}`))
 	r.Header.Set("Authorization", "Bearer secret-ops")
-	r.Header.Set("X-Bitbucket-Token", "admin-token")
+	r.Header.Set("X-Forge-Token", "admin-token")
 	w := httptest.NewRecorder()
 	a.Handler.ServeHTTP(w, r)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"team":"pay"`) {

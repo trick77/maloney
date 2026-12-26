@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/logging"
 )
@@ -15,7 +16,7 @@ import (
 // mid-character.
 const httpDetailCap = 200
 
-// httpDetail renders a Bitbucket failure as "HTTP <status>: <capped body>".
+// httpDetail renders a failure of the forge as "HTTP <status>: <capped body>".
 func httpDetail(err error) string {
 	var se *forge.StatusError
 	if !errors.As(err, &se) {
@@ -58,21 +59,21 @@ func (o *Onboarder) Status(ctx context.Context, target Target) (StatusRow, error
 	}
 
 	var webhook string
-	hooks, err := o.admin.ListWebhooks(ctx, target.Project, target.Repo)
+	hooks, err := o.admin.Hooks(ctx, target.Project, target.Repo)
 	switch {
 	case err != nil && forge.Status(err) != 0:
 		webhook = fmt.Sprintf("HTTP %d", forge.Status(err))
 	case err != nil:
 		webhook = fmt.Sprintf("error: %v", err)
 	default:
-		existing := hookNamed(hooks, o.opts.WebhookName)
+		existing := o.findHook(hooks)
 		switch {
 		case existing == nil:
 			webhook = "missing"
 		case !o.isOurs(existing):
 			webhook = "foreign: " + hookURL(existing)
 		default:
-			if diff := o.diffWebhook(existing); len(diff) == 0 {
+			if diff := o.drift(existing); len(diff) == 0 {
 				webhook = "ok"
 			} else {
 				webhook = "stale: " + strings.Join(diff, "; ")
@@ -123,22 +124,32 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 	var notes []string
 	bot := o.bot.BotUsername()
 	if !claim.BotCanWrite {
+		// The forge's own word for the permission comes back with the grant.
+		label := botPermission(o.team, target)
 		if !o.opts.GrantBot {
 			return TargetResult{target, "skipped", fmt.Sprintf(
-				"%s cannot write to it; grant %s %s in Bitbucket or run grant-bot",
-				bot, bot, target.BotPermission()), []string{}}, nil
+				"%s cannot write to it; grant %s %s on the forge or run grant-bot", bot, bot, label), []string{}}, nil
 		}
 		if !o.opts.DryRun {
-			if err := o.admin.GrantUserPermission(ctx, target.Project, target.Repo, bot, target.BotPermission()); err != nil {
+			granted, err := o.admin.GrantWrite(ctx, target.Project, target.Repo, bot)
+			if err != nil {
 				if forge.Status(err) != 0 {
-					return failed(target, fmt.Sprintf(
-						"grant %s to %s: %s", target.BotPermission(), bot, httpDetail(err))), nil
+					return failed(target, fmt.Sprintf("grant %s to %s: %s", label, bot, httpDetail(err))), nil
 				}
 				return TargetResult{}, err
 			}
-			o.log.InfoContext(ctx, "bot_granted", "target", target.Key(), "bot", bot, "permission", target.BotPermission())
+			label = granted
+			o.log.InfoContext(ctx, "bot_granted", "target", target.Key(), "bot", bot, "permission", label)
+			if !target.IsProject() {
+				if err := o.bot.AcceptAccess(ctx, target.Project, target.Repo); err != nil {
+					if forge.Status(err) != 0 {
+						return failed(target, fmt.Sprintf("accept %s as %s: %s", label, bot, httpDetail(err))), nil
+					}
+					return TargetResult{}, err
+				}
+			}
 		}
-		notes = append(notes, fmt.Sprintf("%s granted %s", bot, target.BotPermission()))
+		notes = append(notes, fmt.Sprintf("%s granted %s", bot, label))
 	}
 
 	webhookID, diff, err := o.UpsertWebhook(ctx, target)
@@ -183,17 +194,20 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 // Remove deletes this instance's webhook from the target. A no-op if absent,
 // and a foreign hook is left alone.
 func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, error) {
-	hooks, err := o.admin.ListWebhooks(ctx, target.Project, target.Repo)
+	hooks, err := o.admin.Hooks(ctx, target.Project, target.Repo)
 	if err != nil {
 		if forge.Status(err) != 0 {
 			return failed(target, "list webhooks "+httpDetail(err)), nil
 		}
 		return failed(target, fmt.Sprintf("list webhooks: %v", err)), nil
 	}
-	existing := hookNamed(hooks, o.opts.WebhookName)
+	existing := o.findHook(hooks)
 	if existing == nil {
-		return TargetResult{target, "skipped",
-			fmt.Sprintf("no %s webhook found", quoted(o.opts.WebhookName)), []string{}}, nil
+		detail := fmt.Sprintf("no %s webhook found", quoted(o.opts.WebhookName))
+		if o.team.Forge.Kind == config.KindGitHub { // its hooks have no name
+			detail = "no webhook of this instance found"
+		}
+		return TargetResult{target, "skipped", detail, []string{}}, nil
 	}
 	if !o.isOurs(existing) {
 		return TargetResult{target, "skipped", fmt.Sprintf(
@@ -208,7 +222,7 @@ func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, er
 		return TargetResult{target, "ok",
 			fmt.Sprintf("dry-run: would remove webhook id=%d", webhookID), []string{}}, nil
 	}
-	if err := o.admin.DeleteWebhook(ctx, target.Project, target.Repo, webhookID); err != nil {
+	if err := o.admin.DeleteHook(ctx, target.Project, target.Repo, webhookID); err != nil {
 		if forge.Status(err) != 0 {
 			return failed(target, "delete webhook "+httpDetail(err)), nil
 		}
@@ -223,7 +237,7 @@ func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, er
 // otherwise), the rendered table and whether the result is healthy.
 //
 // Run is sequential: a whole project's repos can be onboarded in one request
-// and Bitbucket sees one write at a time.
+// and the forge sees one write at a time.
 func Run(ctx context.Context, o *Onboarder, action Action, targets []Target) (rows []StatusRow, results []TargetResult, text string, healthy bool) {
 	if action == ActionStatus {
 		rows = make([]StatusRow, 0, len(targets))

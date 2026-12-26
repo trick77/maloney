@@ -155,9 +155,9 @@ func TestUpstreamErrorMessage(t *testing.T) {
 		want string
 	}{
 		{&UpstreamError{Target: "PROJ", Status: 500, Err: statusErr(500, "boom")},
-			"Bitbucket answered HTTP 500 on PROJ"},
+			"the forge answered HTTP 500 on PROJ"},
 		{&UpstreamError{Target: "PROJ", Status: 0, Err: inner},
-			"Bitbucket unreachable on PROJ: dial tcp: no route to host"},
+			"the forge is unreachable on PROJ: dial tcp: no route to host"},
 	}
 	for _, c := range cases {
 		if got := c.err.Error(); got != c.want {

@@ -1,5 +1,5 @@
-// Package api is the team-facing HTTP surface: onboarding a team's Bitbucket
-// projects onto this instance.
+// Package api is the team-facing HTTP surface: onboarding a team's projects
+// and repos onto this instance.
 package api
 
 import (
@@ -10,14 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/secret"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/onboarding"
 )
 
@@ -28,49 +27,15 @@ const OnboardRoute = "POST /onboard/{team}"
 // an authenticated caller is still no reason to read without a bound.
 const maxBodyBytes = 1 << 20
 
-// Bitbucket is a team's client on its bot account as onboarding uses it: the
+// tokenHeader carries the caller's own token on the team's forge.
+const tokenHeader = "X-Forge-Token"
+
+// Forge is a team's client on its bot account as onboarding uses it: the
 // bot's reachability proof, and a copy on the caller's own token for the
 // admin calls.
-type Bitbucket interface {
+type Forge interface {
 	onboarding.BotClient
-	WithToken(token string) onboarding.AdminClient
-}
-
-// BitbucketFactory builds the client for team's bot account.
-type BitbucketFactory func(team *config.Team) (Bitbucket, error)
-
-// BitbucketClients is the production factory: bitbucket.New on the team's
-// account, logging through log. One client per team, built on first use and
-// kept: each holds its own transport and connection pool, which a client per
-// request would leak. The teams are fixed for the process's life.
-func BitbucketClients(log *slog.Logger) BitbucketFactory {
-	var mu sync.Mutex
-	clients := map[string]Bitbucket{}
-	return func(team *config.Team) (Bitbucket, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if c, ok := clients[team.Slug]; ok {
-			return c, nil
-		}
-		c, err := bitbucket.New(team.Slug, team.Forge, log)
-		if err != nil {
-			return nil, err
-		}
-		clients[team.Slug] = Wrap(c)
-		return clients[team.Slug], nil
-	}
-}
-
-// Wrap is c as onboarding's Bitbucket, for a caller that keeps its own
-// client per team and shares it with the other packages.
-func Wrap(c *bitbucket.Client) Bitbucket { return bitbucketClient{c} }
-
-// bitbucketClient adapts *bitbucket.Client, whose WithToken returns its own
-// concrete type, to Bitbucket.
-type bitbucketClient struct{ *bitbucket.Client }
-
-func (c bitbucketClient) WithToken(token string) onboarding.AdminClient {
-	return c.Client.WithToken(token)
+	WithToken(token string) forge.Admin
 }
 
 // OnboardDeps is what Onboard needs.
@@ -85,11 +50,13 @@ type OnboardDeps struct {
 	// failed validation still hold (config.Config.Held). nil is Teams. A
 	// team here but not in Teams is never served itself.
 	Holders []*config.Team
-	// PublicURL is how Bitbucket reaches this instance; "" answers 503.
+	// PublicURL is how the forge reaches this instance; "" answers 503.
 	PublicURL string
-	Bitbucket BitbucketFactory
-	Claims    onboarding.ClaimStore
-	Log       *slog.Logger
+	// Forge is the client on team's bot account. It is asked per request, so
+	// it keeps one client per team: each holds its own connection pool.
+	Forge  func(team *config.Team) (Forge, error)
+	Claims onboarding.ClaimStore
+	Log    *slog.Logger
 }
 
 // onboardRequest is the body. Decoded strictly: an unknown field is refused
@@ -145,10 +112,10 @@ var validActions = map[string]bool{"status": true, "onboard": true, "grant-bot":
 // body claim them first (or, with remove, give them up along with the
 // team's scan data on them).
 //
-// Authenticated by the team's webhook secret as a bearer token. The
-// Bitbucket calls run on the caller's own token (X-Bitbucket-Token), used
-// for this request and dropped: a claim needs project admin on the target,
-// proven with that token.
+// Authenticated by the team's webhook secret as a bearer token. The admin
+// calls to the forge run on the caller's own token (X-Forge-Token), used for
+// this request and dropped: a claim needs admin on the target, proven with
+// that token.
 func Onboard(d OnboardDeps) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
@@ -213,7 +180,7 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 	var scopes []config.ProjectScope
 	if body.Projects != nil {
 		var err error
-		if scopes, err = scopesOf(*body.Projects); err != nil {
+		if scopes, err = scopesOf(team.Forge, *body.Projects); err != nil {
 			code := http.StatusUnprocessableEntity
 			var fe *formatError
 			if errors.As(err, &fe) {
@@ -224,17 +191,17 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The caller's own Bitbucket token, for this request only. Never logged,
-	// never stored: it proves itself per target.
-	token := strings.TrimSpace(r.Header.Get("X-Bitbucket-Token"))
+	// The caller's own token on the forge, for this request only. Never
+	// logged, never stored: it proves itself per target.
+	token := strings.TrimSpace(r.Header.Get(tokenHeader))
 	if token == "" {
 		httpx.WriteError(w, http.StatusUnauthorized,
-			"X-Bitbucket-Token: <your Bitbucket HTTP access token with project admin> required")
+			tokenHeader+": <your own access token with admin on the target> required")
 		return
 	}
-	bot, err := d.Bitbucket(team)
+	bot, err := d.Forge(team)
 	if err != nil {
-		httpx.ServerError(w, r, fmt.Errorf("onboard: bitbucket client: %w", err), "Internal Server Error")
+		httpx.ServerError(w, r, fmt.Errorf("onboard: forge client: %w", err), "Internal Server Error")
 		return
 	}
 
@@ -338,26 +305,36 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, into any) bool {
 	return true
 }
 
-// formatError is a project key or repo slug that is no Bitbucket name: a
-// 400, naming the field and not the value.
+// formatError is a project key or repo slug that is no name on the team's
+// forge: a 400, naming the field and not the value.
 type formatError struct{ msg string }
 
 func (e *formatError) Error() string { return e.msg }
 
+// formats describe a project key and a repo slug on f in an error.
+func formats(f config.Forge) (project, repo string) {
+	if f.Kind == config.KindGitHub {
+		return "not an owner name (a letter or digit, then letters, digits or -; at most 39)",
+			"not a repository name (letters, digits, ., _ or -; at most 100)"
+	}
+	return config.ProjectKeyFormat, config.RepoSlugFormat
+}
+
 // scopesOf applies the project-scope rules to the JSON path: the key is
 // trimmed and required, each repo is trimmed, blanks are dropped, and a
-// present-but-empty repos list is refused. Keys and slugs must be Bitbucket
-// names (config.ValidProjectKey, config.ValidRepoSlug): they become URL path
-// segments and claims.
-func scopesOf(in []projectScopeView) ([]config.ProjectScope, error) {
+// present-but-empty repos list is refused. Keys and slugs must be names on
+// the team's forge (ValidProject, ValidRepo): they become URL path segments
+// and claims.
+func scopesOf(f config.Forge, in []projectScopeView) ([]config.ProjectScope, error) {
+	projectFormat, repoFormat := formats(f)
 	out := make([]config.ProjectScope, 0, len(in))
 	for i, p := range in {
 		key := strings.TrimSpace(p.Key)
 		if key == "" {
 			return nil, errors.New("projects[].key must not be empty")
 		}
-		if !config.ValidProjectKey(key) {
-			return nil, &formatError{fmt.Sprintf("projects[%d].key: %s", i, config.ProjectKeyFormat)}
+		if !f.ValidProject(key) {
+			return nil, &formatError{fmt.Sprintf("projects[%d].key: %s", i, projectFormat)}
 		}
 		scope := config.ProjectScope{Key: key}
 		if p.Repos != nil {
@@ -366,8 +343,8 @@ func scopesOf(in []projectScopeView) ([]config.ProjectScope, error) {
 				if repo = strings.TrimSpace(repo); repo == "" {
 					continue
 				}
-				if !config.ValidRepoSlug(repo) {
-					return nil, &formatError{fmt.Sprintf("projects[%d].repos[%d]: %s", i, j, config.RepoSlugFormat)}
+				if !f.ValidRepo(repo) {
+					return nil, &formatError{fmt.Sprintf("projects[%d].repos[%d]: %s", i, j, repoFormat)}
 				}
 				repos = append(repos, repo)
 			}
@@ -386,6 +363,7 @@ func scopesOf(in []projectScopeView) ([]config.ProjectScope, error) {
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *onboarding.UnknownTarget
 	var noClaim *onboarding.NoClaim
+	var project *onboarding.ProjectTarget
 	var upstream *onboarding.UpstreamError
 	var conflict *onboarding.ClaimConflict
 	switch {
@@ -393,6 +371,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteError(w, http.StatusBadRequest, unknown.Error())
 	case errors.As(err, &noClaim):
 		httpx.WriteError(w, http.StatusBadRequest, noClaim.Error())
+	case errors.As(err, &project):
+		httpx.WriteError(w, http.StatusBadRequest, project.Error())
 	case errors.As(err, &upstream):
 		httpx.WriteError(w, http.StatusBadGateway, upstream.Error())
 	case errors.As(err, &conflict):

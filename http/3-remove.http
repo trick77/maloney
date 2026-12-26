@@ -2,13 +2,14 @@
 # http-client.env.json.example to http-client.env.json (gitignored), fill in host, team, secret and token there; do not
 # commit secret or token.
 #   {{secret}}  the team's webhook secret (from the maloney admin): authenticates every call
-#   {{token}}   your own Bitbucket HTTP access token with project admin, NOT the team bot's token (it has no admin)
+#   {{token}}   your own access token with admin on the targets, NOT the team bot's token (it has no admin)
+# On GitHub every target is a repository, OWNER/repo: the owner is the key, and repos is required.
 
 ### Give a claimed repo up: hook, claim and the team's scan data on it go. Count first.
 ### A project in the team's teams.yaml block is the maloney admin's to drop, not this call's.
 POST {{host}}/onboard/{{team}}
 Authorization: Bearer {{secret}}
-X-Bitbucket-Token: {{token}}
+X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {
@@ -20,7 +21,7 @@ Content-Type: application/json
 ### ... then for real
 POST {{host}}/onboard/{{team}}
 Authorization: Bearer {{secret}}
-X-Bitbucket-Token: {{token}}
+X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {
@@ -31,7 +32,7 @@ Content-Type: application/json
 ### Remove the hooks only (claims and data stay)
 POST {{host}}/onboard/{{team}}
 Authorization: Bearer {{secret}}
-X-Bitbucket-Token: {{token}}
+X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {"action": "remove"}

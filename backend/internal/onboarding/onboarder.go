@@ -2,15 +2,13 @@ package onboarding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
-	"sort"
 	"strings"
 	"sync"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/logging"
@@ -18,7 +16,7 @@ import (
 
 // repoHookConcurrency bounds the per-repo webhook listings in flight. One
 // listing per repo and a project has dozens, so a few at a time keeps the
-// request short without hammering Bitbucket.
+// request short without hammering the forge.
 const repoHookConcurrency = 4
 
 // Options are the knobs the caller sets per request. The zero value is the
@@ -47,6 +45,7 @@ type Onboarder struct {
 	// instanceURL is webhookURL up to the last WebhookPath. Hooks are matched
 	// by name AND instance: a hook named `maloney` that points at another
 	// instance (intg next to prod) is reported, never pruned or rewritten.
+	// Hooks without a name are matched by instance alone.
 	instanceURL string
 }
 
@@ -82,7 +81,7 @@ func instanceURL(webhookURL string) string {
 // the bot can WRITE to it.
 //
 // Write, not read: the bot pushes a branch and opens the report PR, and
-// grant-bot grants PROJECT_WRITE / REPO_WRITE for exactly that reason.
+// grant-bot grants write access for exactly that reason.
 // Proving the bot can GET the repository proves nothing about that.
 //
 // Both checks run. Reaching the target at all is the bot's own token
@@ -113,14 +112,14 @@ func (o *Onboarder) claim(ctx context.Context, target Target) Claim {
 		return Claim{Owned: true, Kind: kind}
 	}
 
-	perm, err := o.admin.UserPermissionOn(ctx, target.Project, target.Repo, o.bot.BotUsername())
+	access, err := o.admin.Access(ctx, target.Project, target.Repo, o.bot.BotUsername())
 	if err != nil {
 		o.log.InfoContext(ctx, "bot_permission_unreadable", "target", target.Key(), logging.Err(err))
 		return Claim{Owned: true, Kind: kind}
 	}
-	if !perm.CanWrite() {
+	if !access.CanWrite {
 		o.log.InfoContext(ctx, "bot_cannot_write", "target", target.Key(),
-			"permission", string(perm), "needs", target.BotPermission())
+			"permission", access.Label, "needs", botPermission(o.team, target))
 		return Claim{Owned: true, Kind: kind}
 	}
 	return Claim{Owned: true, Kind: kind, BotCanWrite: true}
@@ -128,51 +127,54 @@ func (o *Onboarder) claim(ctx context.Context, target Target) Claim {
 
 // isOurs reports whether a hook belongs to this instance. The trailing slash
 // is load-bearing: without it https://m.example.com.evil/webhooks/... matches
-// https://m.example.com.
-func (o *Onboarder) isOurs(hook map[string]any) bool {
-	url, ok := hook["url"].(string)
-	return ok && strings.HasPrefix(url, o.instanceURL+"/")
+// https://m.example.com. A hook without a name has only its URL to tell it
+// from anything else on this host, so that one must be a webhook route.
+func (o *Onboarder) isOurs(hook *forge.Hook) bool {
+	prefix := o.instanceURL + "/"
+	if hook.Name == "" {
+		prefix = o.instanceURL + WebhookPath
+	}
+	return strings.HasPrefix(hook.URL, prefix)
 }
 
-// hookNamed finds the first hook with that name.
-func hookNamed(hooks []map[string]any, name string) map[string]any {
-	for _, h := range hooks {
-		if n, ok := h["name"].(string); ok && n == name {
+// findHook is the first hook with the wanted name, whichever instance it
+// belongs to. Without one it is a nameless hook of this instance, the one at
+// the team's own URL first; other nameless hooks are nobody's business here.
+func (o *Onboarder) findHook(hooks []forge.Hook) *forge.Hook {
+	var nameless *forge.Hook
+	for i := range hooks {
+		h := &hooks[i]
+		switch {
+		case h.Name == o.opts.WebhookName:
 			return h
+		case h.Name != "" || !o.isOurs(h):
+		case nameless == nil || (h.URL == o.webhookURL && nameless.URL != o.webhookURL):
+			nameless = h
 		}
 	}
-	return nil
+	return nameless
 }
 
-// hookID reads a JSON-decoded id, which arrives as a float64.
-func hookID(hook map[string]any) (int, error) {
-	switch v := hook["id"].(type) {
-	case float64:
-		return int(v), nil
-	case int:
-		return v, nil
+// hookID is the hook's id, an error when the forge sent none that is a
+// number.
+func hookID(hook *forge.Hook) (int, error) {
+	if hook.ID == 0 {
+		return 0, fmt.Errorf("webhook has no numeric id: %v", hook.Raw["id"])
 	}
-	return 0, fmt.Errorf("webhook has no numeric id: %v", hook["id"])
+	return hook.ID, nil
 }
 
 // hookURL is a hook's url for a message; a missing one renders as "None".
-func hookURL(hook map[string]any) string {
-	if u, ok := hook["url"].(string); ok {
-		return u
+func hookURL(hook *forge.Hook) string {
+	if hook.URL == "" {
+		return "None"
 	}
-	return "None"
+	return hook.URL
 }
 
-func (o *Onboarder) buildWebhookBody() bitbucket.Webhook {
-	w := bitbucket.Webhook{
-		Name:                    o.opts.WebhookName,
-		URL:                     o.webhookURL,
-		Active:                  true,
-		Events:                  slices.Clone(WebhookEvents),
-		SSLVerificationRequired: true,
-	}
-	w.Configuration.Secret = o.team.WebhookSecret
-	return w
+// hookSpec is the webhook the team should have.
+func (o *Onboarder) hookSpec() forge.HookSpec {
+	return forge.HookSpec{Name: o.opts.WebhookName, URL: o.webhookURL, Secret: o.team.WebhookSecret}
 }
 
 // quoted renders a string for the messages that carry one: single quotes,
@@ -185,97 +187,10 @@ func quoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `\'`) + "'"
 }
 
-// quotedList renders a string slice as ['a', 'b'], each entry through quoted.
-func quotedList(items []string) string {
-	parts := make([]string, len(items))
-	for i, s := range items {
-		parts[i] = quoted(s)
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
-}
-
-// isTruthy reports whether a JSON-decoded value is non-empty: nil, false, "",
-// 0 and an empty list or map are falsey, everything else truthy. A null must
-// read the same as false in the active/ssl checks.
-func isTruthy(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return t
-	case string:
-		return t != ""
-	case float64:
-		return t != 0
-	case []any:
-		return len(t) > 0
-	case map[string]any:
-		return len(t) > 0
-	}
-	return true
-}
-
-// diffWebhook lists what an existing hook would have to change to match ours.
-// The order is fixed and part of the user-facing text. An empty diff means
-// the hook is up to date. ["create"] is a reserved sentinel, never produced
-// here.
-func (o *Onboarder) diffWebhook(existing map[string]any) []string {
-	diffs := []string{}
-	if u, ok := existing["url"].(string); !ok || u != o.webhookURL {
-		var was string
-		switch {
-		case ok:
-			was = quoted(u)
-		case existing["url"] == nil:
-			was = "None"
-		default:
-			was = fmt.Sprintf("%v", existing["url"])
-		}
-		diffs = append(diffs, fmt.Sprintf("url: %s -> %s", was, quoted(o.webhookURL)))
-	}
-
-	existingEvents := map[string]bool{}
-	if evs, ok := existing["events"].([]any); ok {
-		for _, e := range evs {
-			if s, ok := e.(string); ok {
-				existingEvents[s] = true
-			}
-		}
-	}
-	required := map[string]bool{}
-	for _, e := range WebhookEvents {
-		required[e] = true
-	}
-	var missing, extra []string
-	for e := range required {
-		if !existingEvents[e] {
-			missing = append(missing, e)
-		}
-	}
-	for e := range existingEvents {
-		if !required[e] {
-			extra = append(extra, e)
-		}
-	}
-	if len(missing) > 0 || len(extra) > 0 {
-		sort.Strings(missing)
-		sort.Strings(extra)
-		diffs = append(diffs, fmt.Sprintf("events: missing=%s extra=%s", quotedList(missing), quotedList(extra)))
-	}
-
-	// Absent means true: Bitbucket omits neither, but a hand-made body might.
-	if v, present := existing["active"]; present && !isTruthy(v) {
-		diffs = append(diffs, "active: False -> True")
-	}
-	if v, present := existing["sslVerificationRequired"]; present && !isTruthy(v) {
-		diffs = append(diffs, "sslVerificationRequired: False -> True")
-	}
-	// Bitbucket never returns the stored secret, so only its absence is
-	// visible; a secret-only change needs remove + onboard.
-	if !isTruthy(existing["configuration"]) {
-		diffs = append(diffs, "configuration.secret: (unset) -> (set)")
-	}
-	return diffs
+// drift is what the hook would have to change to match hookSpec, never nil.
+// Empty means it is up to date.
+func (o *Onboarder) drift(hook *forge.Hook) []string {
+	return append([]string{}, o.admin.HookDrift(*hook, o.hookSpec())...)
 }
 
 // -- building blocks -- //
@@ -284,39 +199,38 @@ func (o *Onboarder) diffWebhook(existing map[string]any) []string {
 // id with the diff that was applied. A fresh hook comes back as ["create"];
 // on a dry run its id is -1.
 func (o *Onboarder) UpsertWebhook(ctx context.Context, target Target) (int, []string, error) {
-	hooks, err := o.admin.ListWebhooks(ctx, target.Project, target.Repo)
+	hooks, err := o.admin.Hooks(ctx, target.Project, target.Repo)
 	if err != nil {
 		return 0, nil, err
 	}
-	existing := hookNamed(hooks, o.opts.WebhookName)
+	existing := o.findHook(hooks)
 	if existing != nil && !o.isOurs(existing) {
 		return 0, nil, &ForeignHook{Msg: fmt.Sprintf(
 			"%s hook points at another maloney instance (%s); "+
 				"gone? remove it with that instance first, else use another name",
 			quoted(o.opts.WebhookName), hookURL(existing))}
 	}
-	body := o.buildWebhookBody()
 	if existing == nil {
 		if o.opts.DryRun {
 			return -1, []string{"create"}, nil
 		}
-		created, err := o.admin.CreateWebhook(ctx, target.Project, target.Repo, body)
+		id, err := o.admin.CreateHook(ctx, target.Project, target.Repo, o.hookSpec())
 		if err != nil {
 			return 0, nil, err
 		}
-		o.log.InfoContext(ctx, "webhook_created", "target", target.Key(), "name", o.opts.WebhookName, "id", created.ID)
-		return created.ID, []string{"create"}, nil
+		o.log.InfoContext(ctx, "webhook_created", "target", target.Key(), "name", o.opts.WebhookName, "id", id)
+		return id, []string{"create"}, nil
 	}
 
 	id, err := hookID(existing)
 	if err != nil {
 		return 0, nil, err
 	}
-	diff := o.diffWebhook(existing)
+	diff := o.drift(existing)
 	if len(diff) == 0 || o.opts.DryRun {
 		return id, diff, nil
 	}
-	if _, err := o.admin.UpdateWebhook(ctx, target.Project, target.Repo, id, body); err != nil {
+	if err := o.admin.UpdateHook(ctx, target.Project, target.Repo, id, o.hookSpec()); err != nil {
 		return 0, nil, err
 	}
 	o.log.InfoContext(ctx, "webhook_updated", "target", target.Key(), "id", id, "changes", strings.Join(diff, "; "))
@@ -335,9 +249,13 @@ type StrayHook struct {
 // and are left alone.
 //
 // Both lists come back in the order the repos were listed: a map would
-// randomise the status table and the pruned list.
+// randomise the status table and the pruned list. A forge without a project
+// listing has no project targets, so no stray hooks either.
 func (o *Onboarder) StrayRepoHooks(ctx context.Context, project string) ([]StrayHook, []string, error) {
 	repos, err := o.admin.ListProjectRepos(ctx, project)
+	if errors.Is(err, forge.ErrUnsupported) {
+		return nil, nil, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,7 +266,7 @@ func (o *Onboarder) StrayRepoHooks(ctx context.Context, project string) ([]Stray
 		}
 	}
 
-	found := make([][]map[string]any, len(slugs))
+	found := make([][]forge.Hook, len(slugs))
 	errs := make([]error, len(slugs))
 	sem := make(chan struct{}, repoHookConcurrency)
 	var wg sync.WaitGroup
@@ -356,7 +274,7 @@ func (o *Onboarder) StrayRepoHooks(ctx context.Context, project string) ([]Stray
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			found[i], errs[i] = o.admin.ListWebhooks(ctx, project, slug)
+			found[i], errs[i] = o.admin.Hooks(ctx, project, slug)
 		})
 	}
 	wg.Wait()
@@ -372,7 +290,7 @@ func (o *Onboarder) StrayRepoHooks(ctx context.Context, project string) ([]Stray
 	var stray []StrayHook
 	var foreign []string
 	for i, slug := range slugs {
-		hook := hookNamed(found[i], o.opts.WebhookName)
+		hook := o.findHook(found[i])
 		if hook == nil {
 			continue
 		}
@@ -404,7 +322,7 @@ func (o *Onboarder) PruneRepoHooks(ctx context.Context, project string) ([]strin
 	pruned := []string{}
 	for _, s := range stray {
 		if !o.opts.DryRun {
-			if err := o.admin.DeleteWebhook(ctx, project, s.Target.Repo, s.ID); err != nil {
+			if err := o.admin.DeleteHook(ctx, project, s.Target.Repo, s.ID); err != nil {
 				return nil, err
 			}
 			o.log.InfoContext(ctx, "stray_repo_hook_deleted", "target", s.Target.Key(), "id", s.ID)
@@ -416,26 +334,27 @@ func (o *Onboarder) PruneRepoHooks(ctx context.Context, project string) ([]strin
 
 // refuseRepoTarget returns why a repo target is refused, or "" when it is
 // not. A repo hook is refused next to a project webhook of this instance:
-// every event would then be delivered twice (see PruneRepoHooks).
+// every event would then be delivered twice (see PruneRepoHooks). A forge
+// without project targets has no such hook to ask for.
 //
 // No project admin on a shared project (401/403) is not a refusal: there is
-// nothing more to check. Any other failure is returned, because a Bitbucket
-// hiccup is not a licence to double-hook.
+// nothing more to check. Any other failure is returned, because a hiccup of
+// the forge is not a licence to double-hook.
 func (o *Onboarder) refuseRepoTarget(ctx context.Context, target Target, claim Claim) (string, error) {
-	if target.IsProject() {
+	if target.IsProject() || !o.team.Forge.WholeProjects() {
 		return "", nil
 	}
 	if claim.Kind == "whole" {
 		return wholeClaimReason(target), nil
 	}
-	hooks, err := o.admin.ListWebhooks(ctx, target.Project, "")
+	hooks, err := o.admin.Hooks(ctx, target.Project, "")
 	if err != nil {
 		if s := forge.Status(err); s == http.StatusUnauthorized || s == http.StatusForbidden {
 			return "", nil
 		}
 		return "", err
 	}
-	projectHook := hookNamed(hooks, o.opts.WebhookName)
+	projectHook := o.findHook(hooks)
 	if projectHook != nil && o.isOurs(projectHook) {
 		id := "None"
 		if n, err := hookID(projectHook); err == nil {

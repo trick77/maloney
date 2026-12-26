@@ -170,18 +170,12 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
 		Teams: served.Teams, Disabled: served.Disabled, Holders: holders, PublicURL: cfg.PublicURL,
 		Claims: claims, Log: log,
-		Bitbucket: func(t *config.Team) (api.Bitbucket, error) {
-			c, err := bb.get(t)
-			if err != nil {
-				return nil, err
-			}
-			return api.Wrap(c), nil
-		},
+		Forge: func(t *config.Team) (api.Forge, error) { return bb.get(t) },
 	}))
 	mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
 		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims, IsMute: report.IsMuteReply,
 		Now: now, Log: log,
-		Bitbucket: func(t *config.Team) (webhook.Replier, error) { return bb.get(t) },
+		Forge: func(t *config.Team) (webhook.Forge, error) { return bb.get(t) },
 	}))
 	page := status.Routes(status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),

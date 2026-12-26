@@ -5,6 +5,7 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // AdminClient is Bitbucket on the team admin's own token: everything that
@@ -20,14 +21,14 @@ type AdminClient interface {
 	// needs admin rights there, which the caller's token has and the bot's
 	// deliberately does not.
 	UserPermissionOn(ctx context.Context, project, repo, username string) (bitbucket.UserPermission, error)
-	ListProjectRepos(ctx context.Context, project string) ([]bitbucket.Repo, error)
+	ListProjectRepos(ctx context.Context, project string) ([]forge.Repo, error)
 }
 
 // BotClient is Bitbucket on the team's bot account, used for one thing only:
 // proving the bot can reach a target at all.
 type BotClient interface {
 	GetProject(ctx context.Context, project string) error
-	RepoInfo(ctx context.Context, project, repo string) (bitbucket.Repo, error)
+	RepoInfo(ctx context.Context, project, repo string) (forge.Repo, error)
 	BotUsername() string
 }
 

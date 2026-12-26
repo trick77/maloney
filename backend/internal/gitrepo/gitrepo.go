@@ -76,8 +76,8 @@ func (c *Client) WithCAFile(path string) *Client {
 
 // remoteEnv is what a command that reaches the remote gets on top of the
 // process environment.
-func (c *Client) remoteEnv(token string) []string {
-	env := bearerEnv(token)
+func (c *Client) remoteEnv(authHeader string) []string {
+	env := headerEnv(authHeader)
 	if c.caFile != "" {
 		env = append(env, "GIT_SSL_CAINFO="+c.caFile)
 	}
@@ -125,8 +125,8 @@ func checkSegment(s string) error {
 	return nil
 }
 
-// checkURL accepts an http(s) URL without userinfo: the token travels in a
-// header, and a URL never holds one.
+// checkURL accepts an http(s) URL without userinfo: the credential travels in
+// a header, and a URL never holds one.
 func checkURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -149,7 +149,8 @@ func checkBranch(b string) error {
 
 // Fetch brings branch at depth 1 into r's bare repository, creating it on
 // first use, and returns the commit the branch is at. A later fetch updates
-// the same repository.
+// the same repository. authHeader is the whole value of the Authorization
+// header git sends ("Bearer x", "Basic y"), "" for none.
 //
 // The directory is measured while git runs: past maxBytes the fetch is
 // killed, the directory removed and ErrTooLarge returned; likewise when it
@@ -163,7 +164,7 @@ func checkBranch(b string) error {
 // into an existing clone still holds the old packs while the new one
 // arrives; when it ends over the bound, the clone is removed and fetched once
 // from scratch, and only that result counts.
-func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch string) (string, error) {
+func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, authHeader, branch string) (string, error) {
 	dir, err := c.dir(r)
 	if err != nil {
 		return "", err
@@ -174,17 +175,17 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch stri
 	if err := checkBranch(branch); err != nil {
 		return "", err
 	}
-	if strings.ContainsAny(token, "\r\n\x00") {
-		return "", errors.New("token holds a line break or NUL")
+	if strings.ContainsAny(authHeader, "\r\n\x00") {
+		return "", errors.New("authorization header holds a line break or NUL")
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
 		return "", fmt.Errorf("create clone directory: %w", err)
 	}
-	env := c.remoteEnv(token)
+	env := c.remoteEnv(authHeader)
 
 	// ls-remote --exit-code exits 2 when nothing matches: the missing branch
 	// told by status, not by git's wording.
-	if _, err := c.run(ctx, "", env, token, "ls-remote", "--exit-code", cloneURL, "refs/heads/"+branch); err != nil {
+	if _, err := c.run(ctx, "", env, authHeader, "ls-remote", "--exit-code", cloneURL, "refs/heads/"+branch); err != nil {
 		if exitCode(err) == 2 {
 			return "", fmt.Errorf("%s: %q: %w", r, branch, ErrBranchNotFound)
 		}
@@ -192,11 +193,11 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch stri
 	}
 
 	_, statErr := os.Stat(filepath.Join(dir, "HEAD"))
-	err = c.fetchInto(ctx, r, dir, env, cloneURL, token, branch)
+	err = c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
 	if statErr == nil && errors.Is(err, ErrTooLarge) {
 		// A refetch measures the old packs beside the new one; fetchInto
 		// removed the clone, so this one starts from init.
-		err = c.fetchInto(ctx, r, dir, env, cloneURL, token, branch)
+		err = c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
 	}
 	if err != nil {
 		return "", err
@@ -206,7 +207,7 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, token, branch stri
 
 // fetchInto is one fetch into dir, from init when it holds no repository,
 // pruned and measured once git is done. Any failure removes dir.
-func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string, cloneURL, token, branch string) error {
+func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string, cloneURL, authHeader, branch string) error {
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		// An empty --template: no sample hooks, nothing but the repository.
 		if _, err := c.run(ctx, "", nil, "", "init", "--quiet", "--bare", "--template=",
@@ -218,7 +219,7 @@ func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string
 	fctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stop := c.watch(fctx, dir, cancel)
-	_, err := c.run(fctx, dir, env, token, "fetch", "--quiet", "--depth=1", "--no-tags",
+	_, err := c.run(fctx, dir, env, authHeader, "fetch", "--quiet", "--depth=1", "--no-tags",
 		"--no-recurse-submodules", "--no-write-fetch-head", cloneURL, "+refs/heads/"+branch+":"+headRef)
 	stop()
 	if err != nil {
@@ -405,7 +406,7 @@ func (c *Client) Clones(team string) ([]Repo, error) {
 }
 
 // baseConfig goes in front of every command. Nothing in it is secret, so it
-// can stand in argv: no hooks, no credential helper (the token is the only
+// can stand in argv: no hooks, no credential helper (the header is the only
 // credential), http(s) only, no redirect (the header would follow it to
 // another host), no background maintenance writing under a directory about
 // to be removed, never a submodule.
@@ -456,9 +457,9 @@ func killGroup(cmd *exec.Cmd) error {
 	return nil
 }
 
-// run runs one git command to its end and returns its stdout. secret is
+// run runs one git command to its end and returns its stdout. authHeader is
 // redacted from the error, which quotes git's stderr.
-func (c *Client) run(ctx context.Context, gitDir string, env []string, secret string, args ...string) ([]byte, error) {
+func (c *Client) run(ctx context.Context, gitDir string, env []string, authHeader string, args ...string) ([]byte, error) {
 	cmd := c.command(ctx, gitDir, env, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -469,17 +470,17 @@ func (c *Client) run(ctx context.Context, gitDir string, env []string, secret st
 			return nil, fmt.Errorf("git %s: %w", args[0], ctxErr)
 		}
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err,
-			redact(strings.TrimSpace(stderr.String()), secret))
+			redact(strings.TrimSpace(stderr.String()), authHeader))
 	}
 	return stdout.Bytes(), nil
 }
 
-// bearerEnv hands git the Authorization header through its environment
+// headerEnv hands git the Authorization header through its environment
 // config: an argument shows in the process list, an environment variable
 // only to the same user, and nothing of it is written to the repository.
 // Appended after the process's own GIT_CONFIG_* entries, never over them.
-func bearerEnv(token string) []string {
-	if token == "" {
+func headerEnv(authHeader string) []string {
+	if authHeader == "" {
 		return nil
 	}
 	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
@@ -487,16 +488,20 @@ func bearerEnv(token string) []string {
 	return []string{
 		"GIT_CONFIG_COUNT=" + strconv.Itoa(n+1),
 		"GIT_CONFIG_KEY_" + i + "=http.extraHeader",
-		"GIT_CONFIG_VALUE_" + i + "=Authorization: Bearer " + token,
+		"GIT_CONFIG_VALUE_" + i + "=Authorization: " + authHeader,
 	}
 }
 
-// redact replaces the token wherever git's output quotes it.
-func redact(s, secret string) string {
-	if secret == "" {
-		return s
+// redact replaces the header's value, and its credential (what follows the
+// scheme) on its own, wherever git's output quotes them.
+func redact(s, authHeader string) string {
+	_, credential, _ := strings.Cut(authHeader, " ")
+	for _, secret := range []string{authHeader, credential} {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "REDACTED")
+		}
 	}
-	return strings.ReplaceAll(s, secret, "REDACTED")
+	return s
 }
 
 // exitCode is git's exit status behind a wrapped error, -1 when the error is

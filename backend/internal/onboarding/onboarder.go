@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/logging"
 )
 
@@ -429,7 +430,7 @@ func (o *Onboarder) refuseRepoTarget(ctx context.Context, target Target, claim C
 	}
 	hooks, err := o.admin.ListWebhooks(ctx, target.Project, "")
 	if err != nil {
-		if s := bitbucket.Status(err); s == http.StatusUnauthorized || s == http.StatusForbidden {
+		if s := forge.Status(err); s == http.StatusUnauthorized || s == http.StatusForbidden {
 			return "", nil
 		}
 		return "", err

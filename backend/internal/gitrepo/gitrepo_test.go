@@ -34,7 +34,7 @@ func TestFetch_headListRead(t *testing.T) {
 	ctx := waittest.Context(t)
 
 	// When
-	sha, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, "Bearer "+testToken, "main")
 
 	// Then
 	if err != nil {
@@ -457,7 +457,7 @@ func TestFetch_tokenStaysOutOfArgvFilesAndErrors(t *testing.T) {
 	ctx := waittest.Context(t)
 
 	// When
-	sha, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
+	sha, err := c.Fetch(ctx, testRepo, rem.URL, "Bearer "+testToken, "main")
 	if err != nil {
 		t.Fatalf("Fetch() err = %v", err)
 	}
@@ -491,7 +491,7 @@ func TestFetch_tokenStaysOutOfArgvFilesAndErrors(t *testing.T) {
 
 	// And a refused token: an error, without the token in it.
 	wrong := "wrong-" + testToken
-	if _, err := c.Fetch(ctx, testRepo, rem.URL, wrong, "main"); err == nil || strings.Contains(err.Error(), wrong) {
+	if _, err := c.Fetch(ctx, testRepo, rem.URL, "Bearer "+wrong, "main"); err == nil || strings.Contains(err.Error(), wrong) {
 		t.Errorf("Fetch(wrong token) err = %v, want a failure without the token", err)
 	}
 	if _, err := c.Fetch(ctx, testRepo, rem.URL, "", "main"); err == nil {
@@ -617,7 +617,7 @@ func TestFetch_httpsTrustsTheCAFile(t *testing.T) {
 	// When / Then: without the CA file git refuses the certificate, says
 	// nothing of the token and leaves no clone behind
 	c := newClient(t)
-	_, err := c.Fetch(ctx, testRepo, rem.URL, testToken, "main")
+	_, err := c.Fetch(ctx, testRepo, rem.URL, "Bearer "+testToken, "main")
 	if err == nil {
 		t.Fatal("Fetch() without the CA file err = nil, want a certificate failure")
 	}
@@ -627,33 +627,63 @@ func TestFetch_httpsTrustsTheCAFile(t *testing.T) {
 	assertGone(t, c)
 
 	// When / Then: with it the fetch goes through
-	sha, err := c.WithCAFile(caFile).Fetch(ctx, testRepo, rem.URL, testToken, "main")
+	sha, err := c.WithCAFile(caFile).Fetch(ctx, testRepo, rem.URL, "Bearer "+testToken, "main")
 	if err != nil || sha != want {
 		t.Fatalf("Fetch() with the CA file = %s, %v; want %s", sha, err, want)
 	}
 }
 
-func TestRedact(t *testing.T) {
-	got := redact("fatal: header 'Authorization: Bearer tok123' refused, tok123", "tok123")
-	if strings.Contains(got, "tok123") {
-		t.Errorf("redact() = %q", got)
+func TestFetch_basicHeaderStaysOutOfErrors(t *testing.T) {
+	// Given: a git that fails quoting the header it was handed, whole and the
+	// credential on its own
+	const credential = "eC1hY2Nlc3MtdG9rZW46czNjcmV0"
+	bin := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\necho \"refused '$GIT_CONFIG_VALUE_0'\" >&2\necho \"decoded ${GIT_CONFIG_VALUE_0##* }\" >&2\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if got := redact("as is", ""); got != "as is" {
-		t.Errorf("redact(no secret) = %q", got)
+	c := New(bin, filepath.Join(t.TempDir(), "clones"), 1<<30)
+
+	// When
+	_, err := c.Fetch(waittest.Context(t), testRepo, "https://h/x.git", "Basic "+credential, "main")
+
+	// Then
+	if err == nil {
+		t.Fatal("Fetch() err = nil, want git's failure")
+	}
+	if !strings.Contains(err.Error(), "refused 'Authorization: REDACTED'") || !strings.Contains(err.Error(), "decoded REDACTED") {
+		t.Errorf("Fetch() err = %v, want git's text with the header redacted", err)
+	}
+	if strings.Contains(err.Error(), credential) || strings.Contains(err.Error(), "Basic") {
+		t.Errorf("Fetch() err = %v, holds the header", err)
 	}
 }
 
-func TestBearerEnv_appendsAfterTheProcessEntries(t *testing.T) {
+func TestRedact(t *testing.T) {
+	for _, header := range []string{"Bearer tok123", "Basic tok123", "tok123"} {
+		got := redact("fatal: header 'Authorization: "+header+"' refused, tok123", header)
+		if got != "fatal: header 'Authorization: REDACTED' refused, REDACTED" {
+			t.Errorf("redact(%q) = %q", header, got)
+		}
+	}
+	for _, header := range []string{"", "Bearer "} {
+		if got := redact("as is", header); got != "as is" {
+			t.Errorf("redact(%q) = %q", header, got)
+		}
+	}
+}
+
+func TestHeaderEnv_appendsAfterTheProcessEntries(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "2")
 
-	got := strings.Join(bearerEnv("tok"), "\n")
+	got := strings.Join(headerEnv("Basic tok"), "\n")
 
-	want := "GIT_CONFIG_COUNT=3\nGIT_CONFIG_KEY_2=http.extraHeader\nGIT_CONFIG_VALUE_2=Authorization: Bearer tok"
+	want := "GIT_CONFIG_COUNT=3\nGIT_CONFIG_KEY_2=http.extraHeader\nGIT_CONFIG_VALUE_2=Authorization: Basic tok"
 	if got != want {
-		t.Errorf("bearerEnv() = %q, want %q", got, want)
+		t.Errorf("headerEnv() = %q, want %q", got, want)
 	}
-	if bearerEnv("") != nil {
-		t.Error("bearerEnv(\"\") != nil")
+	if headerEnv("") != nil {
+		t.Error("headerEnv(\"\") != nil")
 	}
 }
 
@@ -689,13 +719,13 @@ func TestRefusesWhatIsNotAPlainSegment(t *testing.T) {
 func TestFetch_refusesBadInput(t *testing.T) {
 	c := New("git-not-run", t.TempDir(), 1)
 	for name, call := range map[string][3]string{
-		"ssh url":       {"ssh://git@h/x.git", "", "main"},
-		"file path":     {"/srv/x.git", "", "main"},
-		"userinfo":      {"https://u:p@h/x.git", "", "main"},
-		"branch colon":  {"https://h/x.git", "", "a:b"},
-		"branch option": {"https://h/x.git", "", "-b"},
-		"empty branch":  {"https://h/x.git", "", ""},
-		"token newline": {"https://h/x.git", "a\nb", "main"},
+		"ssh url":        {"ssh://git@h/x.git", "", "main"},
+		"file path":      {"/srv/x.git", "", "main"},
+		"userinfo":       {"https://u:p@h/x.git", "", "main"},
+		"branch colon":   {"https://h/x.git", "", "a:b"},
+		"branch option":  {"https://h/x.git", "", "-b"},
+		"empty branch":   {"https://h/x.git", "", ""},
+		"header newline": {"https://h/x.git", "a\nb", "main"},
 	} {
 		if _, err := c.Fetch(t.Context(), testRepo, call[0], call[1], call[2]); err == nil {
 			t.Errorf("%s: Fetch() err = nil", name)

@@ -78,6 +78,12 @@ func ValidProjectKey(key string) bool { return projectKeyRE.MatchString(key) }
 // ValidRepoSlug reports whether slug is a repo slug, as ValidProjectKey.
 func ValidRepoSlug(slug string) bool { return repoSlugRE.MatchString(slug) }
 
+// githubOwnerRE and githubRepoRE are GitHub's owner and repository names.
+var (
+	githubOwnerRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	githubRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+)
+
 // DefaultReasoningEffort is a team's reasoning level when its block names
 // none.
 const DefaultReasoningEffort = "high"
@@ -86,8 +92,16 @@ const DefaultReasoningEffort = "high"
 // the log field are all this string.
 var TeamSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// Bitbucket is the server and the account one team's scans run as.
-type Bitbucket struct {
+// The kinds of forge a team can be on.
+const (
+	KindBitbucket = "bitbucket"
+	KindGitHub    = "github"
+)
+
+// Forge is the server and the account one team's scans run as.
+type Forge struct {
+	// Kind is KindBitbucket or KindGitHub; "" counts as KindBitbucket.
+	Kind string
 	// BaseURL has no trailing slash, no userinfo, no query.
 	BaseURL string
 	Token   string
@@ -96,7 +110,29 @@ type Bitbucket struct {
 	Username string
 }
 
-// ProjectScope is a Bitbucket project a team owns, optionally narrowed to
+// ValidProject reports whether key is a project key on f (an owner on
+// GitHub), for the reason ValidProjectKey gives.
+func (f Forge) ValidProject(key string) bool {
+	if f.Kind == KindGitHub {
+		return githubOwnerRE.MatchString(key)
+	}
+	return ValidProjectKey(key)
+}
+
+// ValidRepo reports whether slug is a repository name on f. `.` and `..` are
+// none on GitHub either, and would change the URL path they are put in.
+func (f Forge) ValidRepo(slug string) bool {
+	if f.Kind == KindGitHub {
+		return githubRepoRE.MatchString(slug) && slug != "." && slug != ".."
+	}
+	return ValidRepoSlug(slug)
+}
+
+// WholeProjects reports whether a team on f can hold a whole project; a
+// GitHub team names its repos one by one.
+func (f Forge) WholeProjects() bool { return f.Kind != KindGitHub }
+
+// ProjectScope is a project a team owns on its forge, optionally narrowed to
 // some repos (nil = the whole project). Team.Projects is nil for a team whose
 // block has no projects key: it holds only its claims.
 type ProjectScope struct {
@@ -110,7 +146,7 @@ type Team struct {
 	Projects []ProjectScope
 	// ExcludeRepos are repo slug globs carved out of a whole-project claim.
 	ExcludeRepos  []string
-	Bitbucket     Bitbucket
+	Forge         Forge
 	WebhookSecret string
 	// Model is an llmwire profile id.
 	Model string
@@ -269,7 +305,8 @@ func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 }
 
 // HeldBy is what a block that failed validation still holds, as a Team with
-// only Slug, Projects and Bitbucket.BaseURL set; nil when it holds nothing.
+// only Slug, Projects and Forge's Kind and BaseURL set; nil when it holds
+// nothing.
 // A team disabled for, say, an unset token variable keeps its projects: were
 // they free while it is down, another team could claim them, and once the
 // block is repaired the boot check would refuse the overlap.
@@ -324,7 +361,7 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 	if len(scopes) == 0 {
 		return nil
 	}
-	return &Team{Slug: slug, Projects: scopes, Bitbucket: Bitbucket{BaseURL: base}}
+	return &Team{Slug: slug, Projects: scopes, Forge: Forge{Kind: KindBitbucket, BaseURL: base}}
 }
 
 // checkOverlap refuses two teams claiming the same repo on the same server:
@@ -334,7 +371,7 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 func checkOverlap(teams []*Team) error {
 	for i, a := range teams {
 		for _, b := range teams[i+1:] {
-			if a.Bitbucket.BaseURL != b.Bitbucket.BaseURL {
+			if a.Forge.BaseURL != b.Forge.BaseURL {
 				continue
 			}
 			for _, pa := range a.Projects {
@@ -677,7 +714,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 		Slug:            tb.slug,
 		Projects:        tb.projects,
 		ExcludeRepos:    exclude,
-		Bitbucket:       Bitbucket{BaseURL: base, Token: token, Username: tb.username},
+		Forge:           Forge{Kind: KindBitbucket, BaseURL: base, Token: token, Username: tb.username},
 		WebhookSecret:   webhookSecret,
 		Model:           tb.model,
 		APIKey:          apiKey,

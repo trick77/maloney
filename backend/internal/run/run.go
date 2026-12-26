@@ -22,8 +22,8 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
@@ -31,31 +31,25 @@ import (
 	"github.com/trick77/maloney/internal/tokens"
 )
 
-// Bitbucket is what the runner reads from Bitbucket on the team's bot
-// account; *bitbucket.Client is one.
-type Bitbucket interface {
-	ListProjectRepos(ctx context.Context, project string) ([]bitbucket.Repo, error)
-	RepoInfo(ctx context.Context, project, repo string) (bitbucket.Repo, error)
+// Forge is what the runner reads from a team's forge on its bot account, the
+// part of forge.Client it uses.
+type Forge interface {
+	ListProjectRepos(ctx context.Context, project string) ([]forge.Repo, error)
+	RepoInfo(ctx context.Context, project, repo string) (forge.Repo, error)
 	// DefaultBranch is a ref id (refs/heads/main).
 	DefaultBranch(ctx context.Context, project, repo string) (string, error)
 	BranchHead(ctx context.Context, project, repo, branch string) (commit string, found bool, err error)
 	// ChangedPaths are the paths changed between two commits, either way
 	// round.
 	ChangedPaths(ctx context.Context, project, repo, a, b string) ([]string, error)
+	// GitAuthHeader is what git sends as Authorization. A secret.
+	GitAuthHeader() string
 }
 
-var _ Bitbucket = (*bitbucket.Client)(nil)
+var _ Forge = forge.Client(nil)
 
-// BitbucketFactory builds a team's Bitbucket client, once per scan day.
-type BitbucketFactory func(team *config.Team) (Bitbucket, error)
-
-// BitbucketClients is the production BitbucketFactory: bitbucket.New on the
-// team's account.
-func BitbucketClients(log *slog.Logger) BitbucketFactory {
-	return func(team *config.Team) (Bitbucket, error) {
-		return bitbucket.New(team.Slug, team.Bitbucket, log)
-	}
-}
+// ForgeFactory builds a team's forge client, once per scan day.
+type ForgeFactory func(team *config.Team) (Forge, error)
 
 // ModelFactory builds a team's model client, once per scan day: an
 // *llm.Client on the team's model, reasoning level and key.
@@ -71,7 +65,7 @@ type Reporter interface {
 }
 
 // Settler is a Reporter that can settle a repo's live report PR against
-// Bitbucket (*report.Reporter is one): its row closed when the PR was
+// the forge (*report.Reporter is one): its row closed when the PR was
 // declined, merged or is gone; live reports whether one is left. A Reporter
 // that is no Settler leaves the row to the webhook and the next report.
 type Settler interface {
@@ -79,8 +73,8 @@ type Settler interface {
 }
 
 // Reopener is a Reporter that can find a repo's declined report PR reopened
-// in Bitbucket (*report.Reporter is one), which sends no webhook event for
-// a reopen: the row is recorded open again and reopened is true. A Reporter
+// on the forge (*report.Reporter is one), which may send no webhook event
+// for a reopen: the row is recorded open again and reopened is true. A Reporter
 // that is no Reopener leaves a reopened PR unseen, and the repo's next scan
 // may open a second one beside it.
 type Reopener interface {
@@ -94,9 +88,9 @@ type Deps struct {
 	Teams []*config.Team
 	Scan  config.Scan
 	// Git fetches into and reads the clones (<DataDir>/clones).
-	Git       *gitrepo.Client
-	Bitbucket BitbucketFactory
-	Model     ModelFactory
+	Git   *gitrepo.Client
+	Forge ForgeFactory
+	Model ModelFactory
 	// Reporter is told of every completed scan; nil reports nothing.
 	Reporter Reporter
 	// Log is written with a ctx carrying team= (logging.With); nil discards.
@@ -126,10 +120,10 @@ type Runner struct {
 	judge func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun
 }
 
-// New builds a Runner. DB, Git, Bitbucket and Model are required.
+// New builds a Runner. DB, Git, Forge and Model are required.
 func New(d Deps) (*Runner, error) {
-	if d.DB == nil || d.Git == nil || d.Bitbucket == nil || d.Model == nil {
-		return nil, errors.New("run: DB, Git, Bitbucket and Model are required")
+	if d.DB == nil || d.Git == nil || d.Forge == nil || d.Model == nil {
+		return nil, errors.New("run: DB, Git, Forge and Model are required")
 	}
 	if d.Scan.MaxCallsPerDay < 1 || d.Scan.MaxReposPerDay < 1 || d.Scan.MaxChunksPerRepo < 1 || d.Scan.ChunkTokens < 1 ||
 		d.Scan.MaxNanoUSDPerDay < 1 {

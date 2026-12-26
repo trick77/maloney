@@ -210,7 +210,7 @@ func TestStuckOpeningWithoutPRStartsOver(t *testing.T) {
 	if w := bb.writes(); len(w) < 2 || w[0] != "DeleteBranch "+day || w[1] != "CreateBranch "+day {
 		t.Errorf("writes = %v", w)
 	}
-	old, err := store.PRByBitbucketID(t.Context(), db, "red", "P", "r", *p.PRID)
+	old, err := store.PRByForgeID(t.Context(), db, "red", "P", "r", *p.PRID)
 	if err != nil || old == nil || old.ID != p.ID {
 		t.Errorf("new row by Bitbucket id = %+v, %v", old, err)
 	}
@@ -238,7 +238,7 @@ func TestStuckOpeningWithDeclinedPR(t *testing.T) {
 	if p := livePR(t, db); p != nil {
 		t.Errorf("live = %+v", p)
 	}
-	p, err := store.PRByBitbucketID(t.Context(), db, "red", "P", "r", 9)
+	p, err := store.PRByForgeID(t.Context(), db, "red", "P", "r", 9)
 	if err != nil || p == nil || p.ID != stuck || p.State != store.PRDeclined {
 		t.Errorf("row = %+v, %v", p, err)
 	}
@@ -317,25 +317,6 @@ func TestReviewersRefused(t *testing.T) {
 	}
 	if len(bb.created) != 1 || len(bb.created[0].Reviewers) != 0 {
 		t.Errorf("created = %+v", bb.created)
-	}
-}
-
-func TestClientForKeepsOnePerTeam(t *testing.T) {
-	get := ClientFor(slog.New(slog.DiscardHandler))
-	team := &config.Team{Slug: "red", Bitbucket: config.Bitbucket{BaseURL: "https://bb.test", Token: "t1", Username: "bot"}}
-	a, err := get(team)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := get(team); b != a {
-		t.Error("same settings, new client")
-	}
-	team.Bitbucket.Token = "t2"
-	if c, _ := get(team); c == a {
-		t.Error("new token, old client")
-	}
-	if _, err := get(&config.Team{Slug: "x", Bitbucket: config.Bitbucket{BaseURL: "not a url"}}); err == nil {
-		t.Error("bad URL accepted")
 	}
 }
 

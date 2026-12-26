@@ -221,9 +221,9 @@ func TestClaimAndOnboardSurfacesAStoreConflict(t *testing.T) {
 // What another team's teams.yaml holds on the same server is refused before
 // Bitbucket is asked; the same keys on another server are not a conflict.
 func TestClaimAndOnboardRefusesAnotherTeamsYAML(t *testing.T) {
-	other := &config.Team{Slug: "payments", Bitbucket: config.Bitbucket{BaseURL: server},
+	other := &config.Team{Slug: "payments", Forge: config.Forge{BaseURL: server},
 		Projects: []config.ProjectScope{whole("PAY"), repos("CORE", "ledger")}}
-	elsewhere := &config.Team{Slug: "web", Bitbucket: config.Bitbucket{BaseURL: "https://other.test"},
+	elsewhere := &config.Team{Slug: "web", Forge: config.Forge{BaseURL: "https://other.test"},
 		Projects: []config.ProjectScope{whole("PROJ")}}
 	cases := []struct {
 		scope config.ProjectScope
@@ -718,7 +718,7 @@ func TestYAMLOverlaps(t *testing.T) {
 	other := newTeam(whole("PAY"), repos("CORE", "a"))
 	other.Slug = "other"
 	moved := newTeam(whole("FAR"))
-	moved.Slug, moved.Bitbucket.BaseURL = "moved", "https://elsewhere.test"
+	moved.Slug, moved.Forge.BaseURL = "moved", "https://elsewhere.test"
 	claims := []StoredClaim{
 		{Team: team, Server: server, Project: "OWN"},
 		{Team: team, Server: server, Project: "pay", Repo: "r1"},

@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // These pin the endpoint shapes the scan assumes of Bitbucket DC (see the
@@ -54,7 +56,9 @@ func TestPathsEscapeKeyAndSlug(t *testing.T) {
 			"/rest/api/1.0" + repo + "/browse/dir/a%20b%3F.md"},
 		{"DefaultReviewers", func(c *Client) { _, _ = c.DefaultReviewers(ctx, key, slug, 1, "feat/x", "main") },
 			"/rest/default-reviewers/1.0" + repo + "/reviewers"},
-		{"CreatePR", func(c *Client) { _, _ = c.CreatePR(ctx, key, slug, NewPR{FromBranch: "feat/x", ToBranch: "main"}) },
+		{"CreatePR", func(c *Client) {
+			_, _ = c.CreatePR(ctx, key, slug, forge.NewPR{FromBranch: "feat/x", ToBranch: "main"})
+		},
 			"/rest/api/1.0" + repo + "/pull-requests"},
 		{"PRState", func(c *Client) { _, _ = c.PRState(ctx, key, slug, 7) }, "/rest/api/1.0" + repo + "/pull-requests/7"},
 		{"PRByBranch", func(c *Client) { _, _, _, _ = c.PRByBranch(ctx, key, slug, "feat/x") }, "/rest/api/1.0" + repo + "/pull-requests"},
@@ -97,7 +101,7 @@ func TestListProjectReposPagesAndFlagsArchived(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Repo{
+	want := []forge.Repo{
 		{ID: 1, Slug: "api", Project: "PROJ", CloneURL: "https://bb.example/scm/proj/api.git"},
 		{ID: 2, Slug: "old", Project: "PROJ", Archived: true},
 	}
@@ -120,7 +124,7 @@ func TestRepoInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (Repo{ID: 7, Slug: "api", Project: "PROJ", Archived: true}) {
+	if got != (forge.Repo{ID: 7, Slug: "api", Project: "PROJ", Archived: true}) {
 		t.Errorf("repo = %+v", got)
 	}
 	wantCall(t, f.last(), http.MethodGet, "/rest/api/1.0/projects/PROJ/repos/api")
@@ -149,11 +153,11 @@ func TestCloneURLTakesTheHTTPCloneLink(t *testing.T) {
 		t.Fatalf("CloneURL = %q, %v", got, err)
 	}
 	for _, repo := range []string{"noclone", "badlink"} {
-		if _, err := c.CloneURL(context.Background(), "P", repo); !errors.Is(err, ErrNoHTTPClone) {
+		if _, err := c.CloneURL(context.Background(), "P", repo); !errors.Is(err, forge.ErrNoHTTPClone) {
 			t.Errorf("%s: err = %v, want ErrNoHTTPClone", repo, err)
 		}
 	}
-	if _, err := c.CloneURL(context.Background(), "P", "gone"); Status(err) != http.StatusNotFound {
+	if _, err := c.CloneURL(context.Background(), "P", "gone"); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("gone: err = %v, want the 404", err)
 	}
 }
@@ -367,7 +371,7 @@ func TestEditFileRefusals(t *testing.T) {
 	} {
 		c, _ := editServer(t, tc.status, tc.body)
 		_, err := c.EditFile(context.Background(), "P", "r", "b", "a.go", "s", "m", []byte("x"))
-		if err == nil || Status(err) != tc.want {
+		if err == nil || forge.Status(err) != tc.want {
 			t.Errorf("%d %s: err = %v, want a failure with status %d", tc.status, tc.body, err, tc.want)
 		}
 	}
@@ -411,7 +415,7 @@ func TestCreatePR(t *testing.T) {
 	}
 	t.Run("with reviewers", func(t *testing.T) {
 		f, c := newFake(t, jsonReply(201, `{"id":12,"state":"OPEN"}`))
-		id, err := c.CreatePR(context.Background(), "PROJ", "api", NewPR{
+		id, err := c.CreatePR(context.Background(), "PROJ", "api", forge.NewPR{
 			Title: "t", Description: "d", FromBranch: "scan", ToBranch: "main", Reviewers: []string{"alice", "carol"},
 		})
 		if err != nil || id != 12 {
@@ -432,7 +436,7 @@ func TestCreatePR(t *testing.T) {
 	})
 	t.Run("without reviewers", func(t *testing.T) {
 		f, c := newFake(t, jsonReply(201, `{"id":13}`))
-		if _, err := c.CreatePR(context.Background(), "PROJ", "api", NewPR{Title: "t", FromBranch: "scan", ToBranch: "main"}); err != nil {
+		if _, err := c.CreatePR(context.Background(), "PROJ", "api", forge.NewPR{Title: "t", FromBranch: "scan", ToBranch: "main"}); err != nil {
 			t.Fatal(err)
 		}
 		if r, ok := f.last().Body["reviewers"]; ok {
@@ -441,7 +445,7 @@ func TestCreatePR(t *testing.T) {
 	})
 	t.Run("no id", func(t *testing.T) {
 		_, c := newFake(t, jsonReply(201, `{}`))
-		if _, err := c.CreatePR(context.Background(), "PROJ", "api", NewPR{Title: "t", FromBranch: "scan", ToBranch: "main"}); err == nil {
+		if _, err := c.CreatePR(context.Background(), "PROJ", "api", forge.NewPR{Title: "t", FromBranch: "scan", ToBranch: "main"}); err == nil {
 			t.Error("an answer without a PR id must fail")
 		}
 	})
@@ -518,8 +522,21 @@ func TestReplyToComment(t *testing.T) {
 func TestReplyToResolvedThread(t *testing.T) {
 	_, c := newFake(t, jsonReply(400, `{"errors":[{"message":"Reply cannot be made to resolved thread."}]}`))
 	_, err := c.ReplyToComment(context.Background(), "PROJ", "r", 1, 42, "x")
-	if !ThreadResolved(err) {
-		t.Errorf("err = %v, want ThreadResolved", err)
+	if !errors.Is(err, forge.ErrThreadResolved) || forge.Status(err) != http.StatusBadRequest {
+		t.Errorf("err = %v, want ErrThreadResolved over the 400", err)
+	}
+
+	_, c = newFake(t, jsonReply(400, `{"errors":[{"message":"bad"}]}`))
+	_, err = c.ReplyToComment(context.Background(), "PROJ", "r", 1, 42, "x")
+	if errors.Is(err, forge.ErrThreadResolved) || forge.Status(err) != http.StatusBadRequest {
+		t.Errorf("err = %v, want a plain 400", err)
+	}
+}
+
+func TestAcceptAccessAsksNothing(t *testing.T) {
+	f, c := newFake(t, jsonReply(500, `{}`))
+	if err := c.AcceptAccess(context.Background(), "PROJ", "r"); err != nil || f.calls() != 0 {
+		t.Errorf("AcceptAccess = %v after %d requests, want nil after none", err, f.calls())
 	}
 }
 
@@ -555,7 +572,7 @@ func TestCallsSurfaceStatus(t *testing.T) {
 			return err
 		},
 		"CreatePR": func(c *Client) error {
-			_, err := c.CreatePR(ctx, "P", "r", NewPR{FromBranch: "b", ToBranch: "main"})
+			_, err := c.CreatePR(ctx, "P", "r", forge.NewPR{FromBranch: "b", ToBranch: "main"})
 			return err
 		},
 		"PRState":        func(c *Client) error { _, err := c.PRState(ctx, "P", "r", 1); return err },
@@ -567,7 +584,7 @@ func TestCallsSurfaceStatus(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		_, c := newFake(t, jsonReply(status, `{"errors":[{"message":"no"}]}`))
 		for name, call := range calls {
-			if err := call(c); Status(err) != status {
+			if err := call(c); forge.Status(err) != status {
 				t.Errorf("%s on %d: err = %v", name, status, err)
 			}
 		}

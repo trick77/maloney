@@ -279,8 +279,8 @@ func TestLoad(t *testing.T) {
 		p.WebhookSecret != "h1" || p.APIKey != "k1" || p.ReasoningEffort != "medium" {
 		t.Errorf("payments = %+v", p)
 	}
-	if p.Bitbucket != (Bitbucket{BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
-		t.Errorf("bitbucket = %+v", p.Bitbucket)
+	if p.Forge != (Forge{Kind: KindBitbucket, BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
+		t.Errorf("forge = %+v", p.Forge)
 	}
 	if len(p.Projects) != 2 || p.Projects[0].Key != "PAY" || p.Projects[0].Repos != nil ||
 		strings.Join(p.Projects[1].Repos, ",") != "ledger,billing" {
@@ -466,7 +466,7 @@ func TestLoadKeepsWhatADisabledBlockHolds(t *testing.T) {
 	}
 	h := c.Held[0]
 	want := []ProjectScope{{Key: "PAY"}, {Key: "CORE", Repos: []string{"ledger"}}}
-	if h.Slug != "pay" || h.Bitbucket != (Bitbucket{BaseURL: "https://bitbucket.example.com"}) ||
+	if h.Slug != "pay" || h.Forge != (Forge{Kind: KindBitbucket, BaseURL: "https://bitbucket.example.com"}) ||
 		!reflect.DeepEqual(h.Projects, want) {
 		t.Errorf("held = %+v, projects %+v", h, h.Projects)
 	}
@@ -672,6 +672,53 @@ func TestValidNames(t *testing.T) {
 		if ValidRepoSlug(s) {
 			t.Errorf("slug %q accepted", s)
 		}
+	}
+}
+
+func TestForgeNames(t *testing.T) {
+	bb, gh := Forge{Kind: KindBitbucket}, Forge{Kind: KindGitHub}
+	for _, tc := range []struct {
+		what string
+		f    Forge
+		name string
+		want bool
+	}{
+		{"project", bb, "PAY_2", true},
+		{"project", bb, "octo-org", false},
+		{"project", Forge{}, "PAY_2", true},
+		{"project", Forge{}, "octo-org", false},
+		{"project", gh, "octo-org", true},
+		{"project", gh, "1st", true},
+		{"project", gh, strings.Repeat("a", 39), true},
+		{"project", gh, strings.Repeat("a", 40), false},
+		{"project", gh, "", false},
+		{"project", gh, "-octo", false},
+		{"project", gh, "PAY_2", false},
+		{"project", gh, "a/b", false},
+		{"project", gh, "..", false},
+		{"repo", bb, "my.repo-1_x", true},
+		{"repo", bb, ".github", false},
+		{"repo", Forge{}, ".github", false},
+		{"repo", gh, ".github", true},
+		{"repo", gh, "my.repo-1_x", true},
+		{"repo", gh, strings.Repeat("a", 100), true},
+		{"repo", gh, strings.Repeat("a", 101), false},
+		{"repo", gh, "", false},
+		{"repo", gh, ".", false},
+		{"repo", gh, "..", false},
+		{"repo", gh, "a/b", false},
+		{"repo", gh, "a b", false},
+	} {
+		valid := tc.f.ValidProject
+		if tc.what == "repo" {
+			valid = tc.f.ValidRepo
+		}
+		if got := valid(tc.name); got != tc.want {
+			t.Errorf("kind %q: %s %q valid = %v, want %v", tc.f.Kind, tc.what, tc.name, got, tc.want)
+		}
+	}
+	if !bb.WholeProjects() || !(Forge{}).WholeProjects() || gh.WholeProjects() {
+		t.Error("whole projects are Bitbucket's alone")
 	}
 }
 

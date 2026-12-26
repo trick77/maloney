@@ -18,6 +18,7 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/onboarding"
 )
 
@@ -39,8 +40,8 @@ type fakeBB struct {
 }
 
 func (f *fakeBB) GetProject(context.Context, string) error { return nil }
-func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
-	return bitbucket.Repo{Project: project, Slug: repo}, nil
+func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
+	return forge.Repo{Project: project, Slug: repo}, nil
 }
 func (f *fakeBB) BotUsername() string { return testBot }
 
@@ -80,7 +81,7 @@ func (f *fakeBB) UserPermissionOn(_ context.Context, _, repo, _ string) (bitbuck
 	}
 	return "REPO_WRITE", nil
 }
-func (f *fakeBB) ListProjectRepos(context.Context, string) ([]bitbucket.Repo, error) { return nil, nil }
+func (f *fakeBB) ListProjectRepos(context.Context, string) ([]forge.Repo, error) { return nil, nil }
 
 // memClaims is an in-memory claim store: claims per team, every claim of
 // another team a conflict.
@@ -141,7 +142,7 @@ func (m *memClaims) CountScans(context.Context, string, string, string) (int, er
 func testTeam(scopes ...config.ProjectScope) *config.Team {
 	return &config.Team{
 		Slug: testSlug, WebhookSecret: testSecret, Projects: scopes,
-		Bitbucket: config.Bitbucket{BaseURL: testServer, Token: "bot-token", Username: testBot},
+		Forge: config.Forge{BaseURL: testServer, Token: "bot-token", Username: testBot},
 	}
 }
 
@@ -315,7 +316,7 @@ func TestOnboardUsesTheCallersTokenForAdminCalls(t *testing.T) {
 // the whole request aborts with a 502 rather than recording one failed row.
 func TestOnboardUpstreamFailureIs502(t *testing.T) {
 	h := newHarness(t)
-	h.bb.listErr = &bitbucket.StatusError{Status: http.StatusInternalServerError}
+	h.bb.listErr = &forge.StatusError{Status: http.StatusInternalServerError}
 	w := h.onboard(t, `{"action":"onboard","projects":[{"key":"NEW"}]}`)
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502 (body %s)", w.Code, w.Body.String())
@@ -422,7 +423,7 @@ func TestOnboardDryRunClaimsNothing(t *testing.T) {
 // 502, and nothing is claimed.
 func TestOnboardNoAdminIsAFailedRowNotAnError(t *testing.T) {
 	h := newHarness(t)
-	h.bb.listErr = &bitbucket.StatusError{Status: http.StatusForbidden}
+	h.bb.listErr = &forge.StatusError{Status: http.StatusForbidden}
 	w := h.onboard(t, `{"action":"onboard","projects":[{"key":"NEW"}]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body %s)", w.Code, w.Body.String())
@@ -444,7 +445,7 @@ func TestOnboardClaimConflictIs409NamingTheHolder(t *testing.T) {
 	assertConflict(t, w, "NEW/svc", "payments")
 
 	h = newHarness(t)
-	h.deps.Teams = append(h.deps.Teams, &config.Team{Slug: "web", Bitbucket: config.Bitbucket{BaseURL: testServer},
+	h.deps.Teams = append(h.deps.Teams, &config.Team{Slug: "web", Forge: config.Forge{BaseURL: testServer},
 		Projects: []config.ProjectScope{{Key: "WEB"}}})
 	w = h.onboard(t, `{"action":"onboard","projects":[{"key":"WEB"}]}`)
 	assertConflict(t, w, "WEB", "web")
@@ -562,7 +563,7 @@ func TestOnboardWithTheRealClient(t *testing.T) {
 	t.Cleanup(bb.Close)
 
 	h := newHarness(t)
-	h.deps.Teams[0].Bitbucket.BaseURL = bb.URL
+	h.deps.Teams[0].Forge.BaseURL = bb.URL
 	h.deps.Bitbucket = BitbucketClients(slog.New(slog.DiscardHandler))
 	w := h.onboard(t, `{"action":"status"}`)
 	if w.Code != http.StatusOK {
@@ -584,7 +585,7 @@ func TestOnboardWithTheRealClient(t *testing.T) {
 	}
 
 	h = newHarness(t)
-	h.deps.Teams[0].Bitbucket.BaseURL = "not a url"
+	h.deps.Teams[0].Forge.BaseURL = "not a url"
 	h.deps.Bitbucket = BitbucketClients(slog.New(slog.DiscardHandler))
 	if w := h.onboard(t, `{}`); w.Code != http.StatusInternalServerError {
 		t.Errorf("bad base URL: status = %d", w.Code)

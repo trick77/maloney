@@ -13,9 +13,9 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/toolkit/llmwire"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/files"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/prompts"
@@ -47,14 +47,14 @@ func (sr *scanRun) close() {
 }
 
 // resume works the team's running scan: ended when its repo is no longer
-// the team's or no longer on Bitbucket, or its branch is gone; else it goes
+// the team's or no longer on the forge, or its branch is gone; else it goes
 // on at the commit it started on, wherever the branch head is now, so a repo
 // pushed to daily still gets scanned to the end (the next scan takes the new
 // head). The clone is fetched only when it no longer holds that commit: a
 // fetch prunes the old commit. When the fetch brings another commit the scan
 // can no longer go on and is replaced by one at it (EndHeadMoved). A fetch
 // needed while the repo has no HTTP clone URL ends the day as
-// errBitbucketFailed, counted as no failure. Its cursor is reset when the
+// errForgeFailed, counted as no failure. Its cursor is reset when the
 // file order hashes differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
@@ -66,31 +66,31 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	} else if !held {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
-	info, err := w.bb.RepoInfo(ctx, s.Project, s.Repo)
-	if bitbucket.Status(err) == http.StatusNotFound {
+	info, err := w.fg.RepoInfo(ctx, s.Project, s.Repo)
+	if forge.Status(err) == http.StatusNotFound {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
 	if err != nil {
-		return w.bitbucketFailure(ctx, s, repo, "repo_info", err)
+		return w.forgeFailure(ctx, s, repo, "repo_info", err)
 	}
 	if info.Archived {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
 	}
-	_, found, err := w.bb.BranchHead(ctx, s.Project, s.Repo, s.Branch)
+	_, found, err := w.fg.BranchHead(ctx, s.Project, s.Repo, s.Branch)
 	if err != nil {
-		return w.bitbucketFailure(ctx, s, repo, "branch_head", err)
+		return w.forgeFailure(ctx, s, repo, "branch_head", err)
 	}
 	if !found {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndBranchGone)
 	}
 	if have, err := w.cloneHead(ctx, repo); err != nil || have != s.CommitID {
 		if info.CloneURL == "" {
-			// Bitbucket offers no HTTP clone URL right now: nothing the scan
+			// The forge offers no HTTP clone URL right now: nothing the scan
 			// did, so no failure is counted; the day ends and the next one
 			// tries again.
-			w.r.log.WarnContext(ctx, "scan_bitbucket_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-				"step", "clone_url", logging.Err(bitbucket.ErrNoHTTPClone))
-			return errBitbucketFailed
+			w.r.log.WarnContext(ctx, "scan_forge_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"step", "clone_url", logging.Err(forge.ErrNoHTTPClone))
+			return errForgeFailed
 		}
 		commit, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
 		switch {
@@ -624,7 +624,7 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // for a scan of the default branch's current head: a PR for a commit the
 // repo moved past reports stale findings and, live, keeps the rotation off
 // the new head. A head that differs from the scan's commit only under
-// markerDir counts as the same: merging a report PR lands its marker file
+// forge.MarkerDir counts as the same: merging a report PR lands its marker file
 // there, and the merged PR promised the rest a further one. moved is set,
 // with the new head ("" when the repo or the branch is gone), when the head
 // is another. A head, or its changes, that cannot be read holds the retry
@@ -664,25 +664,22 @@ func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved 
 	return false, false, head
 }
 
-// markerDir holds the report PRs' marker files (report.open).
-const markerDir = ".maloney/"
-
 // markersOnly reports whether every path changed between the scan's commit
-// and head lies under markerDir.
+// and head lies under forge.MarkerDir (report.open's marker files).
 func (w *dayWork) markersOnly(ctx context.Context, s *store.Scan, head string) (bool, error) {
-	paths, err := w.bb.ChangedPaths(ctx, s.Project, s.Repo, head, s.CommitID)
+	paths, err := w.fg.ChangedPaths(ctx, s.Project, s.Repo, head, s.CommitID)
 	if err != nil {
 		return false, err
 	}
 	for _, p := range paths {
-		if !strings.HasPrefix(p, markerDir) {
+		if !strings.HasPrefix(p, forge.MarkerDir) {
 			return false, nil
 		}
 	}
 	return true, nil
 }
 
-// retryHeld logs a retry held back for today on a Bitbucket error; silent on
+// retryHeld logs a retry held back for today on a forge error; silent on
 // a shutdown.
 func (w *dayWork) retryHeld(ctx context.Context, s *store.Scan, reason string, err error) {
 	if ctx.Err() != nil {
@@ -695,15 +692,15 @@ func (w *dayWork) retryHeld(ctx context.Context, s *store.Scan, reason string, e
 // currentHead is the head of the repo's default branch; found is false when
 // the repo or the branch is gone.
 func (w *dayWork) currentHead(ctx context.Context, project, slug string) (head string, found bool, err error) {
-	ref, err := w.bb.DefaultBranch(ctx, project, slug)
-	if bitbucket.Status(err) == http.StatusNotFound {
+	ref, err := w.fg.DefaultBranch(ctx, project, slug)
+	if forge.Status(err) == http.StatusNotFound {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	head, found, err = w.bb.BranchHead(ctx, project, slug, strings.TrimPrefix(ref, "refs/heads/"))
-	if bitbucket.Status(err) == http.StatusNotFound {
+	head, found, err = w.fg.BranchHead(ctx, project, slug, strings.TrimPrefix(ref, "refs/heads/"))
+	if forge.Status(err) == http.StatusNotFound {
 		return "", false, nil
 	}
 	return head, found, err
@@ -868,17 +865,17 @@ func (w *dayWork) gitFailure(ctx context.Context, s *store.Scan, repo gitrepo.Re
 	return fmt.Errorf("%s %s/%s: %w", what, s.Project, s.Repo, cause)
 }
 
-// errBitbucketFailed ends the team's day as store.DayBitbucketFailed:
-// Bitbucket failed on the running scan's repo, and the scan holds the team's
+// errForgeFailed ends the team's day as store.DayForgeFailed: the
+// forge failed on the running scan's repo, and the scan holds the team's
 // only slot, so no other repo can start.
-var errBitbucketFailed = errors.New("bitbucket failed on the running scan")
+var errForgeFailed = errors.New("forge failed on the running scan")
 
-// bitbucketFailure records a Bitbucket error (other than 404) on the running
+// forgeFailure records a forge error (other than 404) on the running
 // scan's repo as a failure at its cursor, as gitFailure does, so an error
 // that persists cannot hold the team's slot for good: the MaxFailures-th in
 // a row abandons the scan and the day goes on with other repos; before that
-// the day ends (errBitbucketFailed), not failed.
-func (w *dayWork) bitbucketFailure(ctx context.Context, s *store.Scan, repo gitrepo.Repo, what string, cause error) error {
+// the day ends (errForgeFailed), not failed.
+func (w *dayWork) forgeFailure(ctx context.Context, s *store.Scan, repo gitrepo.Repo, what string, cause error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -886,12 +883,12 @@ func (w *dayWork) bitbucketFailure(ctx context.Context, s *store.Scan, repo gitr
 	if err != nil {
 		return err
 	}
-	w.r.log.WarnContext(ctx, "scan_bitbucket_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "step", what,
+	w.r.log.WarnContext(ctx, "scan_forge_failed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "step", what,
 		"attempt", n, logging.Err(cause))
 	if n >= MaxFailures {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndTooManyFailures)
 	}
-	return errBitbucketFailed
+	return errForgeFailed
 }
 
 // endScan ends the running scan as it did not complete and deletes its
@@ -910,7 +907,7 @@ func (w *dayWork) endScan(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 // fetch brings branch into repo's clone under the clone's lock.
 func (w *dayWork) fetch(ctx context.Context, repo gitrepo.Repo, cloneURL, branch string) (string, error) {
 	defer w.r.locks.lock(repo.String())()
-	return w.r.d.Git.Fetch(ctx, repo, cloneURL, w.team.Bitbucket.Token, branch)
+	return w.r.d.Git.Fetch(ctx, repo, cloneURL, w.fg.GitAuthHeader(), branch)
 }
 
 // cloneHead is the commit repo's clone holds, under its lock.

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -28,7 +28,7 @@ type fakeBB struct {
 	prs         []fakePR
 	comments    []fakeComment
 	edits       []fakeEdit
-	created     []bitbucket.NewPR
+	created     []forge.NewPR
 	reviewers   []string
 	refuseRevs  bool
 	failComment string
@@ -70,11 +70,11 @@ func (b *fakeBB) call(s string) {
 	b.calls = append(b.calls, s)
 }
 
-func (b *fakeBB) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
+func (b *fakeBB) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.call("RepoInfo")
-	return bitbucket.Repo{ID: 7, Slug: repo, Project: project}, nil
+	return forge.Repo{ID: 7, Slug: repo, Project: project}, nil
 }
 
 func (b *fakeBB) DefaultBranch(context.Context, string, string) (string, error) {
@@ -97,7 +97,7 @@ func (b *fakeBB) CreateBranch(_ context.Context, _, _, name, start string) error
 	defer b.mu.Unlock()
 	b.call("CreateBranch " + name)
 	if _, ok := b.branches[name]; ok {
-		return &bitbucket.StatusError{Method: "POST", Path: "/branches", Status: http.StatusConflict}
+		return &forge.StatusError{Method: "POST", Path: "/branches", Status: http.StatusConflict}
 	}
 	b.branches[name] = start
 	return nil
@@ -108,7 +108,7 @@ func (b *fakeBB) DeleteBranch(_ context.Context, _, _, name string) error {
 	defer b.mu.Unlock()
 	b.call("DeleteBranch " + name)
 	if _, ok := b.branches[name]; !ok {
-		return &bitbucket.StatusError{Method: "DELETE", Path: "/branches", Status: http.StatusNotFound}
+		return &forge.StatusError{Method: "DELETE", Path: "/branches", Status: http.StatusNotFound}
 	}
 	delete(b.branches, name)
 	return nil
@@ -132,12 +132,12 @@ func (b *fakeBB) DefaultReviewers(_ context.Context, _, _ string, repoID int, fr
 	return b.reviewers, nil
 }
 
-func (b *fakeBB) CreatePR(_ context.Context, _, _ string, pr bitbucket.NewPR) (int, error) {
+func (b *fakeBB) CreatePR(_ context.Context, _, _ string, pr forge.NewPR) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.call("CreatePR " + pr.FromBranch)
 	if b.refuseRevs && len(pr.Reviewers) > 0 {
-		return 0, &bitbucket.StatusError{Method: "POST", Path: "/pull-requests", Status: http.StatusBadRequest}
+		return 0, &forge.StatusError{Method: "POST", Path: "/pull-requests", Status: http.StatusBadRequest}
 	}
 	b.created = append(b.created, pr)
 	b.nextID++
@@ -157,7 +157,7 @@ func (b *fakeBB) PRState(_ context.Context, _, _ string, prID int) (string, erro
 			return p.state, nil
 		}
 	}
-	return "", &bitbucket.StatusError{Method: "GET", Path: "/pull-requests", Status: http.StatusNotFound}
+	return "", &forge.StatusError{Method: "GET", Path: "/pull-requests", Status: http.StatusNotFound}
 }
 
 func (b *fakeBB) PRByBranch(_ context.Context, _, _, branch string) (int, string, bool, error) {
@@ -177,7 +177,7 @@ func (b *fakeBB) PostPRComment(_ context.Context, _, _ string, prID int, text st
 	defer b.mu.Unlock()
 	b.call(fmt.Sprintf("PostPRComment %d", prID))
 	if b.failComment != "" && strings.Contains(text, b.failComment) {
-		return 0, 0, &bitbucket.StatusError{Method: "POST", Path: "/comments",
+		return 0, 0, &forge.StatusError{Method: "POST", Path: "/comments",
 			Status: cmp.Or(b.failStatus, http.StatusInternalServerError)}
 	}
 	b.nextID++
@@ -234,11 +234,11 @@ func testTeam(lang config.Lang) *config.Team {
 	return &config.Team{Slug: "red", Language: lang}
 }
 
-func deps(db *sql.DB, bb Bitbucket) Deps {
+func deps(db *sql.DB, bb Forge) Deps {
 	return Deps{
-		DB:        db,
-		Bitbucket: func(*config.Team) (Bitbucket, error) { return bb, nil },
-		Clock:     fixedClock{t0},
+		DB:    db,
+		Forge: func(*config.Team) (Forge, error) { return bb, nil },
+		Clock: fixedClock{t0},
 	}
 }
 

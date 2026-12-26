@@ -21,8 +21,8 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
@@ -97,12 +97,12 @@ func (e *env) runner() *Runner {
 	e.t.Helper()
 	r, err := New(Deps{
 		DB: e.db, Scan: e.scan, Git: e.git,
-		Bitbucket: func(*config.Team) (Bitbucket, error) { return e.bb, nil },
-		Model:     func(*config.Team) (scan.Asker, error) { return e.model, nil },
-		Reporter:  e.reporter,
-		Now:       e.clock.Now,
-		Sleep:     e.clock.Sleep,
-		Count:     lineCount,
+		Forge:    func(*config.Team) (Forge, error) { return e.bb, nil },
+		Model:    func(*config.Team) (scan.Asker, error) { return e.model, nil },
+		Reporter: e.reporter,
+		Now:      e.clock.Now,
+		Sleep:    e.clock.Sleep,
+		Count:    lineCount,
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -112,7 +112,7 @@ func (e *env) runner() *Runner {
 
 func team(slug string, projects ...config.ProjectScope) *config.Team {
 	return &config.Team{Slug: slug, Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
-		Bitbucket: config.Bitbucket{BaseURL: server, Token: "bot-token", Username: "bot"}, SecurityScan: true}
+		Forge: config.Forge{BaseURL: server, Username: "bot"}, SecurityScan: true}
 }
 
 func whole(key string) config.ProjectScope { return config.ProjectScope{Key: key} }
@@ -241,8 +241,8 @@ type fakeRepo struct {
 	noHTTPClone bool
 }
 
-func (r *fakeRepo) info() bitbucket.Repo {
-	info := bitbucket.Repo{Slug: r.slug, Project: r.project, Archived: r.archived, CloneURL: r.remote.URL}
+func (r *fakeRepo) info() forge.Repo {
+	info := forge.Repo{Slug: r.slug, Project: r.project, Archived: r.archived, CloneURL: r.remote.URL}
 	if r.noHTTPClone {
 		info.CloneURL = ""
 	}
@@ -286,7 +286,7 @@ func (f *fakeBB) setFail(fail func(method, project, repo string) error) {
 
 // serverError is a Bitbucket 500.
 func serverError(path string) error {
-	return &bitbucket.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusInternalServerError}
+	return &forge.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusInternalServerError}
 }
 
 func (f *fakeBB) add(r *fakeRepo) {
@@ -298,7 +298,7 @@ func (f *fakeBB) add(r *fakeRepo) {
 }
 
 func notFound(path string) error {
-	return &bitbucket.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusNotFound}
+	return &forge.StatusError{Method: http.MethodGet, Path: path, Status: http.StatusNotFound}
 }
 
 func (f *fakeBB) repo(project, repo string) (*fakeRepo, error) {
@@ -309,7 +309,7 @@ func (f *fakeBB) repo(project, repo string) (*fakeRepo, error) {
 	return r, nil
 }
 
-func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]bitbucket.Repo, error) {
+func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]forge.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.failing("ListProjectRepos", project, ""); err != nil {
@@ -319,22 +319,22 @@ func (f *fakeBB) ListProjectRepos(_ context.Context, project string) ([]bitbucke
 	if !ok {
 		return nil, notFound(project)
 	}
-	var out []bitbucket.Repo
+	var out []forge.Repo
 	for _, r := range list {
 		out = append(out, r.info())
 	}
 	return out, nil
 }
 
-func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
+func (f *fakeBB) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.failing("RepoInfo", project, repo); err != nil {
-		return bitbucket.Repo{}, err
+		return forge.Repo{}, err
 	}
 	r, err := f.repo(project, repo)
 	if err != nil {
-		return bitbucket.Repo{}, err
+		return forge.Repo{}, err
 	}
 	return r.info(), nil
 }
@@ -384,6 +384,9 @@ func (f *fakeBB) ChangedPaths(_ context.Context, project, repo, a, b string) ([]
 	}
 	return strings.Fields(out), nil
 }
+
+// GitAuthHeader is what addRepo's remotes ask for.
+func (f *fakeBB) GitAuthHeader() string { return "Bearer bot-token" }
 
 func (f *fakeBB) compareCalls() int {
 	f.mu.Lock()

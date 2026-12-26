@@ -38,11 +38,11 @@ func TestPRLifecycle(t *testing.T) {
 	if err := SetPROpened(ctx, db, row, 18); !errors.Is(err, ErrNotFound) {
 		t.Errorf("opening twice: %v", err)
 	}
-	p, err = PRByBitbucketID(ctx, db, "a", "P", "r", 17)
+	p, err = PRByForgeID(ctx, db, "a", "P", "r", 17)
 	if err != nil || p == nil || p.ID != row || p.State != PROpen || *p.PRID != 17 {
 		t.Fatalf("by Bitbucket id = %+v, %v", p, err)
 	}
-	if p, err := PRByBitbucketID(ctx, db, "b", "P", "r", 17); p != nil || err != nil {
+	if p, err := PRByForgeID(ctx, db, "b", "P", "r", 17); p != nil || err != nil {
 		t.Errorf("other team's lookup = %+v, %v", p, err)
 	}
 	if err := SetPRState(ctx, db, row, PROpening, t0); err == nil {
@@ -54,7 +54,7 @@ func TestPRLifecycle(t *testing.T) {
 	if p, err := LivePR(ctx, db, "a", "P", "r"); p != nil || err != nil {
 		t.Errorf("live after decline = %+v, %v", p, err)
 	}
-	p, _ = PRByBitbucketID(ctx, db, "a", "P", "r", 17)
+	p, _ = PRByForgeID(ctx, db, "a", "P", "r", 17)
 	if p.State != PRDeclined || !p.ClosedAt.Equal(t0.Add(time.Hour)) {
 		t.Errorf("declined = %+v", p)
 	}

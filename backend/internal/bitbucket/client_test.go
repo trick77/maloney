@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/waittest"
 )
 
@@ -41,8 +42,8 @@ type fake struct {
 	handler func(w http.ResponseWriter, r *http.Request)
 }
 
-func testConfig(base string) config.Bitbucket {
-	return config.Bitbucket{BaseURL: base, Token: "test-token", Username: "bot-user"}
+func testConfig(base string) config.Forge {
+	return config.Forge{BaseURL: base, Token: "test-token", Username: "bot-user"}
 }
 
 func newFakeLog(t *testing.T, log *slog.Logger, handler func(w http.ResponseWriter, r *http.Request)) (*fake, *Client) {
@@ -149,6 +150,9 @@ func TestNewKeepsAContextPath(t *testing.T) {
 	if c.BotUsername() != "bot-user" {
 		t.Errorf("BotUsername = %q", c.BotUsername())
 	}
+	if c.GitAuthHeader() != "Bearer test-token" {
+		t.Errorf("GitAuthHeader = %q", c.GitAuthHeader())
+	}
 }
 
 func TestCommentURL(t *testing.T) {
@@ -157,19 +161,6 @@ func TestCommentURL(t *testing.T) {
 	if !strings.HasSuffix(got, "/projects/PROJ/repos/a%20b/pull-requests/7/overview?commentId=501") ||
 		strings.Contains(got, "/rest/") || strings.Contains(got, "//projects") {
 		t.Errorf("CommentURL = %q", got)
-	}
-}
-
-func TestPRURL(t *testing.T) {
-	for _, tc := range []struct{ base, want string }{
-		{"https://bb.example/ctx/", "https://bb.example/ctx/projects/P/repos/a%20b/pull-requests/7/overview"},
-		{"https://u:p@bb.example?x=1#f", "https://bb.example/projects/P/repos/a%20b/pull-requests/7/overview"},
-		{"not a url", ""},
-		{"://", ""},
-	} {
-		if got := PRURL(tc.base, "P", "a b", 7); got != tc.want {
-			t.Errorf("PRURL(%q) = %q, want %q", tc.base, got, tc.want)
-		}
 	}
 }
 
@@ -204,10 +195,9 @@ func TestLinksEscapeEverySegment(t *testing.T) {
 	_, c := newFake(t, jsonReply(200, `{}`))
 	base := c.base.String()
 	for got, want := range map[string]string{
-		c.CommentURL("X/..", "a?b", 7, 1):               base + "/projects/X%2F../repos/a%3Fb/pull-requests/7/overview?commentId=1",
-		c.CommitURL("X/", "r#1", "c/d"):                 base + "/projects/X%2F/repos/r%231/commits/c%2Fd",
-		c.BrowseURL("X/", "r", "a/b?c", "s", 0):         base + "/projects/X%2F/repos/r/browse/a/b%3Fc?at=s",
-		PRURL("https://bb.example/ctx", "X/", "a b", 7): "https://bb.example/ctx/projects/X%2F/repos/a%20b/pull-requests/7/overview",
+		c.CommentURL("X/..", "a?b", 7, 1):       base + "/projects/X%2F../repos/a%3Fb/pull-requests/7/overview?commentId=1",
+		c.CommitURL("X/", "r#1", "c/d"):         base + "/projects/X%2F/repos/r%231/commits/c%2Fd",
+		c.BrowseURL("X/", "r", "a/b?c", "s", 0): base + "/projects/X%2F/repos/r/browse/a/b%3Fc?at=s",
 	} {
 		if got != want {
 			t.Errorf("link = %q, want %q", got, want)
@@ -220,7 +210,7 @@ func TestLinksEscapeEverySegment(t *testing.T) {
 func TestStatusErrorMessage(t *testing.T) {
 	_, c := newFake(t, jsonReply(http.StatusForbidden, "  denied\xff  "))
 	_, err := c.RepoInfo(context.Background(), "P", "r")
-	if Status(err) != http.StatusForbidden {
+	if forge.Status(err) != http.StatusForbidden {
 		t.Fatalf("err = %v, want a 403", err)
 	}
 	if want := "GET /rest/api/1.0/projects/P/repos/r: HTTP 403: denied�"; err.Error() != want {
@@ -229,20 +219,13 @@ func TestStatusErrorMessage(t *testing.T) {
 	if strings.Contains(err.Error(), "test-token") {
 		t.Errorf("error carries the token: %v", err)
 	}
-	bare := &StatusError{Method: "GET", Path: "/x", Status: 500}
-	if bare.Error() != "GET /x: HTTP 500" {
-		t.Errorf("bare message = %q", bare.Error())
-	}
-	if Status(errors.New("other")) != 0 || Status(nil) != 0 {
-		t.Error("Status of a non-StatusError must be 0")
-	}
 }
 
 // The error body kept for the message is capped; the rest is drained.
 func TestStatusErrorBodyIsCapped(t *testing.T) {
 	_, c := newFake(t, jsonReply(http.StatusInternalServerError, strings.Repeat("x", 3*errBodyLimit)))
 	_, err := c.RepoInfo(context.Background(), "P", "r")
-	var se *StatusError
+	var se *forge.StatusError
 	if !errors.As(err, &se) || len(se.Body) != errBodyLimit {
 		t.Fatalf("err = %T, body %d bytes, want %d", err, len(se.Body), errBodyLimit)
 	}
@@ -256,20 +239,20 @@ func TestThreadResolved(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"refused":   {&StatusError{Status: 400, Body: refused}, true},
-		"other 400": {&StatusError{Status: 400, Body: `{"errors":[{"message":"bad"}]}`}, false},
-		"409":       {&StatusError{Status: 409, Body: refused}, false},
+		"refused":   {&forge.StatusError{Status: 400, Body: refused}, true},
+		"other 400": {&forge.StatusError{Status: 400, Body: `{"errors":[{"message":"bad"}]}`}, false},
+		"409":       {&forge.StatusError{Status: 409, Body: refused}, false},
 		"plain":     {errors.New("x"), false},
 	} {
-		if got := ThreadResolved(tc.err); got != tc.want {
-			t.Errorf("%s: ThreadResolved = %v, want %v", name, got, tc.want)
+		if got := threadResolved(tc.err); got != tc.want {
+			t.Errorf("%s: threadResolved = %v, want %v", name, got, tc.want)
 		}
 	}
 }
 
 func TestUndecodableAnswerFails(t *testing.T) {
 	_, c := newFake(t, jsonReply(200, `not json`))
-	if _, err := c.DefaultBranch(context.Background(), "P", "r"); err == nil || Status(err) != 0 {
+	if _, err := c.DefaultBranch(context.Background(), "P", "r"); err == nil || forge.Status(err) != 0 {
 		t.Errorf("err = %v, want a decode error", err)
 	}
 }
@@ -287,7 +270,7 @@ func TestUnencodableBodyFails(t *testing.T) {
 func TestTransportErrorSurfaces(t *testing.T) {
 	_, c := newFake(t, jsonReply(200, `{}`))
 	c.base.Host = "127.0.0.1:1" // nothing listens there
-	if _, err := c.RepoInfo(context.Background(), "P", "r"); err == nil || Status(err) != 0 {
+	if _, err := c.RepoInfo(context.Background(), "P", "r"); err == nil || forge.Status(err) != 0 {
 		t.Errorf("err = %v, want a transport error", err)
 	}
 }
@@ -358,7 +341,7 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		http.Redirect(w, r, "http://example.invalid/elsewhere", http.StatusMovedPermanently)
 	})
 	_, err := c.RepoInfo(context.Background(), "P", "r")
-	if Status(err) != http.StatusMovedPermanently {
+	if forge.Status(err) != http.StatusMovedPermanently {
 		t.Fatalf("err = %v, want a 301 StatusError", err)
 	}
 	if f.calls() != 1 {

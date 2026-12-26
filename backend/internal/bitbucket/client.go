@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // apiBase prefixes every core API path below.
@@ -45,36 +46,10 @@ const (
 // the head only, and the scan's ctx need not carry a deadline.
 const bodyIdleTimeout = 60 * time.Second
 
-// StatusError is a non-2xx response. Callers branch on Status: 404 means a PR
-// or branch is gone, 401/403 means the token lacks rights, 409 is a conflict
-// (branch exists, branch moved past the source commit).
-type StatusError struct {
-	Method string
-	Path   string
-	Status int
-	Body   string
-}
-
-func (e *StatusError) Error() string {
-	if e.Body == "" {
-		return fmt.Sprintf("%s %s: HTTP %d", e.Method, e.Path, e.Status)
-	}
-	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
-}
-
-// Status returns the HTTP status of err, or 0 if err is not a StatusError.
-func Status(err error) int {
-	var se *StatusError
-	if errors.As(err, &se) {
-		return se.Status
-	}
-	return 0
-}
-
-// ThreadResolved reports whether err is Bitbucket refusing a reply because
+// threadResolved reports whether err is Bitbucket refusing a reply because
 // the thread is resolved: a 400 whose message says so, nothing else.
-func ThreadResolved(err error) bool {
-	var se *StatusError
+func threadResolved(err error) bool {
+	var se *forge.StatusError
 	return errors.As(err, &se) && se.Status == http.StatusBadRequest &&
 		strings.Contains(se.Body, "Reply cannot be made to resolved thread")
 }
@@ -94,7 +69,7 @@ type Client struct {
 
 // New builds the client for team's account. Every line it logs carries
 // team=<team>.
-func New(team string, cfg config.Bitbucket, log *slog.Logger) (*Client, error) {
+func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 	base, err := url.Parse(strings.TrimSuffix(cfg.BaseURL, "/"))
 	if err != nil {
 		return nil, fmt.Errorf("parse bitbucket.url: %w", err)
@@ -127,6 +102,10 @@ func New(team string, cfg config.Bitbucket, log *slog.Logger) (*Client, error) {
 // of its comments.
 func (c *Client) BotUsername() string { return c.botUsername }
 
+// GitAuthHeader is the Authorization header git clones with. A secret: never
+// logged.
+func (c *Client) GitAuthHeader() string { return "Bearer " + c.token }
+
 // repoPage is the escaped path of a repo's web pages.
 func repoPage(project, repo string) string {
 	return "/projects/" + seg(project) + "/repos/" + seg(repo)
@@ -139,20 +118,6 @@ func (c *Client) CommentURL(project, repo string, prID, commentID int) string {
 	u := withPath(*c.base, fmt.Sprintf("%s/pull-requests/%d/overview", repoPage(project, repo), prID))
 	u.RawQuery = url.Values{"commentId": {strconv.Itoa(commentID)}}.Encode()
 	return u.String()
-}
-
-// PRURL is a pull request's overview page on the Bitbucket at baseURL,
-// built like the client's links (each segment escaped), without a client or
-// a token; "" when baseURL is no absolute URL. Userinfo, query and fragment
-// of baseURL are dropped.
-func PRURL(baseURL, project, repo string, id int) string {
-	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment = nil, "", false, ""
-	link := withPath(*u, fmt.Sprintf("%s/pull-requests/%d/overview", repoPage(project, repo), id))
-	return link.String()
 }
 
 // CommitURL is one commit's page in its repository.
@@ -292,7 +257,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 
 // statusError drains the body (so the connection can be reused) and wraps it.
 func statusError(method, path string, resp *http.Response) error {
-	return &StatusError{
+	return &forge.StatusError{
 		Method: method,
 		Path:   path,
 		Status: resp.StatusCode,

@@ -46,7 +46,7 @@ func gatewayEnv(name string) (string, bool) {
 
 func team(slug, model string, projects ...config.ProjectScope) *config.Team {
 	return &config.Team{Slug: slug, Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
-		Bitbucket:     config.Bitbucket{BaseURL: server, Token: "bot-token", Username: "bot"},
+		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: server, Token: "bot-token", Username: "bot"},
 		WebhookSecret: "secret-" + slug, Model: model, APIKey: teamKey, ReasoningEffort: "high",
 		Language: config.EN}
 }
@@ -224,7 +224,7 @@ func TestBlockDisabledTeamStillHolds(t *testing.T) {
 	cfg.PublicURL = "https://maloney.example.invalid"
 	cfg.Disabled["pay"] = "bitbucket.token_env: environment variable PAY_BB_TOKEN is not set"
 	cfg.Held = []*config.Team{{Slug: "pay", Projects: []config.ProjectScope{{Key: "PAY"}},
-		Bitbucket: config.Bitbucket{BaseURL: server}}}
+		Forge: config.Forge{Kind: config.KindBitbucket, BaseURL: server}}}
 	a := newApp(t, cfg, &logBuf{})
 	r := httptest.NewRequest(http.MethodPost, "/onboard/ops", strings.NewReader(`{"action":"onboard","projects":[{"key":"PAY"}]}`))
 	r.Header.Set("Authorization", "Bearer secret-ops")
@@ -236,6 +236,25 @@ func TestBlockDisabledTeamStillHolds(t *testing.T) {
 	}
 	if len(cfg.Teams) != 1 {
 		t.Errorf("the holders leaked into the loaded teams: %v", cfg.Teams)
+	}
+}
+
+func TestClientsKeepOnePerTeam(t *testing.T) {
+	c := newClients(slog.New(slog.DiscardHandler))
+	tm := team("red", "mimo-v2.6-pro")
+	a, err := c.get(tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := c.get(tm); b != a {
+		t.Error("same settings, new client")
+	}
+	tm.Forge.Token = "t2"
+	if b, _ := c.get(tm); b == a {
+		t.Error("new token, old client")
+	}
+	if _, err := c.get(&config.Team{Slug: "x", Forge: config.Forge{BaseURL: "not a url"}}); err == nil {
+		t.Error("bad URL accepted")
 	}
 }
 

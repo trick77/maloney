@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 )
 
 const (
@@ -30,7 +31,7 @@ var (
 )
 
 func statusErr(code int, body string) error {
-	return &bitbucket.StatusError{Method: "GET", Path: "/x", Status: code, Body: body}
+	return &forge.StatusError{Method: "GET", Path: "/x", Status: code, Body: body}
 }
 
 // transportErr stands in for a dial/TLS failure: no status at all.
@@ -39,7 +40,7 @@ func transportErr(msg string) error { return errors.New(msg) }
 func newTeam(scopes ...config.ProjectScope) *config.Team {
 	return &config.Team{
 		Slug: team, WebhookSecret: secret, Projects: scopes,
-		Bitbucket: config.Bitbucket{BaseURL: server, Username: botName},
+		Forge: config.Forge{BaseURL: server, Username: botName},
 	}
 }
 
@@ -200,15 +201,15 @@ func (f *fakeAdmin) UserPermissionOn(_ context.Context, project, repo, _ string)
 	return "REPO_WRITE", nil
 }
 
-func (f *fakeAdmin) ListProjectRepos(_ context.Context, project string) ([]bitbucket.Repo, error) {
+func (f *fakeAdmin) ListProjectRepos(_ context.Context, project string) ([]forge.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err, ok := f.reposErr[project]; ok {
 		return nil, err
 	}
-	var out []bitbucket.Repo
+	var out []forge.Repo
 	for _, s := range f.repos[project] {
-		out = append(out, bitbucket.Repo{Slug: s, Project: project})
+		out = append(out, forge.Repo{Slug: s, Project: project})
 	}
 	return out, nil
 }
@@ -234,8 +235,8 @@ func (f *fakeBot) GetProject(_ context.Context, project string) error {
 	return f.answer(project)
 }
 
-func (f *fakeBot) RepoInfo(_ context.Context, project, repo string) (bitbucket.Repo, error) {
-	return bitbucket.Repo{Slug: repo, Project: project}, f.answer(project + "/" + repo)
+func (f *fakeBot) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
+	return forge.Repo{Slug: repo, Project: project}, f.answer(project + "/" + repo)
 }
 
 func (f *fakeBot) BotUsername() string { return botName }

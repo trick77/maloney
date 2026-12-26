@@ -64,7 +64,7 @@ func (c *Claims) AddClaims(ctx context.Context, teamSlug, server string, scopes 
 // otherHolder is the first other team holding a claim on server and project
 // that collides with repo: any claim on the project for a whole-project repo
 // "", else the whole project or that repo. "" for none. Keys and slugs
-// compare without case, as Bitbucket's do.
+// compare without case, as the forge's do.
 func otherHolder(ctx context.Context, tx *sql.Tx, team, server, project, repo string) (string, error) {
 	var other string
 	err := tx.QueryRowContext(ctx, `
@@ -231,7 +231,7 @@ func targetKeys(rows *sql.Rows) ([]string, error) {
 }
 
 // ClaimsOn returns the team's claims on server, the team's current
-// bitbucket.url: whole projects first, then repo claims grouped per project,
+// Forge.BaseURL: whole projects first, then repo claims grouped per project,
 // both in first-claimed order. A claim made on another server is inert: a
 // project key is unique per server only, so after the team's url changed the
 // same key names another project there, one the team never proved admin on.
@@ -314,7 +314,7 @@ func (c *Claims) All(ctx context.Context) ([]onboarding.StoredClaim, error) {
 
 // targetWhere selects a team's rows on a project and, unless repo is "", one
 // repo of it, both without case: a claim spelled `Ledger` covers the rows the
-// runner stored in Bitbucket's spelling. Its arguments are targetArgs.
+// runner stored in the forge's spelling. Its arguments are targetArgs.
 const targetWhere = `team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '' OR repo_slug = ? COLLATE NOCASE)`
 
 // purgeTables are the tables PurgeScans empties for a target, scans first.

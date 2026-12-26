@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/files"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
@@ -49,8 +50,8 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) client(t *testing.T, token string) *bitbucket.Client {
 	t.Helper()
-	c, err := bitbucket.New("t", config.Bitbucket{BaseURL: e.srv.URL, Token: token, Username: BotUser},
-		slog.New(slog.DiscardHandler))
+	c, err := bitbucket.New("t", config.Forge{Kind: config.KindBitbucket, BaseURL: e.srv.URL, Token: token,
+		Username: BotUser}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,10 +78,10 @@ func TestReposAndGit(t *testing.T) {
 	if !team.Excluded(SeedInfra) || team.Excluded(SeedVulnerable) {
 		t.Error("the infra seed must match the default exclusions, the others not")
 	}
-	if err := bot.GetProject(ctx, "NOPE"); bitbucket.Status(err) != http.StatusNotFound {
+	if err := bot.GetProject(ctx, "NOPE"); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("unknown project = %v", err)
 	}
-	if _, err := e.client(t, "wrong").RepoInfo(ctx, SeedProject, SeedClean); bitbucket.Status(err) != http.StatusUnauthorized {
+	if _, err := e.client(t, "wrong").RepoInfo(ctx, SeedProject, SeedClean); forge.Status(err) != http.StatusUnauthorized {
 		t.Errorf("unknown token = %v", err)
 	}
 
@@ -101,7 +102,7 @@ func TestReposAndGit(t *testing.T) {
 	// scan reads, with the flaw where the constants say.
 	git := gitrepo.New(gittest.Bin(t), t.TempDir(), SmallMax)
 	repo := gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedVulnerable}
-	got, err := git.Fetch(ctx, repo, cloneURL, BotToken, "main")
+	got, err := git.Fetch(ctx, repo, cloneURL, "Bearer "+BotToken, "main")
 	if err != nil || got != head {
 		t.Fatalf("fetch = %q, %v; want %q", got, err, head)
 	}
@@ -129,16 +130,16 @@ func TestReposAndGit(t *testing.T) {
 	// LargeBytes.
 	for _, slug := range []string{SeedClean, SeedInfra} {
 		u, _ := bot.CloneURL(ctx, SeedProject, slug)
-		if _, err := git.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: slug}, u, BotToken, "main"); err != nil {
+		if _, err := git.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: slug}, u, "Bearer "+BotToken, "main"); err != nil {
 			t.Errorf("fetch %s under %d: %v", slug, SmallMax, err)
 		}
 	}
 	big := gitrepo.New(gittest.Bin(t), t.TempDir(), LargeBytes)
 	u, _ := bot.CloneURL(ctx, SeedProject, SeedLarge)
-	if _, err := big.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedLarge}, u, BotToken, "main"); !errors.Is(err, gitrepo.ErrTooLarge) {
+	if _, err := big.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedLarge}, u, "Bearer "+BotToken, "main"); !errors.Is(err, gitrepo.ErrTooLarge) {
 		t.Errorf("fetch %s under %d = %v, want too large", SeedLarge, LargeBytes, err)
 	}
-	if _, err := git.Fetch(ctx, repo, cloneURL, "wrong", "main"); err == nil {
+	if _, err := git.Fetch(ctx, repo, cloneURL, "Bearer wrong", "main"); err == nil {
 		t.Error("fetch with an unknown token went through")
 	}
 
@@ -157,7 +158,7 @@ func TestReposAndGit(t *testing.T) {
 			t.Errorf("ChangedPaths(%s, %s) = %v, %v; want NOTES.md", pair[0], pair[1], paths, err)
 		}
 	}
-	if _, err := bot.ChangedPaths(ctx, SeedProject, SeedVulnerable, head, "0000000"); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := bot.ChangedPaths(ctx, SeedProject, SeedVulnerable, head, "0000000"); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("ChangedPaths with an unknown commit = %v, want 404", err)
 	}
 	if _, err := e.f.Commit(SeedProject, "nope", "x", nil); err == nil {
@@ -175,23 +176,23 @@ func TestPullRequestFlow(t *testing.T) {
 	if err := bot.CreateBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan", head); err != nil {
 		t.Fatal(err)
 	}
-	if err := bot.CreateBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan", head); bitbucket.Status(err) != http.StatusConflict {
+	if err := bot.CreateBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan", head); forge.Status(err) != http.StatusConflict {
 		t.Errorf("second create = %v, want 409", err)
 	}
 	commit, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", "", "marker", []byte("x\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", "", "again", []byte("y\n")); bitbucket.Status(err) != http.StatusConflict {
+	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", "", "again", []byte("y\n")); forge.Status(err) != http.StatusConflict {
 		t.Errorf("edit of an existing file without source = %v, want 409", err)
 	}
-	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", head, "stale", []byte("y\n")); bitbucket.Status(err) != http.StatusConflict {
+	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", head, "stale", []byte("y\n")); forge.Status(err) != http.StatusConflict {
 		t.Errorf("edit from a stale source = %v, want 409", err)
 	}
 	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "maloney/scan", ".maloney/scan", commit, "ok", []byte("y\n")); err != nil {
 		t.Errorf("edit from the head = %v", err)
 	}
-	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "gone", "f", "", "m", nil); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := bot.EditFile(ctx, SeedProject, SeedVulnerable, "gone", "f", "", "m", nil); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("edit on a missing branch = %v, want 404", err)
 	}
 
@@ -203,12 +204,12 @@ func TestPullRequestFlow(t *testing.T) {
 	if _, _, found, err := bot.PRByBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan"); found || err != nil {
 		t.Errorf("PR before create = %v, %v", found, err)
 	}
-	pr := bitbucket.NewPR{Title: "scan", FromBranch: "maloney/scan", ToBranch: "main", Reviewers: []string{AliceUser}}
+	pr := forge.NewPR{Title: "scan", FromBranch: "maloney/scan", ToBranch: "main", Reviewers: []string{AliceUser}}
 	id, err := bot.CreatePR(ctx, SeedProject, SeedVulnerable, pr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bot.CreatePR(ctx, SeedProject, SeedVulnerable, pr); bitbucket.Status(err) != http.StatusConflict {
+	if _, err := bot.CreatePR(ctx, SeedProject, SeedVulnerable, pr); forge.Status(err) != http.StatusConflict {
 		t.Errorf("duplicate PR = %v, want 409", err)
 	}
 	if got, state, found, err := bot.PRByBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan"); got != id || state != "OPEN" || !found || err != nil {
@@ -217,7 +218,7 @@ func TestPullRequestFlow(t *testing.T) {
 	if state, err := bot.PRState(ctx, SeedProject, SeedVulnerable, id); state != "OPEN" || err != nil {
 		t.Errorf("PR state = %q, %v", state, err)
 	}
-	if _, err := bot.PRState(ctx, SeedProject, SeedVulnerable, 99); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := bot.PRState(ctx, SeedProject, SeedVulnerable, 99); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("unknown PR = %v", err)
 	}
 
@@ -230,14 +231,14 @@ func TestPullRequestFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alice.ReplyToComment(ctx, SeedProject, SeedVulnerable, id, 999, "x"); bitbucket.Status(err) != http.StatusBadRequest {
+	if _, err := alice.ReplyToComment(ctx, SeedProject, SeedVulnerable, id, 999, "x"); forge.Status(err) != http.StatusBadRequest {
 		t.Errorf("reply to an unknown comment = %v", err)
 	}
 	c, err := bot.FetchPRComment(ctx, SeedProject, SeedVulnerable, id, rid)
 	if err != nil || c.Text != "Fehlalarm" || c.Author.Name != AliceUser {
 		t.Errorf("reply = %+v, %v", c, err)
 	}
-	if _, err := bot.FetchPRComment(ctx, SeedProject, SeedVulnerable, id, 999); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := bot.FetchPRComment(ctx, SeedProject, SeedVulnerable, id, 999); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("unknown comment = %v", err)
 	}
 	prs := e.f.PRs(SeedProject, SeedVulnerable)
@@ -256,7 +257,7 @@ func TestPullRequestFlow(t *testing.T) {
 	if err := bot.DeleteBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan"); err != nil {
 		t.Errorf("delete branch = %v", err)
 	}
-	if err := bot.DeleteBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan"); bitbucket.Status(err) != http.StatusNotFound {
+	if err := bot.DeleteBranch(ctx, SeedProject, SeedVulnerable, "maloney/scan"); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("second delete = %v, want 404", err)
 	}
 }
@@ -325,10 +326,10 @@ func TestWebhooksAndPermissions(t *testing.T) {
 	admin := e.client(t, AdminToken)
 	bot := e.client(t, BotToken)
 
-	if _, err := bot.ListWebhooks(ctx, SeedProject, ""); bitbucket.Status(err) != http.StatusForbidden {
+	if _, err := bot.ListWebhooks(ctx, SeedProject, ""); forge.Status(err) != http.StatusForbidden {
 		t.Errorf("bot lists hooks = %v, want 403", err)
 	}
-	if _, err := admin.ListWebhooks(ctx, "NOPE", ""); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := admin.ListWebhooks(ctx, "NOPE", ""); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("hooks of an unknown project = %v", err)
 	}
 	if perm, err := admin.UserPermissionOn(ctx, SeedProject, SeedVulnerable, BotUser); perm != "" || err != nil {
@@ -345,7 +346,7 @@ func TestWebhooksAndPermissions(t *testing.T) {
 	if _, err := alice.ListWebhooks(ctx, SeedProject, SeedClean); err != nil {
 		t.Errorf("repo admin lists the repo's hooks = %v", err)
 	}
-	if _, err := alice.ListWebhooks(ctx, SeedProject, SeedVulnerable); bitbucket.Status(err) != http.StatusForbidden {
+	if _, err := alice.ListWebhooks(ctx, SeedProject, SeedVulnerable); forge.Status(err) != http.StatusForbidden {
 		t.Errorf("repo admin lists another repo's hooks = %v", err)
 	}
 
@@ -383,14 +384,14 @@ func TestWebhooksAndPermissions(t *testing.T) {
 	if _, err := admin.UpdateWebhook(ctx, SeedProject, "", created.ID, hook); err != nil {
 		t.Errorf("update = %v", err)
 	}
-	if _, err := admin.UpdateWebhook(ctx, SeedProject, "", 999, hook); bitbucket.Status(err) != http.StatusNotFound {
+	if _, err := admin.UpdateWebhook(ctx, SeedProject, "", 999, hook); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("update of an unknown hook = %v", err)
 	}
 
 	head, _, _ := bot.BranchHead(ctx, SeedProject, SeedVulnerable, "main")
 	_ = bot.CreateBranch(ctx, SeedProject, SeedVulnerable, "b", head)
 	_, _ = bot.EditFile(ctx, SeedProject, SeedVulnerable, "b", "f.txt", "", "m", []byte("f\n"))
-	id, err := bot.CreatePR(ctx, SeedProject, SeedVulnerable, bitbucket.NewPR{Title: "t", FromBranch: "b", ToBranch: "main"})
+	id, err := bot.CreatePR(ctx, SeedProject, SeedVulnerable, forge.NewPR{Title: "t", FromBranch: "b", ToBranch: "main"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +447,7 @@ func TestWebhooksAndPermissions(t *testing.T) {
 	if err := admin.DeleteWebhook(ctx, SeedProject, SeedVulnerable, repoHook.ID); err != nil {
 		t.Errorf("delete = %v", err)
 	}
-	if err := admin.DeleteWebhook(ctx, SeedProject, SeedVulnerable, repoHook.ID); bitbucket.Status(err) != http.StatusNotFound {
+	if err := admin.DeleteWebhook(ctx, SeedProject, SeedVulnerable, repoHook.ID); forge.Status(err) != http.StatusNotFound {
 		t.Errorf("second delete = %v", err)
 	}
 }

@@ -30,9 +30,9 @@ func TestPreview(t *testing.T) {
 			MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: []*config.Team{
 			{Slug: "payments", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
-				Bitbucket: config.Bitbucket{BaseURL: "https://bitbucket.example.com"}},
+				Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
 			{Slug: "search", Model: "claude-sonnet", Language: config.DE,
-				Bitbucket: config.Bitbucket{BaseURL: "https://bitbucket.example.com"}},
+				Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
 		},
 		Disabled: map[string]string{
 			"platform": "bitbucket.token_env: environment variable PLATFORM_BITBUCKET_TOKEN is not set; " +

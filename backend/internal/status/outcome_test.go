@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -22,7 +23,7 @@ func TestCompletedScanLabels(t *testing.T) {
 	} {
 		s := store.ScanSummary{Status: store.ScanCompleted, EndReason: tc.reason, FilesScanned: 4, FilesSkipped: 1,
 			FilesTotal: 9, CommitID: "abcdef1234567", UpdatedAt: now, FinishedAt: &now}
-		got := repoRow(store.RepoStatus{Project: "P", Repo: "r", LastScan: s}, "https://bb", now).State
+		got := repoRow(store.RepoStatus{Project: "P", Repo: "r", LastScan: s}, config.Forge{BaseURL: "https://bb"}, now).State
 		if got.Text != tc.text {
 			t.Errorf("reason %v: state %q, want %q", tc.reason, got.Text, tc.text)
 		}
@@ -36,14 +37,14 @@ func TestCompletedScanLabels(t *testing.T) {
 // the page would mean one was added without its wording.
 func TestOutcomeLabels(t *testing.T) {
 	for name, want := range map[string]cell{
-		store.DayBudgetSpent:     {Text: "budget spent", Class: "on"},
-		store.DayRepoLimit:       {Text: "repo limit", Class: "on"},
-		store.DayCostLimit:       {Text: "cost limit", Class: "on"},
-		store.DayNothingToScan:   {Text: "nothing to scan"},
-		store.DayFailed:          {Text: "failed", Class: "bad"},
-		store.DayModelFailed:     {Text: "model failed", Class: "bad"},
-		store.DayBitbucketFailed: {Text: "bitbucket failed", Class: "bad"},
-		store.DayInterrupted:     {Text: "interrupted", Class: "warn"},
+		store.DayBudgetSpent:   {Text: "budget spent", Class: "on"},
+		store.DayRepoLimit:     {Text: "repo limit", Class: "on"},
+		store.DayCostLimit:     {Text: "cost limit", Class: "on"},
+		store.DayNothingToScan: {Text: "nothing to scan"},
+		store.DayFailed:        {Text: "failed", Class: "bad"},
+		store.DayModelFailed:   {Text: "model failed", Class: "bad"},
+		store.DayForgeFailed:   {Text: "forge failed", Class: "bad"},
+		store.DayInterrupted:   {Text: "interrupted", Class: "warn"},
 	} {
 		got := outcome(store.DayStatus{Outcome: &name})
 		if got.Text != want.Text || got.Class != want.Class {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -13,6 +12,8 @@ import (
 	pathpkg "path"
 	"strconv"
 	"strings"
+
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // pageLimit is the page size for every paged collection.
@@ -100,20 +101,7 @@ func walkPages[V any](ctx context.Context, c *Client, path string, filter url.Va
 
 // --- repositories and branches ----------------------------------------------
 
-// Repo is a repository as the project listing and the repo endpoint return it.
-type Repo struct {
-	ID       int
-	Slug     string
-	Project  string
-	Archived bool
-	// CloneURL is the repository for git over HTTP(S), as Bitbucket names it
-	// (never one built here: a context path or a proxy rewrites it), without
-	// the userinfo Bitbucket puts in: auth goes in a header. Empty when the
-	// links name no HTTP clone URL.
-	CloneURL string
-}
-
-// repoJSON is Repo on the wire.
+// repoJSON is forge.Repo on the wire.
 type repoJSON struct {
 	ID      int    `json:"id"`
 	Slug    string `json:"slug"`
@@ -129,12 +117,12 @@ type repoJSON struct {
 	} `json:"links"`
 }
 
-func (r repoJSON) repo() Repo {
-	return Repo{ID: r.ID, Slug: r.Slug, Project: r.Project.Key, Archived: r.Archived, CloneURL: r.httpClone()}
+func (r repoJSON) repo() forge.Repo {
+	return forge.Repo{ID: r.ID, Slug: r.Slug, Project: r.Project.Key, Archived: r.Archived, CloneURL: r.httpClone()}
 }
 
-// httpClone is the first http/https clone link with its userinfo removed,
-// "" for none.
+// httpClone is the first http/https clone link without the userinfo
+// Bitbucket puts in, "" for none.
 func (r repoJSON) httpClone() string {
 	for _, l := range r.Links.Clone {
 		if l.Name != "http" && l.Name != "https" {
@@ -150,13 +138,10 @@ func (r repoJSON) httpClone() string {
 	return ""
 }
 
-// ErrNoHTTPClone is a repository whose links name no HTTP clone URL.
-var ErrNoHTTPClone = errors.New("no HTTP clone URL")
-
 // ListProjectRepos is every repository in the project, archived ones
 // included and flagged.
-func (c *Client) ListProjectRepos(ctx context.Context, project string) ([]Repo, error) {
-	var out []Repo
+func (c *Client) ListProjectRepos(ctx context.Context, project string) ([]forge.Repo, error) {
+	var out []forge.Repo
 	err := walkPages(ctx, c, targetPath(project, "")+"/repos", url.Values{"archived": {"ALL"}}, func(p pageOf[repoJSON]) bool {
 		for _, r := range p.Values {
 			out = append(out, r.repo())
@@ -170,23 +155,26 @@ func (c *Client) ListProjectRepos(ctx context.Context, project string) ([]Repo, 
 }
 
 // RepoInfo reads one repository.
-func (c *Client) RepoInfo(ctx context.Context, project, repo string) (Repo, error) {
+func (c *Client) RepoInfo(ctx context.Context, project, repo string) (forge.Repo, error) {
 	var r repoJSON
 	if err := c.do(ctx, http.MethodGet, targetPath(project, repo), nil, nil, &r); err != nil {
-		return Repo{}, err
+		return forge.Repo{}, err
 	}
 	return r.repo(), nil
 }
 
-// CloneURL is the repository's HTTP(S) clone URL (Repo.CloneURL), or
-// ErrNoHTTPClone when Bitbucket names none.
+// AcceptAccess does nothing: Bitbucket grants access without an invitation.
+func (c *Client) AcceptAccess(context.Context, string, string) error { return nil }
+
+// CloneURL is the repository's HTTP(S) clone URL (forge.Repo.CloneURL), or
+// forge.ErrNoHTTPClone when Bitbucket names none.
 func (c *Client) CloneURL(ctx context.Context, project, repo string) (string, error) {
 	r, err := c.RepoInfo(ctx, project, repo)
 	if err != nil {
 		return "", err
 	}
 	if r.CloneURL == "" {
-		return "", fmt.Errorf("%s/%s: %w", project, repo, ErrNoHTTPClone)
+		return "", fmt.Errorf("%s/%s: %w", project, repo, forge.ErrNoHTTPClone)
 	}
 	return r.CloneURL, nil
 }
@@ -393,16 +381,8 @@ func (c *Client) DefaultReviewers(ctx context.Context, project, repo string, rep
 	return out, nil
 }
 
-// NewPR is a pull request to open between two branches of one repository.
-// Branches are bare names, not ref ids.
-type NewPR struct {
-	Title, Description, FromBranch, ToBranch string
-	// Reviewers are user names; none sends no reviewers key.
-	Reviewers []string
-}
-
-// CreatePR opens pr and returns its id.
-func (c *Client) CreatePR(ctx context.Context, project, repo string, pr NewPR) (int, error) {
+// CreatePR opens pr and returns its id. No reviewers sends no reviewers key.
+func (c *Client) CreatePR(ctx context.Context, project, repo string, pr forge.NewPR) (int, error) {
 	type repoRef struct {
 		Slug    string `json:"slug"`
 		Project struct {
@@ -517,13 +497,15 @@ func (c *Client) PostPRComment(ctx context.Context, project, repo string, prID i
 
 // ReplyToComment answers one comment in its thread and returns the new
 // comment's id, so a later reply under it can be told apart from any other.
-// A resolved thread refuses the reply (ThreadResolved).
+// A resolved thread refuses the reply (forge.ErrThreadResolved).
 func (c *Client) ReplyToComment(ctx context.Context, project, repo string, prID, parentCommentID int, text string) (int, error) {
 	var created struct {
 		ID int `json:"id"`
 	}
 	payload := map[string]any{"text": text, "parent": map[string]any{"id": parentCommentID}}
-	if err := c.do(ctx, http.MethodPost, prPath(project, repo, prID)+"/comments", nil, payload, &created); err != nil {
+	if err := c.do(ctx, http.MethodPost, prPath(project, repo, prID)+"/comments", nil, payload, &created); threadResolved(err) {
+		return 0, fmt.Errorf("%w: %w", forge.ErrThreadResolved, err)
+	} else if err != nil {
 		return 0, err
 	}
 	c.log.InfoContext(ctx, "comment_replied", "project", project, "repo", repo, "pr", prID,

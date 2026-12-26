@@ -133,17 +133,17 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	bb := newClients(log)
 	reporter := report.New(report.Deps{
 		DB:               db,
-		Bitbucket:        func(t *config.Team) (report.Bitbucket, error) { return bb.get(t) },
+		Forge:            func(t *config.Team) (report.Forge, error) { return bb.get(t) },
 		Clock:            clock(now),
 		Log:              log,
 		MaxCommentsPerPR: cfg.Scan.MaxCommentsPerPR,
 	})
 	runner, err := run.New(run.Deps{
-		DB:        db,
-		Teams:     served.Teams,
-		Scan:      cfg.Scan,
-		Git:       git,
-		Bitbucket: func(t *config.Team) (run.Bitbucket, error) { return bb.get(t) },
+		DB:    db,
+		Teams: served.Teams,
+		Scan:  cfg.Scan,
+		Git:   git,
+		Forge: func(t *config.Team) (run.Forge, error) { return bb.get(t) },
 		Model: func(t *config.Team) (scan.Asker, error) {
 			if m, ok := models[t.Slug]; ok {
 				return m, nil
@@ -350,7 +350,7 @@ type clients struct {
 }
 
 type clientEntry struct {
-	cfg    config.Bitbucket
+	cfg    config.Forge
 	client *bitbucket.Client
 }
 
@@ -359,18 +359,18 @@ func newClients(log *slog.Logger) *clients {
 }
 
 // get is the team's client, built on first use and kept while the team's
-// Bitbucket settings stay the same.
+// forge settings stay the same.
 func (c *clients) get(t *config.Team) (*bitbucket.Client, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if e, ok := c.by[t.Slug]; ok && e.cfg == t.Bitbucket {
+	if e, ok := c.by[t.Slug]; ok && e.cfg == t.Forge {
 		return e.client, nil
 	}
-	b, err := bitbucket.New(t.Slug, t.Bitbucket, c.log)
+	b, err := bitbucket.New(t.Slug, t.Forge, c.log)
 	if err != nil {
 		return nil, err
 	}
-	c.by[t.Slug] = clientEntry{cfg: t.Bitbucket, client: b}
+	c.by[t.Slug] = clientEntry{cfg: t.Forge, client: b}
 	return b, nil
 }
 

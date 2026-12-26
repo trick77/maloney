@@ -185,7 +185,7 @@ func markerContent(lang config.Lang, date string) []byte {
 //   - prose (headline, explanation, attack) goes through prose: Markdown
 //     punctuation backslash-escaped, line-start block markers escaped, and
 //     every word that could be a mention or an autolink (an '@', "://",
-//     "www.") turned into a code span, where Bitbucket neither links nor
+//     "www.") turned into a code span, where a forge neither links nor
 //     mentions;
 //   - the category and the file are code spans;
 //   - evidence and proof lines are a fenced block whose fence is longer than
@@ -272,7 +272,7 @@ func maskLine(l string) string {
 }
 
 // prose renders model text as inert Markdown: one output line per non-blank
-// input line (Bitbucket shows a single newline as a break), runs of blank
+// input line (a forge shows a single newline as a break), runs of blank
 // lines kept as one paragraph break.
 func prose(s string) string {
 	var out []string
@@ -315,7 +315,7 @@ func proseLine(line string) string {
 	return out
 }
 
-// linkish is a word Bitbucket could turn into a mention or a link.
+// linkish is a word a forge could turn into a mention or a link.
 func linkish(w string) bool {
 	lw := strings.ToLower(w)
 	return strings.Contains(w, "@") || strings.Contains(w, "://") || strings.Contains(lw, "www.") ||

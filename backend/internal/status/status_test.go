@@ -22,7 +22,7 @@ var t0 = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
 func alpha() *config.Team {
 	return &config.Team{Slug: "alpha", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
-		Bitbucket:     config.Bitbucket{BaseURL: "https://bitbucket.example.com/bb", Token: markToken, Username: "bot"},
+		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: "https://bitbucket.example.com/bb", Token: markToken, Username: "bot"},
 		WebhookSecret: markWebhook, APIKey: markAPIKey}
 }
 
@@ -70,7 +70,7 @@ func seedAlpha(t *testing.T, db *Deps) {
 }
 
 func TestPage(t *testing.T) {
-	beta := &config.Team{Slug: "beta", Model: "claude-x", Language: config.DE, Bitbucket: config.Bitbucket{BaseURL: "https://b.example"}}
+	beta := &config.Team{Slug: "beta", Model: "claude-x", Language: config.DE, Forge: config.Forge{BaseURL: "https://b.example"}}
 	d := deps(t, []*config.Team{alpha(), beta}, map[string]string{
 		"zeta":  "bitbucket.token_env: environment variable ZETA_TOKEN is not set",
 		"gamma": "model: <script>alert(1)</script>",

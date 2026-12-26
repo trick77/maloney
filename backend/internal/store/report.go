@@ -10,8 +10,8 @@ import (
 )
 
 // Two id spaces meet here: a prs row's own id (PR.ID, findings.scan_pr_id;
-// parameters named prRowID) and Bitbucket's PR id (PR.PRID, mutes.pr_id,
-// notices.pr_id; parameters named bitbucketPRID).
+// parameters named prRowID) and the forge's PR id (PR.PRID, mutes.pr_id,
+// notices.pr_id; parameters named forgePRID).
 
 // NewPR is a report PR to open: the repo, the branch it comes from
 // (maloney/security-scan-<day>) and the commit the branch is cut at.
@@ -29,7 +29,7 @@ var ErrLivePR = errors.New("the repo already has a live report PR")
 // prStates are the states SetPRState may set.
 var prStates = []string{PROpen, PRDeclined, PRMerged, PRDeleted}
 
-// InsertPR writes the report PR's row in state opening, before Bitbucket is
+// InsertPR writes the report PR's row in state opening, before the forge is
 // asked, and returns its row id; ErrLivePR when the repo has a live one.
 func InsertPR(ctx context.Context, db *sql.DB, p NewPR, now time.Time) (int64, error) {
 	var id int64
@@ -64,16 +64,16 @@ func noLivePR(ctx context.Context, tx *sql.Tx, team, project, repo string, excep
 	return nil
 }
 
-// SetPROpened records Bitbucket's id of the PR the opening row became and
+// SetPROpened records the forge's id of the PR the opening row became and
 // moves it to open. ErrNotFound when the row is not opening.
-func SetPROpened(ctx context.Context, q Querier, prRowID int64, bitbucketPRID int) error {
+func SetPROpened(ctx context.Context, q Querier, prRowID int64, forgePRID int) error {
 	return execOne(ctx, q, fmt.Sprintf("open pr row %d", prRowID),
-		`UPDATE prs SET pr_id = ?, state = ? WHERE id = ? AND state = ?`, bitbucketPRID, PROpen, prRowID, PROpening)
+		`UPDATE prs SET pr_id = ?, state = ? WHERE id = ? AND state = ?`, forgePRID, PROpen, prRowID, PROpening)
 }
 
 // SetPRState moves a PR row to state: PRDeclined, PRMerged or PRDeleted
 // close it (closed_at = now; PRDeleted also clears a stuck opening row),
-// PROpen reopens a closed one (Bitbucket reopens declined PRs), ErrLivePR
+// PROpen reopens a closed one (a forge reopens declined PRs), ErrLivePR
 // when the repo has another live one by then.
 func SetPRState(ctx context.Context, db *sql.DB, prRowID int64, state string, now time.Time) error {
 	if !slices.Contains(prStates, state) {
@@ -132,14 +132,14 @@ func LivePR(ctx context.Context, q Querier, team, project, repo string) (*PR, er
 		team, project, repo, PROpening, PROpen)
 }
 
-// PRByBitbucketID is the repo's PR row Bitbucket knows as bitbucketPRID,
+// PRByForgeID is the repo's PR row the forge knows as forgePRID,
 // nil when it is none of ours.
-func PRByBitbucketID(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int) (*PR, error) {
+func PRByForgeID(ctx context.Context, q Querier, team, project, repo string, forgePRID int) (*PR, error) {
 	return getPR(ctx, q, prSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND pr_id = ?
-		ORDER BY id DESC LIMIT 1`, team, project, repo, bitbucketPRID)
+		ORDER BY id DESC LIMIT 1`, team, project, repo, forgePRID)
 }
 
-// MarkReported links a finding to the PR row and the Bitbucket comment it
+// MarkReported links a finding to the PR row and the forge's comment it
 // was posted as, reported_at = now. A finding reported in a PR that closed
 // is relinked to the new one. ErrNotFound for a missing finding.
 func MarkReported(ctx context.Context, q Querier, findingID, prRowID, commentID int64, now time.Time) error {
@@ -149,7 +149,7 @@ func MarkReported(ctx context.Context, q Querier, findingID, prRowID, commentID 
 }
 
 // MaxCommentFailures is the refusals of a finding's comment (FailComment)
-// after which the finding is given up: Bitbucket refuses that comment every
+// after which the finding is given up: the forge refuses that comment every
 // time, and each retry would open a PR holding only it, empty.
 const MaxCommentFailures = 3
 
@@ -205,15 +205,15 @@ func PRFindings(ctx context.Context, q Querier, prRowID int64) ([]Finding, error
 }
 
 // FindingsByComment are the findings comment commentID stands for in the
-// repo's PR Bitbucket knows as bitbucketPRID, oldest first, none when that
+// repo's PR the forge knows as forgePRID, oldest first, none when that
 // comment holds none of ours (the webhook's lookup of a reply's parent).
 // More than one when the report linked a finding overlapping a posted one to
 // that comment instead of posting it again.
-func FindingsByComment(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, commentID int64) ([]Finding, error) {
+func FindingsByComment(ctx context.Context, q Querier, team, project, repo string, forgePRID int, commentID int64) ([]Finding, error) {
 	return queryFindings(ctx, q, findingSelect+`
 		JOIN prs p ON p.id = f.scan_pr_id
 		WHERE p.team_slug = ? AND p.project_key = ? AND p.repo_slug = ? AND p.pr_id = ? AND f.comment_id = ?
-		ORDER BY f.id`, team, project, repo, bitbucketPRID, commentID)
+		ORDER BY f.id`, team, project, repo, forgePRID, commentID)
 }
 
 // InsertMutes mutes every finding in findingIDs as InsertMute does, all in
@@ -221,12 +221,12 @@ func FindingsByComment(ctx context.Context, q Querier, team, project, repo strin
 // comment stands for, each with a mute on its own evidence hashes. Returns
 // the findings newly muted, in findingIDs' order; a redelivery returns none.
 // ErrNotFound, and nothing written, when one is missing.
-func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) ([]int64, error) {
+func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, forgePRID int, replyID int64, mutedBy string, now time.Time) ([]int64, error) {
 	created := []int64{}
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
 		created = created[:0]
 		for _, id := range findingIDs {
-			ok, err := insertMute(ctx, tx, id, bitbucketPRID, replyID, mutedBy, now)
+			ok, err := insertMute(ctx, tx, id, forgePRID, replyID, mutedBy, now)
 			if err != nil {
 				return err
 			}
@@ -244,13 +244,13 @@ func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, bitbucketP
 
 // insertMute writes the finding's mutes row and sets it muted, true when it
 // was not muted before. ErrNotFound for a missing finding.
-func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) (bool, error) {
+func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, forgePRID int, replyID int64, mutedBy string, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
 		       comment_id, muted_by, created_at)
 		SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?
 		FROM findings WHERE id = ?
-		ON CONFLICT (finding_id) DO NOTHING`, bitbucketPRID, replyID, mutedBy, formatTime(now), findingID)
+		ON CONFLICT (finding_id) DO NOTHING`, forgePRID, replyID, mutedBy, formatTime(now), findingID)
 	if err != nil {
 		return false, fmt.Errorf("insert mute: %w", err)
 	}
@@ -276,15 +276,15 @@ func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, bitbucketPRID 
 
 // InsertMute mutes the finding, in one transaction: a mutes row carrying
 // the finding's repo, file and evidence hashes (what later findings are
-// matched on), and the finding's status set to muted. bitbucketPRID is the
+// matched on), and the finding's status set to muted. forgePRID is the
 // PR, replyID the reply that muted it, mutedBy the replier's user slug.
 // Idempotent for a redelivered webhook: a finding muted already returns its
 // first mute and created false. ErrNotFound for a missing finding.
-func InsertMute(ctx context.Context, db *sql.DB, findingID int64, bitbucketPRID int, replyID int64, mutedBy string, now time.Time) (Mute, bool, error) {
+func InsertMute(ctx context.Context, db *sql.DB, findingID int64, forgePRID int, replyID int64, mutedBy string, now time.Time) (Mute, bool, error) {
 	var created bool
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
 		var err error
-		created, err = insertMute(ctx, tx, findingID, bitbucketPRID, replyID, mutedBy, now)
+		created, err = insertMute(ctx, tx, findingID, forgePRID, replyID, mutedBy, now)
 		return err
 	})
 	if err != nil {
@@ -301,13 +301,13 @@ func InsertMute(ctx context.Context, db *sql.DB, findingID int64, bitbucketPRID 
 }
 
 // RecordNotice claims the bot's one answer in a comment thread (rootCommentID
-// on Bitbucket PR bitbucketPRID): true for the caller that should post it,
+// on the forge's PR forgePRID): true for the caller that should post it,
 // false when it was claimed before. Claim, then post; a post that fails
 // gives the claim back with DeleteNotice, so the next delivery retries.
-func RecordNotice(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, rootCommentID int64, now time.Time) (bool, error) {
+func RecordNotice(ctx context.Context, q Querier, team, project, repo string, forgePRID int, rootCommentID int64, now time.Time) (bool, error) {
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, team, project, repo, bitbucketPRID, rootCommentID, formatTime(now))
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, team, project, repo, forgePRID, rootCommentID, formatTime(now))
 	if err != nil {
 		return false, fmt.Errorf("record notice: %w", err)
 	}
@@ -319,10 +319,10 @@ func RecordNotice(ctx context.Context, q Querier, team, project, repo string, bi
 }
 
 // DeleteNotice gives a thread's notice claim back (its post failed).
-func DeleteNotice(ctx context.Context, q Querier, team, project, repo string, bitbucketPRID int, rootCommentID int64) error {
+func DeleteNotice(ctx context.Context, q Querier, team, project, repo string, forgePRID int, rootCommentID int64) error {
 	if _, err := q.ExecContext(ctx, `
 		DELETE FROM notices WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND pr_id = ? AND root_comment_id = ?`,
-		team, project, repo, bitbucketPRID, rootCommentID); err != nil {
+		team, project, repo, forgePRID, rootCommentID); err != nil {
 		return fmt.Errorf("delete notice: %w", err)
 	}
 	return nil

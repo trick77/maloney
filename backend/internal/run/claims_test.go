@@ -169,7 +169,7 @@ func TestCloneSweepKeepsRunningScan(t *testing.T) {
 		t.Fatalf("a after day 1 = %+v, want running", s)
 	}
 	for _, r := range []gitrepo.Repo{{Team: "t1", Project: "PRJ", Slug: "b"}, {Team: "t2", Project: "PRJ", Slug: "b"}} {
-		if _, err := e.git.Fetch(t.Context(), r, orphan.remote.URL, "bot-token", "main"); err != nil {
+		if _, err := e.git.Fetch(t.Context(), r, orphan.remote.URL, "Bearer bot-token", "main"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -178,8 +178,8 @@ func TestCloneSweepKeepsRunningScan(t *testing.T) {
 	e.bb.setFail(failRepo("RepoInfo", "OPS", "a"))
 
 	e.runDay(e.runner(), tm, day2)
-	if got := e.dayOutcome("t1", day2); got != store.DayBitbucketFailed {
-		t.Fatalf("day 2 outcome = %q, want %q", got, store.DayBitbucketFailed)
+	if got := e.dayOutcome("t1", day2); got != store.DayForgeFailed {
+		t.Fatalf("day 2 outcome = %q, want %q", got, store.DayForgeFailed)
 	}
 	if !e.hasClone("t1", "OPS", "a") {
 		t.Error("running scan's clone was swept")

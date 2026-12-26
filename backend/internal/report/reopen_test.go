@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -85,7 +85,7 @@ func TestReportReopenCheckFails(t *testing.T) {
 	d.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	closedPR(t, d, 8, store.PRDeclined)
 	bb.prs = append(bb.prs, fakePR{id: 8, branch: day, state: "DECLINED"})
-	bb.failPRState = &bitbucket.StatusError{Method: "GET", Path: "/pull-requests/8", Status: http.StatusBadGateway}
+	bb.failPRState = &forge.StatusError{Method: "GET", Path: "/pull-requests/8", Status: http.StatusBadGateway}
 	scanID := newScan(t, db, commit)
 	insert(t, db, distinct(scanID, 1)...)
 
@@ -114,7 +114,7 @@ func TestReopenedGoneOrError(t *testing.T) {
 	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err != nil || got {
 		t.Fatalf("gone: Reopened() = %v, %v", got, err)
 	}
-	d.Bitbucket = func(*config.Team) (Bitbucket, error) { return nil, errors.New("no client") }
+	d.Forge = func(*config.Team) (Forge, error) { return nil, errors.New("no client") }
 	if got, err := Reopened(t.Context(), d, tm, "P", "r"); err == nil || got {
 		t.Errorf("client error: Reopened() = %v, %v; want the error", got, err)
 	}

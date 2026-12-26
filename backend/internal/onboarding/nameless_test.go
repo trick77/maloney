@@ -20,8 +20,10 @@ type namelessAdmin struct {
 	// invitation and does not add to it.
 	write    map[string]bool
 	grantErr error
-	calls    int
-	writes   []string
+	// accessErr fails every Access.
+	accessErr error
+	calls     int
+	writes    []string
 }
 
 func (f *namelessAdmin) Hooks(_ context.Context, project, repo string) ([]forge.Hook, error) {
@@ -61,6 +63,9 @@ func (f *namelessAdmin) DeleteHook(_ context.Context, project, repo string, id i
 func (f *namelessAdmin) Access(_ context.Context, project, repo, _ string) (forge.Access, error) {
 	if repo == "" {
 		return forge.Access{}, forge.ErrUnsupported
+	}
+	if f.accessErr != nil {
+		return forge.Access{}, f.accessErr
 	}
 	if f.write[hookKey(project, repo)] {
 		return forge.Access{CanWrite: true, Label: "write"}, nil
@@ -129,8 +134,9 @@ func TestNamelessStatus(t *testing.T) {
 // hook is created next to the ones of others.
 func TestNamelessClaimGrantsAcceptsAndHooks(t *testing.T) {
 	admin := namelessWith(forge.Hook{ID: 1, URL: "https://ci.test/hook"})
-	admin.write = nil
+	admin.write = map[string]bool{}
 	bot, st := botReading(), &fakeStore{}
+	bot.onAccept = func(key string) { admin.write[key] = true }
 	req := Request{Admin: admin, Bot: bot, Claims: st, Team: githubTeam(), WebhookURL: webhookURL,
 		Caller: "team:" + team, Opts: Options{GrantBot: true}}
 	res, err := ClaimAndOnboard(context.Background(), req, []config.ProjectScope{repos("acme", "api")})
@@ -185,6 +191,25 @@ func TestNamelessGrantFailures(t *testing.T) {
 	bot.acceptErr = transportErr("dial tcp: timeout")
 	if _, err = run(admin, bot, Options{GrantBot: true}); !errors.Is(err, bot.acceptErr) {
 		t.Errorf("unreachable on accept = %v", err)
+	}
+
+	// Granted and accepted, but the account named is not the one that gained
+	// access: no success, no hook.
+	admin, bot = namelessWith(), botReading()
+	if res, err = run(admin, bot, Options{GrantBot: true}); err != nil || res.Status != "failed" ||
+		res.Detail != "maloney-bot was granted write but still cannot write: is `username` the account "+
+			"the token belongs to, and is the invitation accepted?" ||
+		len(bot.accepted) != 1 || !slices.Equal(admin.writes, []string{"grant acme/api maloney-bot"}) {
+		t.Errorf("no access after the grant = %+v, %v, writes %v", res, err, admin.writes)
+	}
+	admin.accessErr = statusErr(500, "boom")
+	if res, err = run(admin, bot, Options{GrantBot: true}); err != nil || res.Status != "failed" ||
+		res.Detail != "read the access of maloney-bot after granting write: HTTP 500: boom" {
+		t.Errorf("access unreadable after the grant = %+v, %v", res, err)
+	}
+	admin.accessErr = transportErr("dial tcp: timeout")
+	if _, err = run(admin, bot, Options{GrantBot: true}); !errors.Is(err, admin.accessErr) {
+		t.Errorf("unreachable after the grant = %v", err)
 	}
 }
 

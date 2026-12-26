@@ -101,13 +101,7 @@ func (o *Onboarder) claim(ctx context.Context, target Target) Claim {
 		return Claim{Owned: false, Kind: kind}
 	}
 
-	var err error
-	if target.Repo == "" {
-		err = o.bot.GetProject(ctx, target.Project)
-	} else {
-		_, err = o.bot.RepoInfo(ctx, target.Project, target.Repo)
-	}
-	if err != nil {
+	if err := reach(ctx, o.bot, target); err != nil {
 		o.log.InfoContext(ctx, "bot_unreachable", "target", target.Key(), logging.Err(err))
 		return Claim{Owned: true, Kind: kind}
 	}
@@ -123,6 +117,15 @@ func (o *Onboarder) claim(ctx context.Context, target Target) Claim {
 		return Claim{Owned: true, Kind: kind}
 	}
 	return Claim{Owned: true, Kind: kind, BotCanWrite: true}
+}
+
+// reach reads the target on the bot's own token, nil when the bot can see it.
+func reach(ctx context.Context, bot BotClient, target Target) error {
+	if target.Repo == "" {
+		return bot.GetProject(ctx, target.Project)
+	}
+	_, err := bot.RepoInfo(ctx, target.Project, target.Repo)
+	return err
 }
 
 // isOurs reports whether a hook belongs to this instance. The trailing slash

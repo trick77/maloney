@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/trick77/maloney/internal/forge"
@@ -20,6 +21,10 @@ const (
 	eventPullRequest   = "pull_request"
 	eventReviewComment = "pull_request_review_comment"
 )
+
+// trustedAuthors are the author associations whose comments count. On a
+// public repo anyone can comment, and a comment can mute a finding.
+var trustedAuthors = []string{"OWNER", "MEMBER", "COLLABORATOR"}
 
 var errInvalidPayload = errors.New("invalid webhook payload")
 
@@ -45,7 +50,9 @@ type payload struct {
 		ID          int64  `json:"id"`
 		InReplyToID int64  `json:"in_reply_to_id"`
 		Body        string `json:"body"`
-		User        struct {
+		// AuthorAssociation is the author's tie to the repository.
+		AuthorAssociation string `json:"author_association"`
+		User              struct {
 			Login string `json:"login"`
 		} `json:"user"`
 	} `json:"comment"`
@@ -57,9 +64,9 @@ type payload struct {
 	} `json:"repository"`
 }
 
-// DecodeWebhook reads a delivery: a closed PR, a new review comment, or an
-// event nothing is done for. One acted on that lacks the PR's number, or the
-// comment's id or author, is an error.
+// DecodeWebhook reads a delivery: a closed PR, a new review comment by
+// someone with a tie to the repo, or an event nothing is done for. One acted
+// on that lacks the PR's number, or the comment's id or author, is an error.
 func (c *Client) DecodeWebhook(h http.Header, body []byte) (forge.Event, error) {
 	name := h.Get(eventHeader)
 	ignored := forge.Event{Name: name}
@@ -94,6 +101,10 @@ func (c *Client) DecodeWebhook(h http.Header, body []byte) (forge.Event, error) 
 		ev.Author, ev.AuthorSlug = p.Comment.User.Login, p.Comment.User.Login
 		if ev.CommentID <= 0 || ev.Author == "" {
 			return forge.Event{}, fmt.Errorf("%w: comment.id and comment.user.login are required", errInvalidPayload)
+		}
+		if !slices.Contains(trustedAuthors, p.Comment.AuthorAssociation) {
+			ignored.Name += " (author without access)"
+			return ignored, nil
 		}
 	default:
 		return ignored, nil

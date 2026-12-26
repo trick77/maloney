@@ -481,7 +481,7 @@ func TestGitHubHooks(t *testing.T) {
 	c = recv("pull_request_review_comment")
 	cm := c["comment"].(obj)
 	if cm["body"] != "why" || cm["in_reply_to_id"] != float64(first.ID) || cm["user"].(obj)["login"] != AliceUser ||
-		cm["path"] != "a.txt" || cm["line"] != 1.0 || c["pull_request"].(obj)["number"] != 1.0 ||
+		cm["author_association"] != "COLLABORATOR" || cm["path"] != "a.txt" || cm["line"] != 1.0 || c["pull_request"].(obj)["number"] != 1.0 ||
 		c["repository"].(obj)["full_name"] != SeedProject+"/"+SeedVulnerable ||
 		c["repository"].(obj)["owner"].(obj)["login"] != SeedProject || c["sender"].(obj)["login"] != AliceUser {
 		t.Errorf("reply event = %v", c)

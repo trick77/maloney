@@ -768,7 +768,8 @@ func ghPayload(action string, merged bool, extra string) []byte {
 }
 
 func ghReply(id int, author, text string) []byte {
-	return ghPayload("created", false, fmt.Sprintf(`,"comment":{"id":%d,"in_reply_to_id":%d,"body":%q,"user":{"login":%q}}`,
+	return ghPayload("created", false, fmt.Sprintf(
+		`,"comment":{"id":%d,"in_reply_to_id":%d,"body":%q,"user":{"login":%q},"author_association":"COLLABORATOR"}`,
 		id, findingComment, text, author))
 }
 

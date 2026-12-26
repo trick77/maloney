@@ -482,10 +482,10 @@ func TestRemoveAndUnclaimRejectsWhatTheTeamCannotGiveUp(t *testing.T) {
 	}
 }
 
-// A claim on a target deleted in Bitbucket (404 on the admin proof) can be
-// given up: no hook step, the claim and the data still go, the row says so.
-// The other targets of the request are removed as usual. Claiming keeps
-// failing on a 404.
+// A claim on a target deleted in Bitbucket (404 to the caller and to the
+// bot) can be given up: no hook step, the claim and the data still go, the
+// row says so. The other targets of the request are removed as usual.
+// Claiming keeps failing on a 404.
 func TestRemoveAndUnclaimDeletedTarget(t *testing.T) {
 	admin := removeAdmin()
 	delete(admin.hooks, "PROJ/a")
@@ -527,6 +527,44 @@ func TestRemoveAndUnclaimDeletedTarget(t *testing.T) {
 	var ue *UpstreamError
 	if !errors.As(err, &ue) || ue.Status != 404 {
 		t.Errorf("claim on a deleted target = %v, want the 404 as *UpstreamError", err)
+	}
+}
+
+// A 404 to the caller alone is no proof that the target is gone: while the
+// bot still reaches it, it is refused like any target without admin, claim
+// and scans kept. A bot failure other than a 404 aborts the request.
+func TestRemoveAndUnclaimNotFoundForTheCallerOnly(t *testing.T) {
+	for _, c := range []struct {
+		repo  string
+		scope config.ProjectScope
+	}{{"a", repos("PROJ", "a")}, {"", whole("PROJ")}} {
+		key := hookKey("PROJ", c.repo)
+		for _, dry := range []bool{true, false} {
+			admin := &fakeAdmin{}
+			st := (&fakeStore{purgeN: map[string]int{key: 4}}).claimed(team, "PROJ", c.repo)
+			res, err := RemoveAndUnclaim(context.Background(),
+				request(admin, botReading(key), st, newTeam(), Options{DryRun: dry}), []config.ProjectScope{c.scope})
+			if err != nil {
+				t.Fatalf("%s dry=%t: %v", key, dry, err)
+			}
+			if len(res.Results) != 1 || res.Results[0].Status != "failed" || res.Healthy ||
+				res.Results[0].Detail != "no project admin on "+key+" with this token; not removed" {
+				t.Errorf("%s dry=%t: results = %+v", key, dry, res.Results)
+			}
+			if len(st.rows) != 1 || st.unclaims != 0 || len(st.counted) != 0 || len(res.Unclaimed) != 0 || res.PurgedScans != 0 {
+				t.Errorf("%s dry=%t: rows %v, unclaims %d, counted %v, result %+v", key, dry, st.rows, st.unclaims, st.counted, res)
+			}
+		}
+
+		for status, botErr := range map[int]error{500: statusErr(500, "boom"), 401: statusErr(401, "no"), 0: transportErr("timeout")} {
+			st := (&fakeStore{}).claimed(team, "PROJ", c.repo)
+			_, err := RemoveAndUnclaim(context.Background(),
+				request(&fakeAdmin{}, &fakeBot{err: botErr}, st, newTeam(), Options{}), []config.ProjectScope{c.scope})
+			var ue *UpstreamError
+			if !errors.As(err, &ue) || ue.Status != status || ue.Target != key || len(st.rows) != 1 || st.unclaims != 0 {
+				t.Errorf("%s, bot failing with %v: err = %v, rows %v", key, botErr, err, st.rows)
+			}
+		}
 	}
 }
 

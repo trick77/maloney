@@ -233,6 +233,9 @@ type fakeBot struct {
 	// accepted are the targets AcceptAccess was asked for; acceptErr fails it.
 	accepted  []string
 	acceptErr error
+	// onAccept runs for a target accepted, for a forge where that is what
+	// gives access.
+	onAccept func(key string)
 }
 
 func (f *fakeBot) answer(key string) error {
@@ -257,6 +260,9 @@ func (f *fakeBot) BotUsername() string { return botName }
 
 func (f *fakeBot) AcceptAccess(_ context.Context, project, repo string) error {
 	f.accepted = append(f.accepted, hookKey(project, repo))
+	if f.acceptErr == nil && f.onAccept != nil {
+		f.onAccept(hookKey(project, repo))
+	}
 	return f.acceptErr
 }
 

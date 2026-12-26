@@ -19,8 +19,8 @@ import (
 // It is not a boolean: only 401 and 403 are a plain "no". Any other status
 // (404 included) and any transport failure come back as *UpstreamError,
 // because that is the forge's fault and not the caller's. The caller aborts
-// the whole request on one, never one target; only RemoveAndUnclaim reads a
-// 404 as the target deleted on the forge.
+// the whole request on one, never one target; only RemoveAndUnclaim looks
+// further into a 404 (goneForBot).
 func HasAdmin(ctx context.Context, admin AdminClient, target Target) (bool, error) {
 	if _, err := admin.Hooks(ctx, target.Project, target.Repo); err != nil {
 		s := forge.Status(err)
@@ -343,8 +343,8 @@ type RemoveResult struct {
 // hook and data kept. A whole-project scope means every claim the team has
 // on that project, whether it holds the project or some of its repos.
 // Giving a target up needs the same proof as taking it: admin on it. A
-// target deleted on the forge (404 on the proof) is given up without: its
-// claim and data go, there is no hook left to remove.
+// target deleted on the forge (404 on the proof, and to the bot) is given up
+// without: its claim and data go, there is no hook left to remove.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
 	if err := refuseProjects(req.Team, scopes); err != nil {
@@ -410,18 +410,22 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		}
 	}
 
-	// A 404 from the admin proof is the target deleted on the forge: the
-	// claim (and with it the target, for every other team) could otherwise
-	// never be given up. The caller is the team, by its secret; the target
-	// is its own claim. Only here: claiming keeps failing on a 404.
+	// A 404 from the admin proof that the bot gets too is the target deleted
+	// on the forge: the claim (and with it the target, for every other team)
+	// could otherwise never be given up. The caller is the team, by its
+	// secret; the target is its own claim. Only here: claiming keeps failing
+	// on a 404.
 	var proven, gone []Target
 	results := []TargetResult{}
 	for _, target := range giveUp {
 		ok, err := HasAdmin(ctx, req.Admin, target)
 		var ue *UpstreamError
 		if errors.As(err, &ue) && ue.Status == http.StatusNotFound {
-			gone = append(gone, target)
-			continue
+			var isGone bool
+			if isGone, err = goneForBot(ctx, req.Bot, target); isGone {
+				gone = append(gone, target)
+				continue
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -507,6 +511,21 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 	out.Text = RenderResults(results)
 	out.Healthy = ResultsHealthy(results)
 	return out, nil
+}
+
+// goneForBot reports whether the bot gets a 404 on target as well. A forge
+// may answer the caller 404 for a private repo its token cannot see, so the
+// caller's 404 alone proves nothing. Any other failure is an *UpstreamError.
+func goneForBot(ctx context.Context, bot BotClient, target Target) (bool, error) {
+	err := reach(ctx, bot, target)
+	switch s := forge.Status(err); {
+	case err == nil:
+		return false, nil
+	case s == http.StatusNotFound:
+		return true, nil
+	default:
+		return false, &UpstreamError{Target: target.Key(), Status: s, Err: err}
+	}
 }
 
 // shadowedByYAML reports whether the team's teams.yaml block holds all of

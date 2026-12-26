@@ -587,7 +587,8 @@ func (s *Server) ghPullFiles(w http.ResponseWriter, r *http.Request, _ string) {
 
 func ghCommentJSON(c *comment) map[string]any {
 	out := map[string]any{"id": c.id, "body": c.text, "path": c.review.path, "line": c.review.line,
-		"commit_id": c.review.commit, "user": ghUserJSON(c.author), "pull_request_review_id": c.review.id}
+		"commit_id": c.review.commit, "user": ghUserJSON(c.author), "author_association": "COLLABORATOR",
+		"pull_request_review_id": c.review.id}
 	if c.parent != 0 {
 		out["in_reply_to_id"] = c.parent
 	}

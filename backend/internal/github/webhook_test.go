@@ -113,6 +113,31 @@ func TestDecodeWebhook(t *testing.T) {
 	}
 }
 
+// Anyone can comment on a public repo; only someone with a tie to it counts.
+func TestCommentAuthorAssociation(t *testing.T) {
+	c := newClient(t, "https://github.com", "x")
+	h := http.Header{}
+	h.Set("X-GitHub-Event", "pull_request_review_comment")
+	comment := forge.Event{Kind: forge.EventComment, Name: "pull_request_review_comment", Project: "o", Repo: "r",
+		PRID: 1, CommentID: 5, ParentID: 4, ReplyTo: 4, Text: "Fehlalarm", Author: "a", AuthorSlug: "a"}
+	ignored := forge.Event{Name: "pull_request_review_comment (author without access)"}
+	for field, want := range map[string]forge.Event{
+		`"author_association":"OWNER",`:        comment,
+		`"author_association":"MEMBER",`:       comment,
+		`"author_association":"COLLABORATOR",`: comment,
+		`"author_association":"CONTRIBUTOR",`:  ignored,
+		`"author_association":"NONE",`:         ignored,
+		`"author_association":null,`:           ignored,
+		``:                                     ignored,
+	} {
+		body := `{"action":"created","comment":{` + field + `"id":5,"in_reply_to_id":4,"body":"Fehlalarm","user":{"login":"a"}},
+			"pull_request":{"number":1},"repository":{"name":"r","owner":{"login":"o"}}}`
+		if ev, err := c.DecodeWebhook(h, []byte(body)); err != nil || ev != want {
+			t.Errorf("%q: event = %+v, %v, want %+v", field, ev, err, want)
+		}
+	}
+}
+
 func TestWebhookSignature(t *testing.T) {
 	c := newClient(t, "https://github.com", "x")
 	for value, want := range map[string]string{"": "", "sha1=ab": "", "sha256=ab12": "ab12"} {

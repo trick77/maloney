@@ -28,7 +28,7 @@ const OnboardRoute = "POST /onboard/{team}"
 const maxBodyBytes = 1 << 20
 
 // tokenHeader carries the caller's own token on the team's forge.
-const tokenHeader = "X-Forge-Token"
+const tokenHeader = "X-Forge-Token" //nolint:gosec // G101: a header name, not a credential
 
 // Forge is a team's client on its bot account as onboarding uses it: the
 // bot's reachability proof, and a copy on the caller's own token for the

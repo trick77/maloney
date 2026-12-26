@@ -48,7 +48,7 @@ func TestSettleClientError(t *testing.T) {
 		Branch: day, CommitID: "head"}, t0); err != nil {
 		t.Fatal(err)
 	}
-	d := Deps{DB: db, Bitbucket: func(*config.Team) (Bitbucket, error) { return nil, errors.New("no client") }}
+	d := Deps{DB: db, Forge: func(*config.Team) (Forge, error) { return nil, errors.New("no client") }}
 	if live, err := Settle(t.Context(), d, testTeam(config.EN), "P", "r"); err == nil || !live {
 		t.Errorf("Settle() = %v, %v; want live and the error", live, err)
 	}

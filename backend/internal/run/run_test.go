@@ -1070,10 +1070,10 @@ func TestOneTeamFailingDoesNotStopTheOther(t *testing.T) {
 	var badDays atomic.Int32
 	r, err := New(Deps{
 		DB: e.db, Scan: e.scan, Git: e.git, Teams: []*config.Team{bad, good, team("off")},
-		Bitbucket: func(tm *config.Team) (Bitbucket, error) {
+		Forge: func(tm *config.Team) (Forge, error) {
 			if tm.Slug == "bad" {
 				badDays.Add(1)
-				panic("bitbucket client exploded")
+				panic("forge client exploded")
 			}
 			return e.bb, nil
 		},
@@ -1119,15 +1119,15 @@ func TestOneTeamFailingDoesNotStopTheOther(t *testing.T) {
 // Every line of a failed day carries its run_id, the one with the cause
 // included.
 func TestFailedDayLinesShareRunID(t *testing.T) {
-	for name, client := range map[string]func() (Bitbucket, error){
-		"error": func() (Bitbucket, error) { return nil, errors.New("client exploded") },
-		"panic": func() (Bitbucket, error) { panic("client exploded") },
+	for name, client := range map[string]func() (Forge, error){
+		"error": func() (Forge, error) { return nil, errors.New("client exploded") },
+		"panic": func() (Forge, error) { panic("client exploded") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, 10)
 			r := e.runner()
 			r.d.Teams = []*config.Team{team("t1", whole("PRJ"))}
-			r.d.Bitbucket = func(*config.Team) (Bitbucket, error) { return client() }
+			r.d.Forge = func(*config.Team) (Forge, error) { return client() }
 			var logs bytes.Buffer
 			r.log = slog.New(logging.NewECSHandler(&logs, slog.LevelDebug, "maloney", "test", nil))
 			ctx, cancel := context.WithCancel(waittest.Context(t))

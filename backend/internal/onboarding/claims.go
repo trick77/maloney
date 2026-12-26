@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // HasAdmin proves the caller's token has project admin on the target by
@@ -23,7 +23,7 @@ import (
 // 404 as the target deleted in Bitbucket.
 func HasAdmin(ctx context.Context, admin AdminClient, target Target) (bool, error) {
 	if _, err := admin.ListWebhooks(ctx, target.Project, target.Repo); err != nil {
-		s := bitbucket.Status(err)
+		s := forge.Status(err)
 		if s == http.StatusUnauthorized || s == http.StatusForbidden {
 			return false, nil
 		}
@@ -63,7 +63,7 @@ func (r *Request) log() *slog.Logger {
 // Effective is team as it holds targets right now: its teams.yaml projects
 // united with its claims on its current server. A copy; team is not mutated.
 func Effective(ctx context.Context, st ClaimStore, team *config.Team) (*config.Team, error) {
-	claims, err := st.ClaimsOn(ctx, team.Slug, team.Bitbucket.BaseURL)
+	claims, err := st.ClaimsOn(ctx, team.Slug, team.Forge.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}
@@ -96,11 +96,11 @@ type ClaimResult struct {
 func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectScope) (*ClaimResult, error) {
 	log := req.log()
 	for _, scope := range scopes {
-		if c := yamlHolder(req.Others, req.Team.Bitbucket.BaseURL, scope); c != nil {
+		if c := yamlHolder(req.Others, req.Team.Forge.BaseURL, scope); c != nil {
 			return nil, c
 		}
 	}
-	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
+	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Forge.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}
@@ -142,7 +142,7 @@ func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectSc
 	toClaim, yamlHeld := splitYAMLHeld(req.Team, proven)
 	out := &ClaimResult{Claimed: []string{}}
 	if len(toClaim) > 0 && !req.Opts.DryRun {
-		claimed, err := req.Claims.AddClaims(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, toClaim, req.Caller)
+		claimed, err := req.Claims.AddClaims(ctx, req.Team.Slug, req.Team.Forge.BaseURL, toClaim, req.Caller)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +229,7 @@ func actionFor(opts Options) Action {
 // slugs compare case-insensitively, as Bitbucket's do.
 func yamlHolder(others []*config.Team, server string, scope config.ProjectScope) *ClaimConflict {
 	for _, other := range others {
-		if other.Bitbucket.BaseURL != server {
+		if other.Forge.BaseURL != server {
 			continue
 		}
 		for _, held := range other.Projects {
@@ -305,7 +305,7 @@ func YAMLOverlaps(claims []StoredClaim, teams []*config.Team) []ClaimOverlap {
 func InertClaims(claims []StoredClaim, teams []*config.Team) map[string]map[string]int {
 	current := map[string]string{}
 	for _, t := range teams {
-		current[t.Slug] = t.Bitbucket.BaseURL
+		current[t.Slug] = t.Forge.BaseURL
 	}
 	out := map[string]map[string]int{}
 	for _, c := range claims {
@@ -343,7 +343,7 @@ type RemoveResult struct {
 // claim and data go, there is no hook left to remove.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
-	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL)
+	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Forge.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)
 	}
@@ -468,7 +468,7 @@ func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectS
 		for _, t := range append(slices.Clone(purge), shadowed...) {
 			drop = append(drop, scopeOf(t))
 		}
-		unclaimed, purged, err := req.Claims.Unclaim(ctx, req.Team.Slug, req.Team.Bitbucket.BaseURL, drop, purge)
+		unclaimed, purged, err := req.Claims.Unclaim(ctx, req.Team.Slug, req.Team.Forge.BaseURL, drop, purge)
 		if err != nil {
 			return nil, err
 		}

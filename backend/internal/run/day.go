@@ -10,8 +10,8 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/onboarding"
 	"github.com/trick77/maloney/internal/scan"
@@ -74,7 +74,7 @@ type dayWork struct {
 	r     *Runner
 	team  *config.Team
 	day   string
-	bb    Bitbucket
+	fg    Forge
 	asker scan.Asker
 	// repos are the team's repos today, exclusions applied; held is their
 	// keys.
@@ -104,7 +104,7 @@ type dayWork struct {
 }
 
 // repoKey is a repo as compared: project key upper case, slug lower case,
-// as Bitbucket compares both.
+// as the forge compares both.
 type repoKey struct{ project, repo string }
 
 func keyOf(project, repo string) repoKey {
@@ -112,25 +112,25 @@ func keyOf(project, repo string) repoKey {
 }
 
 // candidate is one repo of the team: its reference as configured or
-// listed, and Bitbucket's view of it when the project listing gave one.
+// listed, and the forge's view of it when the project listing gave one.
 type candidate struct {
 	ref  store.RepoRef
-	info *bitbucket.Repo
+	info *forge.Repo
 }
 
 func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (string, error) {
 	if err := r.sweepClones(ctx, team.Slug); err != nil {
 		return "", err
 	}
-	bb, err := r.d.Bitbucket(team)
+	fg, err := r.d.Forge(team)
 	if err != nil {
-		return "", fmt.Errorf("bitbucket client: %w", err)
+		return "", fmt.Errorf("forge client: %w", err)
 	}
 	asker, err := r.d.Model(team)
 	if err != nil {
 		return "", fmt.Errorf("model client: %w", err)
 	}
-	w := &dayWork{r: r, team: team, day: day, bb: bb, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{},
+	w := &dayWork{r: r, team: team, day: day, fg: fg, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{},
 		scanned: map[repoKey]bool{}, unlisted: map[string]bool{}}
 	if w.repos, err = w.listRepos(ctx); err != nil {
 		return "", err
@@ -263,14 +263,14 @@ func (r *Runner) sweepClones(ctx context.Context, team string) error {
 
 // endOf is the day's outcome for an error from a scan's work: a failed
 // model call (errModelFailed) ends the day as store.DayModelFailed, a
-// Bitbucket failure on the running scan (errBitbucketFailed) as
-// store.DayBitbucketFailed; any other error is returned and fails it.
+// forge failure on the running scan (errForgeFailed) as
+// store.DayForgeFailed; any other error is returned and fails it.
 func endOf(err error) (string, error) {
 	switch {
 	case errors.Is(err, errModelFailed):
 		return store.DayModelFailed, nil
-	case errors.Is(err, errBitbucketFailed):
-		return store.DayBitbucketFailed, nil
+	case errors.Is(err, errForgeFailed):
+		return store.DayForgeFailed, nil
 	}
 	return "", err
 }
@@ -308,7 +308,7 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 
 // listRepos is the team's repos today: its teams.yaml projects united with
 // its claims (onboarding.Union, as onboarding.Effective unites them), a
-// whole project listed on Bitbucket without archived repos and without
+// whole project listed on the forge without archived repos and without
 // those Team.Excluded matches. A repo named explicitly, in teams.yaml repos
 // or in a repo claim, is never excluded, even when its project is held whole
 // too: Union folds the name into the whole project, so the names are taken
@@ -318,7 +318,7 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 	// On the team's current server only: a claim proved on another server
 	// says nothing about a project of the same key here.
-	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Bitbucket.BaseURL)
+	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -350,9 +350,9 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 			}
 			continue
 		}
-		listed, err := w.bb.ListProjectRepos(ctx, s.Key)
+		listed, err := w.fg.ListProjectRepos(ctx, s.Key)
 		if err != nil {
-			if bitbucket.Status(err) == http.StatusNotFound {
+			if forge.Status(err) == http.StatusNotFound {
 				w.r.log.WarnContext(ctx, "project_gone", "project", s.Key)
 				continue
 			}
@@ -391,7 +391,7 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 // not united (onboarding.Effective): the union folds an explicit name into
 // its whole project and loses it.
 func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, error) {
-	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Bitbucket.BaseURL)
+	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
 	if err != nil {
 		return false, err
 	}
@@ -416,7 +416,7 @@ func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, er
 // was removed and its rows purged): the scan ended, its clone is removed and
 // the day goes on.
 func (w *dayWork) vanished(ctx context.Context, scanID int64, repo gitrepo.Repo, err error) error {
-	if err == nil || ctx.Err() != nil || errors.Is(err, errModelFailed) || errors.Is(err, errBitbucketFailed) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errModelFailed) || errors.Is(err, errForgeFailed) {
 		return err
 	}
 	if s, gerr := store.GetScan(ctx, w.r.d.DB, scanID); gerr != nil || s != nil {
@@ -428,14 +428,14 @@ func (w *dayWork) vanished(ctx context.Context, scanID int64, repo gitrepo.Repo,
 	return nil
 }
 
-// resolve is an explicitly named repo in Bitbucket's spelling, which the
-// rotation compares with the stored scans; false when Bitbucket says it is
+// resolve is an explicitly named repo in the forge's spelling, which the
+// rotation compares with the stored scans; false when the forge says it is
 // gone. On any other error the configured spelling stands and start tries
 // again.
 func (w *dayWork) resolve(ctx context.Context, project, repo string) (candidate, bool) {
-	info, err := w.bb.RepoInfo(ctx, project, repo)
+	info, err := w.fg.RepoInfo(ctx, project, repo)
 	switch {
-	case bitbucket.Status(err) == http.StatusNotFound:
+	case forge.Status(err) == http.StatusNotFound:
 		w.skip(ctx, project, repo, "repo_gone")
 		return candidate{}, false
 	case err != nil:
@@ -480,7 +480,7 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 
 // start tries a repo for a new scan: skipped when its default branch is
 // unchanged since its last completed scan (or since it was found too large),
-// or while it has a live report PR (a declined one reopened in Bitbucket
+// or while it has a live report PR (a declined one reopened on the forge
 // included); else fetched, ordered and scanned.
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
@@ -493,8 +493,8 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 	info := c.info
 	if info == nil {
-		got, err := w.bb.RepoInfo(ctx, c.ref.Project, c.ref.Repo)
-		if bitbucket.Status(err) == http.StatusNotFound {
+		got, err := w.fg.RepoInfo(ctx, c.ref.Project, c.ref.Repo)
+		if forge.Status(err) == http.StatusNotFound {
 			w.skip(ctx, c.ref.Project, c.ref.Repo, "repo_gone")
 			return nil
 		}
@@ -504,14 +504,14 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		}
 		info = &got
 	}
-	// Bitbucket's spelling from here on: every store row and the clone path.
+	// The forge's spelling from here on: every store row and the clone path.
 	project, slug := cmp.Or(info.Project, c.ref.Project), cmp.Or(info.Slug, c.ref.Repo)
 	switch {
 	case info.Archived:
 		w.skip(ctx, project, slug, "archived")
 		return nil
 	case info.CloneURL == "":
-		w.passOver(ctx, project, slug, "clone_url", bitbucket.ErrNoHTTPClone)
+		w.passOver(ctx, project, slug, "clone_url", forge.ErrNoHTTPClone)
 		return nil
 	}
 	branch, head, ok := w.defaultHead(ctx, project, slug)
@@ -588,8 +588,8 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 }
 
 // settlePR asks the Reporter whether the repo's live report PR is still
-// live on Bitbucket: only the webhook and a report close the row otherwise,
-// and a missed close event would skip the repo for good. A Bitbucket error
+// live on the forge: only the webhook and a report close the row otherwise,
+// and a missed close event would skip the repo for good. A forge error
 // keeps it live for today (logged); only a shutdown is returned.
 func (w *dayWork) settlePR(ctx context.Context, project, slug string) (bool, error) {
 	settler, ok := w.r.d.Reporter.(Settler)
@@ -608,8 +608,8 @@ func (w *dayWork) settlePR(ctx context.Context, project, slug string) (bool, err
 }
 
 // reopened asks the Reporter whether the repo's latest report PR, recorded
-// declined, was reopened in Bitbucket (Reopener), which records it open
-// again. A Bitbucket error is logged and the repo stays a candidate; only a
+// declined, was reopened on the forge (Reopener), which records it open
+// again. A forge error is logged and the repo stays a candidate; only a
 // shutdown is returned.
 func (w *dayWork) reopened(ctx context.Context, project, slug string) (bool, error) {
 	ro, ok := w.r.d.Reporter.(Reopener)
@@ -628,11 +628,11 @@ func (w *dayWork) reopened(ctx context.Context, project, slug string) (bool, err
 }
 
 // defaultHead is the repo's default branch, as a bare name, and its head;
-// false (logged) when the repo or the branch is not there or Bitbucket
+// false (logged) when the repo or the branch is not there or the forge
 // failed.
 func (w *dayWork) defaultHead(ctx context.Context, project, slug string) (branch, head string, ok bool) {
-	ref, err := w.bb.DefaultBranch(ctx, project, slug)
-	if bitbucket.Status(err) == http.StatusNotFound {
+	ref, err := w.fg.DefaultBranch(ctx, project, slug)
+	if forge.Status(err) == http.StatusNotFound {
 		w.skip(ctx, project, slug, "repo_gone")
 		return "", "", false
 	}
@@ -641,7 +641,7 @@ func (w *dayWork) defaultHead(ctx context.Context, project, slug string) (branch
 		return "", "", false
 	}
 	branch = strings.TrimPrefix(ref, "refs/heads/")
-	head, found, err := w.bb.BranchHead(ctx, project, slug, branch)
+	head, found, err := w.fg.BranchHead(ctx, project, slug, branch)
 	if err != nil {
 		w.passOver(ctx, project, slug, "branch_head", err)
 		return "", "", false

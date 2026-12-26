@@ -64,7 +64,7 @@ Checks:
 
 Go types:
 
-- `store.Claim` (internal/store): Claim is a project (Repo "") or a repo a team claimed through POST /onboard on top of its teams.yaml projects. Server is the team's Bitbucket base URL when it claimed: a project key is unique per server only.
+- `store.Claim` (internal/store): Claim is a project (Repo "") or a repo a team claimed through POST /onboard on top of its teams.yaml projects. Server is the team's forge base URL when it claimed: a project key is unique per server only.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -164,7 +164,7 @@ Checks:
 
 Go types:
 
-- `store.Mute` (internal/store): Mute is a finding marked a false positive in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash. PRID is Bitbucket's PR id, CommentID the reply that muted it.
+- `store.Mute` (internal/store): Mute is a finding marked a false positive in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash. PRID is the forge's PR id, CommentID the reply that muted it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

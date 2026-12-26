@@ -157,12 +157,12 @@ type Finding struct {
 	JudgeReason *string
 	Proof       []string
 	RepeatOf    *int64
-	// ScanPRID is the prs row (PR.ID) it was reported in, not Bitbucket's PR
-	// id; CommentID the Bitbucket comment holding it.
+	// ScanPRID is the prs row (PR.ID) it was reported in, not the forge's PR
+	// id; CommentID the forge's comment holding it.
 	ScanPRID   *int64
 	CommentID  *int64
 	ReportedAt *time.Time
-	// CommentFailures counts the times Bitbucket refused its comment as a bad
+	// CommentFailures counts the times the forge refused its comment as a bad
 	// request (FailComment); at MaxCommentFailures it is given up.
 	CommentFailures int
 	CreatedAt       time.Time
@@ -187,7 +187,7 @@ type PR struct {
 
 // Mute is a finding marked a false positive in its report PR. It matches a
 // later finding in the same repo and file sharing at least one evidence line
-// hash. PRID is Bitbucket's PR id, CommentID the reply that muted it.
+// hash. PRID is the forge's PR id, CommentID the reply that muted it.
 //
 // Table: mutes
 type Mute struct {
@@ -217,7 +217,7 @@ type Notice struct {
 }
 
 // Claim is a project (Repo "") or a repo a team claimed through POST
-// /onboard on top of its teams.yaml projects. Server is the team's Bitbucket
+// /onboard on top of its teams.yaml projects. Server is the team's forge
 // base URL when it claimed: a project key is unique per server only.
 //
 // Table: claims

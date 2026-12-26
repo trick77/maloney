@@ -25,6 +25,7 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/onboarding"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -64,7 +65,7 @@ func Clients(log *slog.Logger) ClientFactory {
 		if c, ok := clients[team.Slug]; ok {
 			return c, nil
 		}
-		c, err := bitbucket.New(team.Slug, team.Bitbucket, log)
+		c, err := bitbucket.New(team.Slug, team.Forge, log)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +239,7 @@ func (d Deps) prClosed(w http.ResponseWriter, r *http.Request, ev event) {
 	ctx := r.Context()
 	state := closedStates[ev.p.EventKey]
 	prID := ev.p.PullRequest.ID
-	pr, err := store.PRByBitbucketID(ctx, d.DB, ev.team.Slug, ev.project, ev.repo, prID)
+	pr, err := store.PRByForgeID(ctx, d.DB, ev.team.Slug, ev.project, ev.repo, prID)
 	if err != nil {
 		httpx.ServerError(w, r, fmt.Errorf("webhook: pr lookup: %w", err), "Internal Server Error")
 		return
@@ -270,7 +271,7 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	ctx := r.Context()
 	c, parent, prID := ev.p.Comment, ev.p.CommentParentID, ev.p.PullRequest.ID
 	switch {
-	case isBot(c.Author, ev.team.Bitbucket.Username):
+	case isBot(c.Author, ev.team.Forge.Username):
 		httpx.WriteJSON(w, http.StatusOK, ignored("own comment"))
 		return
 	case parent <= 0:
@@ -350,7 +351,7 @@ func (d Deps) confirm(ctx context.Context, ev event, prID int, replyID, root int
 	switch {
 	case err == nil:
 		return nil
-	case bitbucket.ThreadResolved(err):
+	case errors.Is(err, forge.ErrThreadResolved):
 		d.Log.InfoContext(ctx, "mute_confirmation_skipped", "project", ev.project, "repo", ev.repo, "pr", prID,
 			"comment", replyID, "reason", "thread resolved")
 		return nil
@@ -388,7 +389,7 @@ func (d Deps) lookup(slug string) *config.Team {
 // case, as Bitbucket's do; exclude_repos is not applied: a report PR opened
 // before a pattern was set must still be recorded closed.
 func (d Deps) holds(ctx context.Context, team *config.Team, project, repo string) (bool, error) {
-	claims, err := d.Claims.ClaimsOn(ctx, team.Slug, team.Bitbucket.BaseURL)
+	claims, err := d.Claims.ClaimsOn(ctx, team.Slug, team.Forge.BaseURL)
 	if err != nil {
 		return false, fmt.Errorf("list claims: %w", err)
 	}

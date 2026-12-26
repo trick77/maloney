@@ -27,8 +27,8 @@ import (
 
 	"github.com/trick77/ship/kit/httpx"
 
-	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -246,7 +246,7 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 		}
 		scanned := map[store.RepoRef]bool{}
 		for _, rs := range repos {
-			tv.Repos = append(tv.Repos, repoRow(rs, t.Bitbucket.BaseURL, now))
+			tv.Repos = append(tv.Repos, repoRow(rs, t.Forge, now))
 			scanned[repoKey(rs.Project, rs.Repo)] = true
 		}
 		if d.Repos != nil {
@@ -272,7 +272,7 @@ func (d Deps) view(ctx context.Context) (*pageView, error) {
 }
 
 // repoKey is a repo as compared: project key upper case, slug lower case,
-// as Bitbucket compares both.
+// as the forge compares both.
 func repoKey(project, repo string) store.RepoRef {
 	return store.RepoRef{Project: strings.ToUpper(project), Repo: strings.ToLower(repo)}
 }
@@ -339,9 +339,9 @@ func outcome(d store.DayStatus) cell {
 	case store.DayModelFailed:
 		return cell{Text: "model failed", Class: "bad",
 			Title: "a model call failed and ended the day; the scan goes on the next day"}
-	case store.DayBitbucketFailed:
-		return cell{Text: "bitbucket failed", Class: "bad",
-			Title: "Bitbucket refused the running scan's repository; the scan is tried again the next day"}
+	case store.DayForgeFailed:
+		return cell{Text: "forge failed", Class: "bad",
+			Title: "the forge refused the running scan's repository; the scan is tried again the next day"}
 	case store.DayInterrupted:
 		return cell{Text: "interrupted", Class: "warn",
 			Title: "still open when the next day started (a shutdown); its scan went on the next day"}
@@ -358,7 +358,7 @@ func usd(nano int64) string {
 	return "$" + strconv.FormatInt(cents/100, 10) + "." + fmt.Sprintf("%02d", cents%100)
 }
 
-func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
+func repoRow(rs store.RepoStatus, f config.Forge, now time.Time) repoView {
 	s := rs.LastScan
 	v := repoView{Project: rs.Project, Repo: rs.Repo, Commit: shortSHA(s.CommitID), Branch: s.Branch}
 	at := s.UpdatedAt
@@ -397,7 +397,7 @@ func repoRow(rs store.RepoStatus, baseURL string, now time.Time) repoView {
 	if p := rs.LivePR; p != nil {
 		v.PR = prView{Text: "opening"}
 		if p.PRID != nil {
-			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: bitbucket.PRURL(baseURL, rs.Project, rs.Repo, *p.PRID)}
+			v.PR = prView{Text: "PR #" + strconv.Itoa(*p.PRID), URL: forge.PRURL(f, rs.Project, rs.Repo, *p.PRID)}
 		}
 	}
 	return v

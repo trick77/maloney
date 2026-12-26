@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/trick77/maloney/internal/bitbucket"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/ship/kit/logging"
 )
 
@@ -17,7 +17,7 @@ const httpDetailCap = 200
 
 // httpDetail renders a Bitbucket failure as "HTTP <status>: <capped body>".
 func httpDetail(err error) string {
-	var se *bitbucket.StatusError
+	var se *forge.StatusError
 	if !errors.As(err, &se) {
 		return err.Error()
 	}
@@ -45,7 +45,7 @@ func (o *Onboarder) Status(ctx context.Context, target Target) (StatusRow, error
 	}
 	refused, err := o.refuseRepoTarget(ctx, target, claim)
 	if err != nil {
-		if s := bitbucket.Status(err); s != 0 {
+		if s := forge.Status(err); s != 0 {
 			return StatusRow{target, true, claim.BotCanWrite,
 				fmt.Sprintf("project hook check HTTP %d", s), stray, foreign}, nil
 		}
@@ -60,8 +60,8 @@ func (o *Onboarder) Status(ctx context.Context, target Target) (StatusRow, error
 	var webhook string
 	hooks, err := o.admin.ListWebhooks(ctx, target.Project, target.Repo)
 	switch {
-	case err != nil && bitbucket.Status(err) != 0:
-		webhook = fmt.Sprintf("HTTP %d", bitbucket.Status(err))
+	case err != nil && forge.Status(err) != 0:
+		webhook = fmt.Sprintf("HTTP %d", forge.Status(err))
 	case err != nil:
 		webhook = fmt.Sprintf("error: %v", err)
 	default:
@@ -85,8 +85,8 @@ func (o *Onboarder) Status(ctx context.Context, target Target) (StatusRow, error
 		// the repo-level check is unknown, which is not healthy either.
 		found, fgn, err := o.StrayRepoHooks(ctx, target.Project)
 		switch {
-		case err != nil && bitbucket.Status(err) != 0:
-			webhook += fmt.Sprintf(" (repo hooks unchecked: HTTP %d)", bitbucket.Status(err))
+		case err != nil && forge.Status(err) != 0:
+			webhook += fmt.Sprintf(" (repo hooks unchecked: HTTP %d)", forge.Status(err))
 		case err != nil:
 			webhook += fmt.Sprintf(" (repo hooks unchecked: %v)", err)
 		default:
@@ -111,7 +111,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 	}
 	refused, err := o.refuseRepoTarget(ctx, target, claim)
 	if err != nil {
-		if bitbucket.Status(err) != 0 {
+		if forge.Status(err) != 0 {
 			return failed(target, "project hook check "+httpDetail(err)), nil
 		}
 		return TargetResult{}, err
@@ -130,7 +130,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 		}
 		if !o.opts.DryRun {
 			if err := o.admin.GrantUserPermission(ctx, target.Project, target.Repo, bot, target.BotPermission()); err != nil {
-				if bitbucket.Status(err) != 0 {
+				if forge.Status(err) != 0 {
 					return failed(target, fmt.Sprintf(
 						"grant %s to %s: %s", target.BotPermission(), bot, httpDetail(err))), nil
 				}
@@ -147,7 +147,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 		switch {
 		case errors.As(err, &fh):
 			return failed(target, fh.Msg), nil
-		case bitbucket.Status(err) != 0:
+		case forge.Status(err) != 0:
 			return failed(target, "upsert webhook "+httpDetail(err)), nil
 		default:
 			return failed(target, fmt.Sprintf("upsert webhook: %v", err)), nil
@@ -185,7 +185,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, error) {
 	hooks, err := o.admin.ListWebhooks(ctx, target.Project, target.Repo)
 	if err != nil {
-		if bitbucket.Status(err) != 0 {
+		if forge.Status(err) != 0 {
 			return failed(target, "list webhooks "+httpDetail(err)), nil
 		}
 		return failed(target, fmt.Sprintf("list webhooks: %v", err)), nil
@@ -209,7 +209,7 @@ func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, er
 			fmt.Sprintf("dry-run: would remove webhook id=%d", webhookID), []string{}}, nil
 	}
 	if err := o.admin.DeleteWebhook(ctx, target.Project, target.Repo, webhookID); err != nil {
-		if bitbucket.Status(err) != 0 {
+		if forge.Status(err) != 0 {
 			return failed(target, "delete webhook "+httpDetail(err)), nil
 		}
 		return failed(target, fmt.Sprintf("delete webhook: %v", err)), nil

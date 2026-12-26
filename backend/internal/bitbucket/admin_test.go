@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/trick77/maloney/internal/forge"
 )
 
 // --- webhooks and permissions ------------------------------------------------
@@ -53,7 +55,7 @@ func TestListWebhooksPages(t *testing.T) {
 
 func TestListWebhooksError(t *testing.T) {
 	_, c := newFake(t, jsonReply(403, `{"errors":[{"message":"no"}]}`))
-	if _, err := c.ListWebhooks(context.Background(), "PROJ", ""); Status(err) != 403 {
+	if _, err := c.ListWebhooks(context.Background(), "PROJ", ""); forge.Status(err) != 403 {
 		t.Errorf("err = %v, want the 403", err)
 	}
 }
@@ -95,10 +97,10 @@ func TestCreateWebhookBody(t *testing.T) {
 
 func TestCreateAndUpdateWebhookErrors(t *testing.T) {
 	_, c := newFake(t, jsonReply(400, `bad`))
-	if _, err := c.CreateWebhook(context.Background(), "PROJ", "", Webhook{}); Status(err) != 400 {
+	if _, err := c.CreateWebhook(context.Background(), "PROJ", "", Webhook{}); forge.Status(err) != 400 {
 		t.Errorf("create err = %v", err)
 	}
-	if _, err := c.UpdateWebhook(context.Background(), "PROJ", "", 1, Webhook{}); Status(err) != 400 {
+	if _, err := c.UpdateWebhook(context.Background(), "PROJ", "", 1, Webhook{}); forge.Status(err) != 400 {
 		t.Errorf("update err = %v", err)
 	}
 }
@@ -179,7 +181,7 @@ func TestUserPermissionOnNoneAndError(t *testing.T) {
 		t.Errorf("none: %q, %v", got, err)
 	}
 	_, c = newFake(t, jsonReply(401, ``))
-	if _, err := c.UserPermissionOn(context.Background(), "PROJ", "r", "maloney"); Status(err) != 401 {
+	if _, err := c.UserPermissionOn(context.Background(), "PROJ", "r", "maloney"); forge.Status(err) != 401 {
 		t.Errorf("err = %v, want the 401", err)
 	}
 }

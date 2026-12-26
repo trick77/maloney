@@ -104,7 +104,7 @@ func TestPipeline(t *testing.T) {
 	// 2. Fetch, open.
 	git := gitrepo.New(gittest.Bin(t), filepath.Join(t.TempDir(), "clones"), 1<<30)
 	repo := gitrepo.Repo{Team: team, Project: project, Slug: slug}
-	commit, err := git.Fetch(ctx, repo, rem.URL, token, "main")
+	commit, err := git.Fetch(ctx, repo, rem.URL, "Bearer "+token, "main")
 	if err != nil || commit != want {
 		t.Fatalf("Fetch() = %s, %v; want %s", commit, err, want)
 	}

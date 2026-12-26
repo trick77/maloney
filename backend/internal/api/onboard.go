@@ -52,7 +52,7 @@ func BitbucketClients(log *slog.Logger) BitbucketFactory {
 		if c, ok := clients[team.Slug]; ok {
 			return c, nil
 		}
-		c, err := bitbucket.New(team.Slug, team.Bitbucket, log)
+		c, err := bitbucket.New(team.Slug, team.Forge, log)
 		if err != nil {
 			return nil, err
 		}

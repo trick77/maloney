@@ -30,11 +30,11 @@ func failRepo(method, project, repo string) func(m, p, r string) error {
 	}
 }
 
-// Bitbucket failing on the running scan's repo ends the day as
-// bitbucket_failed, the failure counted; the MaxFailures-th abandons the
+// The forge failing on the running scan's repo ends the day as
+// forge_failed, the failure counted; the MaxFailures-th abandons the
 // scan and the day goes on with the next repo, the abandoned one not
 // counted against the repo limit.
-func TestBitbucketErrorOnRunningScan(t *testing.T) {
+func TestForgeErrorOnRunningScan(t *testing.T) {
 	for _, method := range []string{"RepoInfo", "BranchHead"} {
 		t.Run(method, func(t *testing.T) {
 			e := newEnv(t, 2)
@@ -52,8 +52,8 @@ func TestBitbucketErrorOnRunningScan(t *testing.T) {
 			days := []string{day2, day3, "2026-12-17"}
 			for i, day := range days[:MaxFailures-1] {
 				e.runDay(e.runner(), tm, day)
-				if got := e.dayOutcome("t1", day); got != store.DayBitbucketFailed {
-					t.Errorf("%s outcome = %q, want %q", day, got, store.DayBitbucketFailed)
+				if got := e.dayOutcome("t1", day); got != store.DayForgeFailed {
+					t.Errorf("%s outcome = %q, want %q", day, got, store.DayForgeFailed)
 				}
 				if s := e.lastScan("t1", "OPS", "a"); s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
 					t.Fatalf("a after %s = %+v, want running with %d failures", day, s, i+1)
@@ -80,7 +80,7 @@ func TestBitbucketErrorOnRunningScan(t *testing.T) {
 }
 
 // The running scan's repo has no HTTP clone URL for a while and its clone is
-// gone: each day ends as bitbucket_failed with no failure counted, more days
+// gone: each day ends as forge_failed with no failure counted, more days
 // than MaxFailures, and the scan completes once the URL is back.
 func TestNoCloneURLOnRunningScan(t *testing.T) {
 	e := newEnv(t, 2)
@@ -97,8 +97,8 @@ func TestNoCloneURLOnRunningScan(t *testing.T) {
 	e.bb.setNoHTTPClone(a, true)
 	for _, day := range []string{day2, day3, "2026-12-17", "2026-12-18"} {
 		e.runDay(e.runner(), tm, day)
-		if got := e.dayOutcome("t1", day); got != store.DayBitbucketFailed {
-			t.Errorf("%s outcome = %q, want %q", day, got, store.DayBitbucketFailed)
+		if got := e.dayOutcome("t1", day); got != store.DayForgeFailed {
+			t.Errorf("%s outcome = %q, want %q", day, got, store.DayForgeFailed)
 		}
 		if got := e.lastScan("t1", "OPS", "a"); got.ID != s.ID || got.Status != store.ScanRunning || got.FailedAttempts != 0 {
 			t.Fatalf("a after %s = %+v, want scan %d running, no failure counted", day, got, s.ID)

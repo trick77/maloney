@@ -51,9 +51,9 @@ const (
 	EndTooManyFailures = "too_many_failures"
 	// EndTooLarge: the repo is over the clone size limit.
 	EndTooLarge = "too_large"
-	// EndRepoGone: the repo is no longer held or no longer on Bitbucket.
+	// EndRepoGone: the repo is no longer held or no longer on the forge.
 	EndRepoGone = "repo_gone"
-	// EndBranchGone: the scanned branch is no longer on Bitbucket.
+	// EndBranchGone: the scanned branch is no longer on the forge.
 	EndBranchGone = "branch_gone"
 	// EndChunkLimit: a completed scan that reached the per-repo chunk cap
 	// (config.Scan.MaxChunksPerRepo) with files left; those were never

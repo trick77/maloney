@@ -61,7 +61,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Cleanup(appSrv.Close)
 
 	team := &config.Team{Slug: "e2e", ExcludeRepos: config.DefaultExcludeRepos(),
-		Bitbucket:     config.Bitbucket{BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
+		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL,
@@ -150,7 +150,7 @@ func TestEndToEnd(t *testing.T) {
 	// 3. Alice mutes it by reply: the fake delivers the signed webhook, the
 	// app mutes and confirms once; the confirmation's own delivery is
 	// ignored.
-	alice, err := bitbucket.New("alice", config.Bitbucket{BaseURL: bb.URL, Token: fakes.AliceToken, Username: fakes.AliceUser},
+	alice, err := bitbucket.New("alice", config.Forge{BaseURL: bb.URL, Token: fakes.AliceToken, Username: fakes.AliceUser},
 		slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestEndToEnd(t *testing.T) {
 	if status, body := post(t, decline, "{}", "Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
 		t.Fatalf("decline = %d %s", status, body)
 	}
-	pr, err := store.PRByBitbucketID(ctx, a.DB, "e2e", fakes.SeedProject, fakes.SeedVulnerable, prs[0].ID)
+	pr, err := store.PRByForgeID(ctx, a.DB, "e2e", fakes.SeedProject, fakes.SeedVulnerable, prs[0].ID)
 	if err != nil || pr == nil || pr.State != store.PRDeclined {
 		t.Fatalf("PR row = %+v, %v; want declined", pr, err)
 	}

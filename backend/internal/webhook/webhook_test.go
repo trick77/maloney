@@ -158,16 +158,16 @@ func newHarness(t *testing.T, tweak func(*config.Team)) *harness {
 
 	team := &config.Team{
 		Slug: testSlug, WebhookSecret: testSecret, Language: config.DE,
-		Projects:  []config.ProjectScope{{Key: "PLAT"}},
-		Bitbucket: config.Bitbucket{BaseURL: srv.URL, Token: "bot-token", Username: testBot},
+		Projects: []config.ProjectScope{{Key: "PLAT"}},
+		Forge:    config.Forge{BaseURL: srv.URL, Token: "bot-token", Username: testBot},
 	}
 	if tweak != nil {
 		tweak(team)
 	}
 	other := &config.Team{
 		Slug: otherSlug, WebhookSecret: "pay-secret", Language: config.EN,
-		Projects:  []config.ProjectScope{{Key: "PAY"}},
-		Bitbucket: config.Bitbucket{BaseURL: srv.URL, Token: "pay-token", Username: "payments-bot"},
+		Projects: []config.ProjectScope{{Key: "PAY"}},
+		Forge:    config.Forge{BaseURL: srv.URL, Token: "pay-token", Username: "payments-bot"},
 	}
 	claims := store.NewClaims(db)
 	if _, err := claims.AddClaims(t.Context(), testSlug, srv.URL,
@@ -187,7 +187,7 @@ func newHarness(t *testing.T, tweak func(*config.Team)) *harness {
 		DB:       db,
 		Claims:   claims,
 		Bitbucket: func(tm *config.Team) (Replier, error) {
-			return bitbucket.New(tm.Slug, tm.Bitbucket, log)
+			return bitbucket.New(tm.Slug, tm.Forge, log)
 		},
 		Now: func() time.Time { return h.now },
 		Log: log,
@@ -286,7 +286,7 @@ func (h *harness) count(t *testing.T, table string) int {
 
 func (h *harness) pr(t *testing.T) *store.PR {
 	t.Helper()
-	p, err := store.PRByBitbucketID(t.Context(), h.db, testSlug, "PLAT", "svc", testPRID)
+	p, err := store.PRByForgeID(t.Context(), h.db, testSlug, "PLAT", "svc", testPRID)
 	if err != nil || p == nil {
 		t.Fatalf("pr = %+v, %v", p, err)
 	}
@@ -440,7 +440,7 @@ func TestWrongTeamRepo(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, nil)
 			wantBody(t, h.signed(t, c.body), 200, ignore("repository not held by this team"))
-			p, err := store.PRByBitbucketID(t.Context(), h.db, otherSlug, "PAY", "svc", testPRID)
+			p, err := store.PRByForgeID(t.Context(), h.db, otherSlug, "PAY", "svc", testPRID)
 			if err != nil || p.State != store.PROpen {
 				t.Errorf("payments pr = %+v, %v", p, err)
 			}
@@ -665,7 +665,7 @@ func TestMuteConfirmationTimesOut(t *testing.T) {
 	h.h = Handler(Deps{
 		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
 		Bitbucket: func(tm *config.Team) (Replier, error) {
-			return bitbucket.New(tm.Slug, tm.Bitbucket, slog.New(slog.DiscardHandler))
+			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
 		PostTimeout: 50 * time.Millisecond,
 	})
@@ -721,7 +721,7 @@ func TestCustomIsMute(t *testing.T) {
 	h.h = Handler(Deps{
 		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
 		Bitbucket: func(tm *config.Team) (Replier, error) {
-			return bitbucket.New(tm.Slug, tm.Bitbucket, slog.New(slog.DiscardHandler))
+			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
 		IsMute: func(s string) bool { return s == "/mute" },
 	})

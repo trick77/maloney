@@ -22,17 +22,17 @@ const (
 	// DayNothingToScan: every repo was skipped (unchanged head, open report
 	// PR, excluded) before the budget ran out.
 	DayNothingToScan = "nothing_to_scan"
-	// DayFailed: the day ended on an error (Bitbucket, git, the store).
+	// DayFailed: the day ended on an error (the forge, git, the store).
 	DayFailed = "failed"
 	// DayModelFailed: a model call failed (profile, scan or the judge at a
 	// scan's end) and ended the day, so the failures in a row that abandon a
 	// scan fall on separate days and a short outage costs no scan.
 	DayModelFailed = "model_failed"
-	// DayBitbucketFailed: Bitbucket failed on the running scan's repo (repo
+	// DayForgeFailed: the forge failed on the running scan's repo (repo
 	// info, branch head) and ended the day, the failure counted at the
 	// scan's cursor: the MaxFailures-th in a row abandons the scan and frees
 	// the team's slot instead.
-	DayBitbucketFailed = "bitbucket_failed"
+	DayForgeFailed = "forge_failed"
 	// DayInterrupted: the day was still open when a later one started (a
 	// shutdown outlasted the next day's start); its running scan, if any,
 	// goes on in the later day.

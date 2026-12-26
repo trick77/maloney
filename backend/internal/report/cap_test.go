@@ -15,7 +15,7 @@ import (
 )
 
 // capDeps are deps with a comment cap of max.
-func capDeps(db *sql.DB, bb Bitbucket, maxComments int) Deps {
+func capDeps(db *sql.DB, bb Forge, maxComments int) Deps {
 	d := deps(db, bb)
 	d.MaxCommentsPerPR = maxComments
 	return d

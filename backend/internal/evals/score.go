@@ -29,12 +29,18 @@ type Kept struct {
 	Reason    string `json:",omitempty"`
 }
 
-// Dropped is one finding validation refused.
+// Dropped is one finding validation refused, with the text it was refused
+// for: without it a wrong refusal cannot be told from a right one. Never
+// redacted, the corpus' credentials are invented.
 type Dropped struct {
-	Reason   string
-	File     string
-	Line     int
-	Category string
+	Reason      string
+	File        string
+	Line        int
+	Category    string
+	Headline    string
+	Explanation string
+	Attack      string
+	Evidence    []string
 }
 
 // Judged is the judge alone on one expected entry or bait candidate.
@@ -108,7 +114,9 @@ func nearest(f scan.Finding, exps []Expectation, category string) *Expectation {
 func score(c Case, ans scan.Answer, judged []scan.JudgedCandidate) CaseResult {
 	r := CaseResult{Case: c.Name, Control: c.Control(), Seeded: len(c.Expected), Repeats: len(ans.Repeats)}
 	for _, d := range ans.Dropped {
-		r.Dropped = append(r.Dropped, Dropped{Reason: d.Reason, File: d.Finding.File, Line: d.Finding.Line, Category: d.Finding.Category})
+		f := d.Finding
+		r.Dropped = append(r.Dropped, Dropped{Reason: d.Reason, File: f.File, Line: f.Line, Category: f.Category,
+			Headline: f.Headline, Explanation: f.Explanation, Attack: f.Attack, Evidence: f.Evidence})
 	}
 	caught, critical := map[string]bool{}, map[string]bool{}
 	for i, f := range ans.Kept {

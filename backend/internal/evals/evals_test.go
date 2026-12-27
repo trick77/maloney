@@ -136,6 +136,20 @@ func TestScore_scan(t *testing.T) {
 	}
 }
 
+func TestScore_droppedKeepsItsText(t *testing.T) {
+	t.Parallel()
+	f := at(11, "injection")
+	f.Explanation, f.Attack, f.Evidence = "e", "a", []string{"not in the file"}
+	c := toy()
+	r := score(c, scan.Settle([]scan.Finding{f}, scan.IndexFiles(c.chunkFiles())), nil)
+	if len(r.Dropped) != 1 {
+		t.Fatalf("dropped %+v", r.Dropped)
+	}
+	if d := r.Dropped[0]; d.Headline != "h" || d.Explanation != "e" || d.Attack != "a" || !slices.Equal(d.Evidence, f.Evidence) {
+		t.Errorf("got %+v, want the finding's text", d)
+	}
+}
+
 func TestScore_judge(t *testing.T) {
 	t.Parallel()
 	c := toy()

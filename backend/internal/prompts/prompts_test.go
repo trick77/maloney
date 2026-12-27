@@ -67,6 +67,19 @@ func TestSecurityProfilePrompt(t *testing.T) {
 // settled: old is what it replaced.
 type promptAddition struct{ old, new string }
 
+// The section on attacker-controlled input: how it starts and ends in both
+// templates, each with a sentence of its own between.
+const (
+	attackerControlled = "## Attacker-controlled input\n\n" +
+		"`injection`, `path_traversal`, `ssrf`, `xss` and `unsafe_deserialization` need input an attacker controls. " +
+		"Attacker-controlled: what a request carries (parameters, path, headers, cookies, body, uploaded files and " +
+		"their names), message and socket payloads, and stored data that other users can write. Not " +
+		"attacker-controlled: environment variables, configuration files and deployment settings, constants and " +
+		"literals in the code, values the server itself generates. "
+	otherCategories = "The other categories need no such input: a checked-in credential or an opened-up setting is a " +
+		"finding by being there.\n\n"
+)
+
 // The scan and judge templates are their settled wording plus exactly these
 // additions: a change to either is deliberate, and updates this list and
 // the hash of the settled text.
@@ -81,6 +94,7 @@ func TestSecurityPromptAdditions(t *testing.T) {
 			{"", "- `related`: up to 5 names of other files or symbols a reader needs to follow the flaw (the service a " +
 				"controller calls, the repository holding the query, the middleware that should have checked); `[]` when " +
 				"the shown code is enough.\n"},
+			{"", attackerControlled + "In `attack`, name where the input comes from. " + otherCategories},
 		}, "24a5612f544283e55593c208f3c4670d4bd656edc1e41ee72aa6e83633302f83"},
 		"security judge": {SecurityJudge, []promptAddition{
 			{`"proof": ["..."]}]}`, `"proof": ["..."]}], "needs": [{"id": 2, "names": ["..."]}]}`},
@@ -90,6 +104,36 @@ func TestSecurityPromptAdditions(t *testing.T) {
 				"still open. A verdict once given is final. Asking again for what was already shown or not found gains " +
 				"nothing. A candidate left out without `needs`, or still open after the last round, counts as " +
 				"`not_critical`. With nothing to ask, `\"needs\": []`.\n"},
+			{"", attackerControlled + "A candidate in these categories whose sink is fed only by values that are not " +
+				"attacker-controlled is dropped, reason `not_attacker_controlled`. " + otherCategories},
+			{"", "## Checks per category\n\n" +
+				"Before rating a candidate, answer its category's question from the shown code:\n\n" +
+				"- `injection`: the value at the sink must be the input itself. Bound as a parameter, escaped for that " +
+				"interpreter, converted to a number or picked from a fixed set of names on the way: not a vulnerability.\n" +
+				"- `auth_bypass`: look for the check everywhere it can sit: the route's own annotation or guard, the filter " +
+				"chain or middleware the profile names, the service it calls (ask for it in `needs`). A route the " +
+				"configuration leaves public on purpose (login, registration, health) is no bypass.\n" +
+				"- `crypto_misuse`: the weak primitive must protect something: a password, token, session id, key or " +
+				"signature. A hash or random number for a cache key, checksum or ETag is not a vulnerability.\n" +
+				"- `unsafe_deserialization`: the bytes must come from an attacker and the format must be able to build " +
+				"types the data names. Parsing into a fixed declared type, or behind a type allow-list, is not a " +
+				"vulnerability.\n" +
+				"- `path_traversal`: the path must be resolved first and checked against the base directory after; a check " +
+				"before resolving is no check. Input that only picks among fixed names cannot leave the directory.\n" +
+				"- `ssrf`: the input must choose the host or the whole URL. Input that only fills a path or query on a " +
+				"fixed host is `limited_impact` at most; a host compared exactly against a fixed allow-list, with no " +
+				"redirect followed to another host in the shown code, is not a vulnerability.\n" +
+				"- `xss`: name the context the value lands in (HTML body, attribute, script, URL) and whether the template " +
+				"engine or framework escapes there by default. A JSON response, or a value escaped for its context, is " +
+				"not a vulnerability.\n" +
+				"- `data_exposure`: who can read where the value ends up? A response or public endpoint reaches the " +
+				"attacker; a server log reaches operators only (`needs_privileged_access`). What leaves must be a secret " +
+				"or another person's data, not an id or the caller's own data.\n" +
+				"- `unsafe_config`: the setting must hold where the application serves real users; a development profile " +
+				"or a local file is `local_only`. CORS for any origin without credentials, or CSRF protection off for an " +
+				"API authenticated only by a bearer header, is not a vulnerability.\n\n"},
+			{"", "- `not_attacker_controlled`: the value at the sink comes from configuration, the environment, a constant " +
+				"or the server itself, never from a request or from data other users can write; verdict `dropped`.\n"},
 		}, "ed1bcf38a136ae7e2c0300a6d4712c1422ae141a8d818d3f24338e3ebe05f1a8"},
 	} {
 		text := c.text
@@ -101,6 +145,62 @@ func TestSecurityPromptAdditions(t *testing.T) {
 		}
 		if sum := sha256.Sum256([]byte(text)); hex.EncodeToString(sum[:]) != c.settled {
 			t.Errorf("%s: the text outside the listed additions changed", name)
+		}
+	}
+}
+
+// What an attacker controls is an instruction, above the untrusted input
+// line. The reason for what none controls is the judge's alone.
+func TestAttackerControlledSection(t *testing.T) {
+	const reason = "not_attacker_controlled"
+	for name, text := range map[string]string{"security scan": SecurityScan, "security judge": SecurityJudge} {
+		above, _, ok := strings.Cut(text, "## Untrusted input\n")
+		if !ok || !strings.Contains(above, "\n## Attacker-controlled input\n") {
+			t.Errorf("%s: no attacker-controlled section above the untrusted input line", name)
+		}
+	}
+	_, sec, _ := strings.Cut(SecurityJudge, "\n## Attacker-controlled input\n")
+	sec, _, _ = strings.Cut(sec, "\n## ")
+	if !strings.Contains(sec, "`"+reason+"`") {
+		t.Errorf("the judge's section does not name %s", reason)
+	}
+	if strings.Contains(SecurityScan, reason) {
+		t.Errorf("the scan template names the judge's reason %s", reason)
+	}
+}
+
+// Each server language names its own server-controlled sources.
+func TestLanguageBlocksNameServerControlledValues(t *testing.T) {
+	for name, c := range map[string]struct {
+		text    string
+		sources []string
+	}{
+		"java":   {langJava, []string{"System.getenv", "@Value"}},
+		"go":     {langGo, []string{"os.Getenv"}},
+		"python": {langPython, []string{"os.environ", "settings."}},
+		"tsjs":   {langTSJS, []string{"process.env"}},
+	} {
+		line := regexp.MustCompile(`(?m)^- Not attacker-controlled:.*$`).FindString(c.text)
+		if line == "" {
+			t.Errorf("%s: no line on what is not attacker-controlled", name)
+			continue
+		}
+		for _, s := range c.sources {
+			if !strings.Contains(line, s) {
+				t.Errorf("%s: %q does not name %s", name, line, s)
+			}
+		}
+	}
+}
+
+// The prompts serve every forge alike.
+func TestPromptsNameNoForge(t *testing.T) {
+	for name, text := range map[string]string{
+		"security scan": SecurityScan, "security judge": SecurityJudge, "security profile": SecurityProfile,
+		"java": langJava, "go": langGo, "python": langPython, "tsjs": langTSJS, "angular": langAngular, "react": langReact,
+	} {
+		if m := regexp.MustCompile(`(?i)github|bitbucket`).FindString(text); m != "" {
+			t.Errorf("%s names %s", name, m)
 		}
 	}
 }

@@ -6,3 +6,4 @@
 - Deserialization: `pickle`, `cPickle`, `shelve`, `marshal` on untrusted bytes; `yaml.load` without `SafeLoader` (`yaml.safe_load` is safe).
 - XSS: Jinja2 and Django templates escape by default; a finding needs `|safe`, `mark_safe`, `Markup`, `{% autoescape false %}` or `autoescape=False` on input.
 - Configuration: `DEBUG = True` or an `ALLOWED_HOSTS` with `*` in production settings; `verify=False` on `requests`/`httpx` calls; `SECRET_KEY` as a literal.
+- Not attacker-controlled: Django `settings.*`, Flask `app.config[...]`, `os.environ`, module constants.

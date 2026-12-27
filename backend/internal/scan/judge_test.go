@@ -13,7 +13,7 @@ import (
 )
 
 func TestCheckVerdicts(t *testing.T) {
-	cands := []Candidate{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}, {ID: 6}, {ID: 7}}
+	cands := []Candidate{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}, {ID: 6}, {ID: 7}, {ID: 8}, {ID: 9}, {ID: 10}}
 	entry := "q := r.URL.Query().Get(\"q\")"
 	got := CheckVerdicts(cands, []JudgeVerdict{
 		{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: []string{entry, sqlLine}},
@@ -25,6 +25,9 @@ func TestCheckVerdicts(t *testing.T) {
 		{ID: 6, Verdict: VerdictNotCritical, Reason: "needs_privileged_access"},
 		{ID: 99, Verdict: VerdictCritical, Reason: "critical", Proof: []string{sqlLine}}, // unknown id: ignored
 		// 7: no verdict at all.
+		{ID: 8, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
+		{ID: 9, Verdict: VerdictCritical, Reason: ReasonNotAttackerControlled, Proof: []string{sqlLine}},
+		{ID: 10, Verdict: VerdictNotCritical, Reason: ReasonNotAttackerControlled},
 	}, scanIdx())
 
 	if len(got) != len(cands) {
@@ -47,6 +50,9 @@ func TestCheckVerdicts(t *testing.T) {
 		{false, "", ""}, // critical without reason critical
 		{true, VerdictNotCritical, "needs_privileged_access"},
 		{false, "", ""}, // none given
+		{true, VerdictDropped, "not_attacker_controlled"},
+		{false, "", ""}, // critical, though no attacker feeds it
+		{false, "", ""}, // not_attacker_controlled without dropped
 	} {
 		g := got[i]
 		if g.Judged != w.judged || g.Verdict != w.verdict || g.Reason != w.reason {
@@ -200,6 +206,26 @@ func TestJudgeEnumsMatchThePrompt(t *testing.T) {
 	}
 }
 
+// Every category has one check line, but hardcoded_secret, whose rules the
+// verdicts and reasons already carry.
+func TestJudgeChecksCoverTheCategories(t *testing.T) {
+	_, sec, ok := strings.Cut(prompts.SecurityJudge, "\n## Checks per category\n")
+	if !ok {
+		t.Fatal("security_judge.txt has no checks section")
+	}
+	sec, _, _ = strings.Cut(sec, "\n## ")
+	var got []string
+	for _, m := range regexp.MustCompile("(?m)^- `([^`]+)`:").FindAllStringSubmatch(sec, -1) {
+		got = append(got, m[1])
+	}
+	want := slices.DeleteFunc(slices.Clone(Categories), func(c string) bool { return c == "hardcoded_secret" })
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("checks for %v, want one each for %v", got, want)
+	}
+}
+
 func TestParseSecurityJudge(t *testing.T) {
 	got, ok := ParseSecurityJudge("```json\n" + `{"verdicts":[{"id":1,"verdict":" critical ","reason":"critical","proof":["a","b"]},` +
 		`{"id":"x","verdict":"dropped","reason":"test_or_example","proof":[]}],` +
@@ -232,7 +258,7 @@ func TestParseSecurityJudge(t *testing.T) {
 
 func TestJudgeSchema(t *testing.T) {
 	s := fmt.Sprint(JudgeSchema().Schema)
-	if !strings.Contains(s, "placeholder_secret") || !strings.Contains(s, "not_critical") ||
+	if !strings.Contains(s, "placeholder_secret") || !strings.Contains(s, "not_attacker_controlled") || !strings.Contains(s, "not_critical") ||
 		!strings.Contains(s, "required:[verdicts needs]") || !strings.Contains(s, "names:map[items:map[type:string] maxItems:5 type:array]") {
 		t.Errorf("schema = %s", s)
 	}

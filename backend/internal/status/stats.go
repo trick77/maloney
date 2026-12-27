@@ -50,6 +50,7 @@ var (
 	fewReported = fmt.Sprintf("fewer than %d reported findings", minReported)
 	fewCalls    = fmt.Sprintf("fewer than %d calls", minTimed)
 	fewFetches  = fmt.Sprintf("fewer than %d fetches", minFetches)
+	fewScanDays = fmt.Sprintf("fewer than %d scan days", minChartDays)
 	fewDays     = fmt.Sprintf("No chart before %d scan days.", minChartDays)
 )
 
@@ -405,7 +406,8 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 		scans.Note = notes(unpricedNote(c.UnpricedCalls),
 			fmt.Sprintf("%d %s", c.CompletedScans, plural(c.CompletedScans, "scan", "scans")))
 	}
-	v.Cost = append(v.Cost, per, scans)
+	average, highest := dayTiles(c.Days)
+	v.Cost = append(v.Cost, per, scans, average, highest)
 
 	v.Kinds = splitOf("Cost by call kind", func(n int64, _ int) string { return usd(n) }, []part{
 		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
@@ -413,6 +415,34 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 		{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
 		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge], unpriced: c.UnpricedByKind[store.CallJudge]},
 	})
+}
+
+// dayTiles are the average and the highest of the scan days, oldest first: of
+// equal days the earliest is the highest. A day without a priced call counts
+// for the average, never as the highest.
+func dayTiles(days []store.DayCost) (average, highest tile) {
+	average = tile{Label: "Average day", Title: "cost of the scan days in the period / scan days"}
+	highest = tile{Label: "Highest day", Title: "the scan day in the period that cost most"}
+	if len(days) < minChartDays {
+		return average.withheld(fewScanDays), highest.withheld(fewScanDays)
+	}
+	var sum int64
+	var unpriced int
+	var top *store.DayCost
+	for i, d := range days {
+		sum += d.NanoUSD
+		unpriced += d.UnpricedCalls
+		if d.Calls > d.UnpricedCalls && (top == nil || d.NanoUSD > top.NanoUSD) {
+			top = &days[i]
+		}
+	}
+	if top == nil {
+		return average.withheld(noPriced), highest.withheld(noPriced)
+	}
+	average.Value = usd(sum / int64(len(days)))
+	average.Note = notes(unpricedNote(unpriced), fmt.Sprintf("%d scan days", len(days)))
+	highest.Value, highest.Note = usd(top.NanoUSD), "on "+shortDay(top.Day)
+	return average, highest
 }
 
 func (v *costStats) tokens(t store.TokenFigures) {

@@ -214,11 +214,13 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 	masked := false
 	block := func(label string, lines []string) {
 		var out []string
+		// A key on one line and its literal on the next show it only together.
+		secret := f.HasSecret || scan.SecretLike(strings.Join(lines, "\n"))
 		for _, l := range lines {
 			if strings.TrimSpace(l) == "" {
 				continue
 			}
-			if f.HasSecret || scan.SecretLike(l) {
+			if secret || scan.SecretLike(l) {
 				l, masked = maskLine(l), true
 			}
 			out = append(out, clean(l))

@@ -110,12 +110,13 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	if len(quoted) == 0 || len(quoted) > maxQuoted {
 		return f, DropNoEvidence
 	}
-	anchors := make([]uint64, 0, len(quoted))
-	for _, q := range quoted {
-		if !q.found {
-			return f, DropEvidenceNotFound
-		}
-		anchors = append(anchors, q.hash)
+	if slices.ContainsFunc(quoted, func(q quotedLine) bool { return !q.found }) {
+		return f, DropEvidenceNotFound
+	}
+	telling := tellingLines(quoted, fa)
+	anchors := make([]uint64, len(telling))
+	for i, q := range telling {
+		anchors[i] = q.hash
 	}
 	line, ok := reanchor(f.Line, anchors, fa)
 	if !ok {
@@ -123,24 +124,47 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	}
 	span := min(max(f.EndLine-f.Line, 0), MaxSpan)
 	f.Line, f.EndLine = line, min(line+span, max(lastShown(fa), line))
-	// A whole block quoted, as extra lines or in one entry, brings its lone
-	// brackets along, and two findings that share a `}` count as one
-	// (Overlaps): out, unless nothing else is quoted.
-	if len(quoted) > min(MaxEvidence, len(f.Evidence)) {
-		code := slices.DeleteFunc(slices.Clone(quoted), func(q quotedLine) bool { return !hasWordRE.MatchString(q.form) })
-		if len(code) > 0 {
-			quoted = code
-		}
-	}
-	f.Evidence = make([]string, len(quoted))
-	for i, q := range quoted {
-		f.Evidence[i] = q.form
+	all := quoteForms(quoted)
+	f.Evidence = quoteForms(telling)
+	if !HasSecret(f) && SecretLike(strings.Join(all, "\n")) {
+		// A line left out was the half that shows the other is a secret.
+		f.Evidence = all
 	}
 	return f, ""
 }
 
+func quoteForms(quoted []quotedLine) []string {
+	out := make([]string, len(quoted))
+	for i, q := range quoted {
+		out[i] = q.form
+	}
+	return out
+}
+
 // hasWordRE is a line with a letter or a digit in it, not brackets alone.
 var hasWordRE = regexp.MustCompile(`[\p{L}\p{N}]`)
+
+// tellingLines is the quotes a finding is placed and identified by. The few
+// lines asked for are taken as they are. A whole block, sent as extra lines
+// or in one entry, brings its brackets and its `if err != nil {` along: they
+// would anchor the finding anywhere in the file, and tie it to every other
+// that quotes one (Overlaps). Of a block only the lines the file has once
+// count, or every line when there is none.
+func tellingLines(quoted []quotedLine, fa FileIndex) []quotedLine {
+	if len(quoted) <= MaxEvidence && !slices.ContainsFunc(quoted, func(q quotedLine) bool { return q.split }) {
+		return quoted
+	}
+	var out []quotedLine
+	for _, q := range quoted {
+		if hasWordRE.MatchString(q.form) && len(linesWithHash(q.hash, fa.Shown)) == 1 {
+			out = append(out, q)
+		}
+	}
+	if len(out) == 0 {
+		return quoted
+	}
+	return out
+}
 
 // lastShown is the file's last shown line, 0 when none is.
 func lastShown(fa FileIndex) int {

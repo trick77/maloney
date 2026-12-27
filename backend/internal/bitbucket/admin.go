@@ -25,10 +25,12 @@ var hookEvents = []string{eventCommentAdded, eventDeclined, eventDeleted, eventM
 
 // WithToken is a copy of the client that sends token instead of the team
 // account's: a team admin's own token, for one onboarding request and then
-// dropped. The transport (and its pool) is shared; the token is never logged.
+// dropped. The transport (and its pool) is shared, a refusal of the token
+// reported to nobody (forge.Transport.ForCaller); the token is never logged.
 func (c *Client) WithToken(token string) forge.Admin {
-	clone := *c
-	clone.token = token
+	clone, hc := *c, *c.http
+	hc.Transport = c.transport.ForCaller()
+	clone.token, clone.http = token, &hc
 	return &clone
 }
 

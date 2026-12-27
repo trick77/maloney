@@ -187,8 +187,10 @@ type CostFigures struct {
 	Calls         int
 	UnpricedCalls int
 	// ByKind is NanoUSD by call kind (CallProfile, CallScan, CallJudge), every
-	// key present.
-	ByKind map[string]int64
+	// key present. UnpricedByKind is UnpricedCalls the same way: a kind's
+	// ByKind is a floor when it is not 0.
+	ByKind         map[string]int64
+	UnpricedByKind map[string]int
 	// Days are the scan days from SinceDay on, oldest first, 0 for a day
 	// without calls. A day the team did not scan has no entry. Their sum may
 	// differ from NanoUSD, which goes by the calls' time, not their scan day.
@@ -200,7 +202,8 @@ type CostFigures struct {
 // CostStats are the team's model costs of the window.
 func CostStats(ctx context.Context, q Querier, team string, w StatsWindow) (CostFigures, error) {
 	since := formatTime(w.Since)
-	out := CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0}}
+	out := CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0}}
 	err := eachRow(ctx, q, "cost stats", func(rows *sql.Rows) error {
 		var kind string
 		var cost int64
@@ -209,6 +212,7 @@ func CostStats(ctx context.Context, q Querier, team string, w StatsWindow) (Cost
 			return err
 		}
 		out.ByKind[kind] = cost
+		out.UnpricedByKind[kind] = unpriced
 		out.NanoUSD += cost
 		out.Calls += calls
 		out.UnpricedCalls += unpriced
@@ -327,12 +331,16 @@ func ModelCosts(ctx context.Context, q Querier, team string, w StatsWindow) ([]M
 type RepoCost struct {
 	Project string
 	Repo    string
-	// NanoUSD sums the repo's priced calls of the window.
-	NanoUSD int64
+	// NanoUSD sums the repo's priced calls of the window, a floor when
+	// UnpricedCalls (its calls of the window without a cost) is not 0.
+	NanoUSD       int64
+	UnpricedCalls int
 	// LastScanNanoUSD sums all priced calls of the repo's newest scan, of any
 	// status, running included, and whether in the window or not; 0 when the
-	// repo has no scan.
-	LastScanNanoUSD int64
+	// repo has no scan. A floor when LastScanUnpricedCalls (that scan's calls
+	// without a cost) is not 0.
+	LastScanNanoUSD       int64
+	LastScanUnpricedCalls int
 }
 
 // RepoCosts are the team's repos with a call in the window, most expensive
@@ -340,28 +348,34 @@ type RepoCost struct {
 // NanoUSD.
 func RepoCosts(ctx context.Context, q Querier, team string, w StatsWindow) ([]RepoCost, error) {
 	var out []RepoCost
-	// last matches the repo besides the scan id: a purge frees the ids of a
-	// repo's scans for reuse and keeps its calls.
+	// last matches the repo and the scan's time besides the scan id: a purge
+	// frees the ids of a repo's scans for reuse, by the same repo too, and
+	// keeps its calls.
 	err := eachRow(ctx, q, "repo costs", func(rows *sql.Rows) error {
 		var project, repo string
 		var cost, last int64
-		if err := rows.Scan(&project, &repo, &cost, &last); err != nil {
+		var unpriced, lastUnpriced int
+		if err := rows.Scan(&project, &repo, &cost, &unpriced, &last, &lastUnpriced); err != nil {
 			return err
 		}
-		out = append(out, RepoCost{Project: project, Repo: repo, NanoUSD: cost, LastScanNanoUSD: last})
+		out = append(out, RepoCost{Project: project, Repo: repo, NanoUSD: cost, UnpricedCalls: unpriced,
+			LastScanNanoUSD: last, LastScanUnpricedCalls: lastUnpriced})
 		return nil
 	}, `WITH spent AS (
-		    SELECT project_key, repo_slug, coalesce(sum(cost_nano_usd), 0) AS nano_usd
+		    SELECT project_key, repo_slug, coalesce(sum(cost_nano_usd), 0) AS nano_usd,
+		           count(*) FILTER (WHERE cost_nano_usd IS NULL) AS unpriced
 		    FROM calls WHERE team_slug = ?1 AND created_at >= ?2 GROUP BY project_key, repo_slug),
 		newest AS (
-		    SELECT project_key, repo_slug, max(id) AS scan_id
-		    FROM scans WHERE team_slug = ?1 GROUP BY project_key, repo_slug),
+		    SELECT id, project_key, repo_slug, started_at FROM scans
+		    WHERE id IN (SELECT max(id) FROM scans WHERE team_slug = ?1 GROUP BY project_key, repo_slug)),
 		last AS (
-		    SELECT c.project_key, c.repo_slug, sum(c.cost_nano_usd) AS nano_usd
+		    SELECT c.project_key, c.repo_slug, sum(c.cost_nano_usd) AS nano_usd,
+		           count(*) FILTER (WHERE c.cost_nano_usd IS NULL) AS unpriced
 		    FROM calls c JOIN newest n
-		      ON n.scan_id = c.scan_id AND n.project_key = c.project_key AND n.repo_slug = c.repo_slug
+		      ON n.id = c.scan_id AND n.project_key = c.project_key AND n.repo_slug = c.repo_slug
+		         AND c.created_at >= n.started_at
 		    WHERE c.team_slug = ?1 GROUP BY c.project_key, c.repo_slug)
-		SELECT s.project_key, s.repo_slug, s.nano_usd, coalesce(l.nano_usd, 0)
+		SELECT s.project_key, s.repo_slug, s.nano_usd, s.unpriced, coalesce(l.nano_usd, 0), coalesce(l.unpriced, 0)
 		FROM spent s LEFT JOIN last l ON l.project_key = s.project_key AND l.repo_slug = s.repo_slug
 		ORDER BY s.nano_usd DESC, s.project_key, s.repo_slug`, team, formatTime(w.Since))
 	if err != nil {

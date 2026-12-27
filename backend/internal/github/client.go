@@ -122,10 +122,12 @@ func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 // those of the client's WithToken copies too.
 func (c *Client) OnFailure(fn forge.FailureFunc) { c.transport.OnFailure(fn) }
 
-// WithToken is the same GitHub on the caller's own token.
+// WithToken is the same GitHub on the caller's own token, a refusal of which
+// is reported to nobody (forge.Transport.ForCaller).
 func (c *Client) WithToken(token string) forge.Admin {
-	admin := *c
-	admin.token = token
+	admin, hc := *c, *c.http
+	hc.Transport = c.transport.ForCaller()
+	admin.token, admin.http = token, &hc
 	return &admin
 }
 

@@ -9,3 +9,5 @@ bin/
 /teams.yaml
 # The HTTP client's filled-in environment: team secret and Bitbucket token.
 /http/http-client.env.json
+# Claude Code local state and worktrees.
+.claude/

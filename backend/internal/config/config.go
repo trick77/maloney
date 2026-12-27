@@ -1,6 +1,6 @@
 // Package config is the two-layer configuration: the instance environment
-// (BACKEND_*: where the process listens, where it keeps its state, the scan
-// budget) and teams.yaml (one block per team, secrets referenced by env var
+// (BACKEND_*: where the process listens, where it keeps its state, who may
+// see the status page, the scan budget) and teams.yaml (one block per team, secrets referenced by env var
 // name, never written into the file).
 //
 // An instance env fault aborts startup, every fault reported at once and
@@ -41,6 +41,11 @@ const (
 	EnvCloneMaxBytes       = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile           = "BACKEND_GIT_CA_FILE"
 	EnvPublicFQDN          = "BACKEND_PUBLIC_FQDN"
+	EnvAuthMode            = "BACKEND_AUTH_MODE"
+	EnvOIDCIssuer          = "BACKEND_OIDC_ISSUER"
+	EnvOIDCClientID        = "BACKEND_OIDC_CLIENT_ID"
+	EnvOIDCClientSecret    = "BACKEND_OIDC_CLIENT_SECRET" //nolint:gosec // G101: a variable name, not a credential
+	EnvSessionSecret       = "BACKEND_SESSION_SECRET"     //nolint:gosec // G101: a variable name, not a credential
 	DefaultAddr            = ":8080"
 	DefaultDataDir         = "/data"
 	DefaultTeamsConfig     = "teams.yaml"
@@ -56,6 +61,18 @@ const (
 
 // DBFile is the SQLite file's name inside the data dir.
 const DBFile = "maloney.db"
+
+// The auth modes, BACKEND_AUTH_MODE's values, and what AuthOIDC needs.
+const (
+	// AuthNone serves the status page to everyone who reaches it.
+	AuthNone = "none"
+	// AuthOIDC serves it only after a login at the OIDC provider.
+	AuthOIDC = "oidc"
+	// MinSessionSecret is the shortest session secret accepted, in bytes.
+	MinSessionSecret = 32
+	// OIDCCallbackPath is where the provider sends the browser back to.
+	OIDCCallbackPath = "/auth/callback"
+)
 
 // Scan is the instance's daily per-team scan budget. Whether a team scans
 // at all is Team.SecurityScan.
@@ -106,7 +123,19 @@ type Config struct {
 	// base: https://<BACKEND_PUBLIC_FQDN>, no trailing slash. "" (no host
 	// name set) leaves onboarding off.
 	PublicURL string
-	Scan      Scan
+	// AuthMode is who may see the status page: AuthNone or AuthOIDC, never
+	// anything else after LoadEnv. The OIDC fields and SessionKey are set
+	// with AuthOIDC only.
+	AuthMode string
+	// OIDCIssuer is the provider's https URL, no trailing slash.
+	OIDCIssuer   string
+	OIDCClientID string
+	// OIDCClientSecret is never logged.
+	OIDCClientSecret string
+	// SessionKey is BACKEND_SESSION_SECRET's bytes, at least
+	// MinSessionSecret; never logged.
+	SessionKey []byte
+	Scan       Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
 	// with the reason. A slug is in exactly one of the two.
 	Teams    []*Team
@@ -121,6 +150,9 @@ type Config struct {
 
 // DBPath is the SQLite file inside the data dir.
 func (c *Config) DBPath() string { return filepath.Join(c.DataDir, DBFile) }
+
+// OIDCRedirectURL is the redirect URL to register at the OIDC provider.
+func (c *Config) OIDCRedirectURL() string { return c.PublicURL + OIDCCallbackPath }
 
 // dayStartRE is a strict 24h HH:MM: two digits each side.
 var dayStartRE = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
@@ -176,6 +208,48 @@ func setEmpty(lookup func(string) (string, bool), name string) bool {
 	return ok && strings.TrimSpace(v) == ""
 }
 
+// loadAuth reads the auth mode and its variables into c. The OIDC variables
+// set without the mode are a fault: the status page would be open while the
+// environment looks protected. Only the mode's value is ever quoted: a secret
+// may sit in the wrong variable.
+func loadAuth(r *kitenv.Reader, c *Config) {
+	c.AuthMode = r.String(EnvAuthMode, AuthNone)
+	vars := []string{EnvOIDCIssuer, EnvOIDCClientID, EnvOIDCClientSecret, EnvSessionSecret}
+	switch c.AuthMode {
+	case AuthNone:
+		for _, name := range vars {
+			if r.String(name, "") != "" {
+				r.Fail("%s: set but %s is not %s", name, EnvAuthMode, AuthOIDC)
+			}
+		}
+		return
+	case AuthOIDC:
+	default:
+		r.Fail("%s: must be %s or %s, got %q", EnvAuthMode, AuthNone, AuthOIDC, c.AuthMode)
+		return
+	}
+	for _, name := range vars {
+		if r.String(name, "") == "" {
+			r.Fail("%s=%s requires %s", EnvAuthMode, AuthOIDC, name)
+		}
+	}
+	if r.String(EnvPublicFQDN, "") == "" {
+		r.Fail("%s=%s requires %s: the redirect URL is https://<fqdn>%s", EnvAuthMode, AuthOIDC, EnvPublicFQDN, OIDCCallbackPath)
+	}
+	if issuer := r.String(EnvOIDCIssuer, ""); issuer != "" {
+		if u, err := url.Parse(issuer); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			r.Fail("%s: must be an absolute https URL with a host", EnvOIDCIssuer)
+		}
+		c.OIDCIssuer = strings.TrimRight(issuer, "/")
+	}
+	c.OIDCClientID = r.String(EnvOIDCClientID, "")
+	c.OIDCClientSecret = r.String(EnvOIDCClientSecret, "")
+	c.SessionKey = []byte(r.String(EnvSessionSecret, ""))
+	if n := len(c.SessionKey); n > 0 && n < MinSessionSecret {
+		r.Fail("%s: must be at least %d bytes", EnvSessionSecret, MinSessionSecret)
+	}
+}
+
 // LoadEnv reads the instance layer from lookup (os.LookupEnv in production).
 // Every fault is collected and reported at once.
 func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
@@ -211,6 +285,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 			c.PublicURL = u
 		}
 	}
+	loadAuth(r, c)
 	start := r.String(EnvScanDayStart, DefaultScanDayStart)
 	if setEmpty(lookup, EnvScanDayStart) {
 		start = ""

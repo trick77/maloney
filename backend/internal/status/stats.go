@@ -369,10 +369,10 @@ func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costSta
 
 func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 	total := tile{Label: "Total", Title: "model calls made in the period"}
-	switch {
-	case c.Calls == 0:
+	switch c.Calls {
+	case 0:
 		total = total.withheld(noCall)
-	case c.Calls == c.UnpricedCalls:
+	case c.UnpricedCalls:
 		total = total.withheld(fmt.Sprintf("%d unpriced", c.UnpricedCalls))
 	default:
 		total.Value, total.Note = priced(c.NanoUSD, c.Calls, c.UnpricedCalls)

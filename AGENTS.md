@@ -21,6 +21,9 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
 - Forge-specific code only in `internal/bitbucket`, `internal/github`, `config`, `app`; everything else speaks
   `internal/forge`.
 - No secret in logs, the DB, `/readyz` or a future status page.
+- Sign-in = kit's `kit/auth`: stateless signed cookie, no session table, so no revocation; rotating
+  `BACKEND_SESSION_SECRET` signs everyone out. Only the status tabs sit behind it; onboarding and webhook keep their
+  own secrets.
 - DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
   table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.
 - Tests: real SQLite file in `t.TempDir()`, never `:memory:`. Wait on events (`kit/waittest`), never sleeps.

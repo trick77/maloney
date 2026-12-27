@@ -63,6 +63,22 @@ type Deps struct {
 	// Rates is a model profile's list rate, false when none is known. Nil is
 	// the vendors' rates as llmwire embeds them.
 	Rates func(profile string) (ListRate, bool)
+	// User is the signed-in user's name for the request, shown beside the
+	// sign-out button. Nil: the instance runs without sign-in.
+	User func(r *http.Request) string
+	// LogoutPath is where the sign-out form posts.
+	LogoutPath string
+
+	// account is the request's, set by forRequest.
+	account *accountView
+}
+
+// forRequest is d for one request, its user looked up.
+func (d Deps) forRequest(r *http.Request) Deps {
+	if d.User != nil {
+		d.account = &accountView{User: d.User(r), LogoutPath: d.LogoutPath}
+	}
+	return d
 }
 
 //go:embed page.html findings.html cost.html operations.html
@@ -101,13 +117,24 @@ var iconVersion = func() string {
 // 'unsafe-inline', no style attribute anywhere, no script.
 var css = strings.ReplaceAll(pageCSS, "@v@", fontVersion)
 
+// noticeCSS is css for a page one level down, under /auth/: its font URLs
+// are relative, and base-uri 'none' rules out a <base>.
+var noticeCSS = strings.ReplaceAll(css, `url("fonts/`, `url("../fonts/`)
+
 // CSP is the page's Content-Security-Policy: nothing but its own fonts and
-// icon, and the one inline style by hash.
-var CSP = func() string {
-	h := sha256.Sum256([]byte(css))
+// icon, and the one inline style by hash. CSPSignOut also lets the sign-out
+// form post to this host; NoticeCSP is the notice pages'.
+var (
+	CSP        = csp(css, "'none'")
+	CSPSignOut = csp(css, "'self'")
+	NoticeCSP  = csp(noticeCSS, "'none'")
+)
+
+func csp(style, formAction string) string {
+	h := sha256.Sum256([]byte(style))
 	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(h[:]) + "'; " +
-		"font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-}()
+		"font-src 'self'; img-src 'self'; base-uri 'none'; form-action " + formAction + "; frame-ancestors 'none'"
+}
 
 // pages holds a template per tab, by file name; page.html defines what they
 // share.
@@ -117,17 +144,51 @@ var pages = template.Must(template.ParseFS(pageHTML, "*.html"))
 // patterns, with kit's security headers and CSP.
 func Routes(d Deps) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc(RoutePage, d.page)
-	mux.HandleFunc(RouteFindings, statsPage(d, "findings", findingsOf))
-	mux.HandleFunc(RouteCost, statsPage(d, "cost", costOf))
-	mux.HandleFunc(RouteOperations, statsPage(d, "operations", operationsOf))
+	tab := func(pattern string, h func(Deps) http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { h(d.forRequest(r))(w, r) })
+	}
+	tab(RoutePage, func(d Deps) http.HandlerFunc { return d.page })
+	tab(RouteFindings, func(d Deps) http.HandlerFunc { return statsPage(d, "findings", findingsOf) })
+	tab(RouteCost, func(d Deps) http.HandlerFunc { return statsPage(d, "cost", costOf) })
+	tab(RouteOperations, func(d Deps) http.HandlerFunc { return statsPage(d, "operations", operationsOf) })
 	mux.HandleFunc(RouteFont, serveFont)
 	mux.HandleFunc(RouteIcon, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		_, _ = w.Write(iconSVG)
 	})
-	return httpx.Chain(mux, httpx.SecurityHeaders(CSP))
+	policy := CSP
+	if d.User != nil {
+		policy = CSPSignOut
+	}
+	return httpx.Chain(mux, httpx.SecurityHeaders(policy))
+}
+
+// NoticePage is a standalone page in the status page's look.
+type NoticePage struct {
+	Title, Text         string // heading and one paragraph
+	LinkLabel, LinkHref string // one link below, e.g. "Sign in", "/auth/login"
+	Status              int    // 0 is 200
+}
+
+// noticeView is a notice as its template takes it.
+type noticeView struct {
+	NoticePage
+	CSS         template.CSS
+	IconVersion string
+}
+
+// Notice answers any method with n. Mount it one level below the page
+// (/auth/x): its fonts and icon are at "../".
+func Notice(n NoticePage) http.Handler {
+	if n.Status == 0 {
+		n.Status = http.StatusOK
+	}
+	v := noticeView{NoticePage: n, IconVersion: iconVersion,
+		CSS: template.CSS(noticeCSS)} //nolint:gosec // G203: our own embedded stylesheet, no input in it
+	return httpx.Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		renderStatus(w, r, n.Status, "notice", v)
+	}), httpx.SecurityHeaders(NoticeCSP))
 }
 
 func serveFont(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +213,10 @@ func (d Deps) page(w http.ResponseWriter, r *http.Request) {
 
 // render answers with the named template on v, whole or not at all.
 func render(w http.ResponseWriter, r *http.Request, name string, v any) {
+	renderStatus(w, r, http.StatusOK, name, v)
+}
+
+func renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, v any) {
 	var buf bytes.Buffer
 	if err := pages.ExecuteTemplate(&buf, name, v); err != nil {
 		httpx.ServerError(w, r, err, "status unavailable")
@@ -159,6 +224,7 @@ func render(w http.ResponseWriter, r *http.Request, name string, v any) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -179,6 +245,13 @@ type frame struct {
 	Tabs        []tabView
 	Rendered    string
 	Zone        string
+	Account     *accountView // nil without sign-in
+}
+
+// accountView is the header's sign-out form and the name beside it, "" for
+// none.
+type accountView struct {
+	User, LogoutPath string
 }
 
 // tabView is a link of the tab bar, relative: the pages may be served under
@@ -269,6 +342,7 @@ func (d Deps) frame(name string, now time.Time) frame {
 		MaxUSD:      usd(d.Scan.MaxNanoUSDPerDay),
 		Rendered:    abs(now),
 		Zone:        now.Format("MST"),
+		Account:     d.account,
 	}
 	for i, t := range tabs {
 		f.Tabs = append(f.Tabs, tabView{Label: t.label, Href: t.href, Current: t.name == name})

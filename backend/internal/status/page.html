@@ -15,6 +15,9 @@
     <span>version <b>{{.Version}}</b></span>
     <span>next scan day <b title="{{.NextDay.Title}}">{{.NextDay.Text}}</b></span>
     <span>{{.MaxCalls}} budget calls, {{.MaxRepos}} {{if eq .MaxRepos 1}}repository{{else}}repositories{{end}} and {{.MaxUSD}} per team and day</span>
+{{- with .Account}}{{with .User}}
+    <span><b>{{.}}</b></span>{{end}}
+    <form class="signout" method="post" action="{{.LogoutPath}}"><button>Sign out</button></form>{{end}}
   </div>
 </header>
 <main>
@@ -23,6 +26,28 @@
 {{end}}</nav>{{end}}
 
 {{- define "foot"}}<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}. Counts only: finding texts stay in the report PRs.</div>
+</main>
+</body>
+</html>{{end}}
+
+{{- define "notice"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.Title}}&ensp;·&ensp;maloney</title>
+<link rel="icon" type="image/svg+xml" href="../icon.svg?v={{.IconVersion}}">
+<style>{{.CSS}}</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="../icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
+</header>
+<main class="notice">
+<h1>{{.Title}}</h1>
+<p>{{.Text}}</p>
+<p><a href="{{.LinkHref}}">{{.LinkLabel}}</a></p>
 </main>
 </body>
 </html>{{end}}

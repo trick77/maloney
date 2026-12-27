@@ -127,7 +127,9 @@ type Config struct {
 	// anything else after LoadEnv. The OIDC fields and SessionKey are set
 	// with AuthOIDC only.
 	AuthMode string
-	// OIDCIssuer is the provider's https URL, no trailing slash.
+	// OIDCIssuer is the provider's https URL as configured, a trailing slash
+	// kept: it must equal the discovery document's issuer exactly, and
+	// Auth0's and Authentik's end in one.
 	OIDCIssuer   string
 	OIDCClientID string
 	// OIDCClientSecret is never logged.
@@ -240,7 +242,7 @@ func loadAuth(r *kitenv.Reader, c *Config) {
 		if u, err := url.Parse(issuer); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 			r.Fail("%s: must be an absolute https URL with a host", EnvOIDCIssuer)
 		}
-		c.OIDCIssuer = strings.TrimRight(issuer, "/")
+		c.OIDCIssuer = issuer
 	}
 	c.OIDCClientID = r.String(EnvOIDCClientID, "")
 	c.OIDCClientSecret = r.String(EnvOIDCClientSecret, "")

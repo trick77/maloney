@@ -38,6 +38,7 @@ type fakeBackend struct {
 	exchangeErr error
 	verifyErr   error
 	gotCode     string
+	gotClient   any // under oauth2.HTTPClient in Exchange's context
 }
 
 func (f *fakeBackend) AuthCodeURL(state string, opts ...oauth2.AuthCodeOption) string {
@@ -49,8 +50,8 @@ func (f *fakeBackend) AuthCodeURL(state string, opts ...oauth2.AuthCodeOption) s
 	return raw
 }
 
-func (f *fakeBackend) Exchange(_ context.Context, code string, _ ...oauth2.AuthCodeOption) (*oauth2.Token, error) {
-	f.gotCode = code
+func (f *fakeBackend) Exchange(ctx context.Context, code string, _ ...oauth2.AuthCodeOption) (*oauth2.Token, error) {
+	f.gotCode, f.gotClient = code, ctx.Value(oauth2.HTTPClient)
 	if f.exchangeErr != nil {
 		return nil, f.exchangeErr
 	}
@@ -215,6 +216,35 @@ func TestSignIn(t *testing.T) {
 	}
 }
 
+// Groups nobody asked for must not push the cookie over the browsers' limit.
+func TestSignIn_manyGroups(t *testing.T) {
+	h := newHarness(t)
+	for i := range 16 {
+		h.backend.claims.Groups = append(h.backend.claims.Groups, strings.Repeat(string(rune('a'+i)), 190))
+	}
+	session := h.signIn(t)
+	if n := len(session.Name) + len(session.Value); n >= 4096 {
+		t.Errorf("session cookie of %d bytes, want under 4096", n)
+	}
+	guarded, user, _ := h.guarded()
+	if w := do(guarded, http.MethodGet, "/", session); w.Code != http.StatusOK || *user != "jan" {
+		t.Errorf("guarded page: %d for user %q, want 200 for jan", w.Code, *user)
+	}
+}
+
+func TestCallback_client(t *testing.T) {
+	h := newHarness(t)
+	h.signIn(t)
+	if h.backend.gotClient != nil {
+		t.Errorf("exchange ran with client %v, want none", h.backend.gotClient)
+	}
+	h.Client = &http.Client{}
+	h.signIn(t)
+	if h.backend.gotClient != h.Client {
+		t.Errorf("exchange ran with client %v, want Deps.Client", h.backend.gotClient)
+	}
+}
+
 func TestSession_endsAfterTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -329,6 +359,37 @@ func TestLogout(t *testing.T) {
 	assertNoStore(t, w)
 	if c := setCookie(w, SessionCookie); c == nil || c.MaxAge >= 0 || c.Value != "" {
 		t.Errorf("session cookie = %v, want it cleared", c)
+	}
+}
+
+func TestLogout_origin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header, value string
+		refused       bool
+	}{
+		"cross-site":     {"Sec-Fetch-Site", "cross-site", true},
+		"same-site":      {"Sec-Fetch-Site", "same-site", true},
+		"foreign origin": {"Origin", "https://evil.example", true},
+		"same-origin":    {"Sec-Fetch-Site", "same-origin", false},
+		"own origin":     {"Origin", "https://maloney.example", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			r := httptest.NewRequest(http.MethodPost, "https://maloney.example"+PathLogout, nil)
+			r.Header.Set(tc.header, tc.value)
+			w := httptest.NewRecorder()
+			h.Logout().ServeHTTP(w, r)
+			assertNoStore(t, w)
+			if tc.refused {
+				if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+					t.Errorf("got %d, cookies %v, want 403 and none", w.Code, w.Result().Cookies())
+				}
+				return
+			}
+			if c := setCookie(w, SessionCookie); w.Code != http.StatusOK || c == nil || c.MaxAge >= 0 {
+				t.Errorf("got %d, session cookie %v, want 200 and it cleared", w.Code, c)
+			}
+		})
 	}
 }
 

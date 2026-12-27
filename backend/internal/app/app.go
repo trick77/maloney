@@ -28,6 +28,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/version"
+	"golang.org/x/oauth2"
 
 	"github.com/trick77/maloney/internal/api"
 	"github.com/trick77/maloney/internal/auth"
@@ -52,6 +53,10 @@ const ShutdownTimeout = 15 * time.Second
 // OIDCDiscoveryTimeout bounds the read of the provider's discovery document
 // at start.
 const OIDCDiscoveryTimeout = 30 * time.Second
+
+// OIDCRequestTimeout bounds every single request to the provider, the code
+// exchange and the key fetch above all.
+const OIDCRequestTimeout = 30 * time.Second
 
 // ClonesDir is the clones' directory inside the data dir.
 const ClonesDir = "clones"
@@ -239,12 +244,17 @@ func newSignIn(ctx context.Context, cfg *config.Config, backend kitauth.Backend,
 		return nil, fmt.Errorf("%s: %w", config.EnvSessionSecret, err)
 	}
 	oidcCfg := auth.OIDCConfig(cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret, cfg.OIDCRedirectURL())
+	client := oidcClient()
 	var flow *kitauth.OIDC
 	if backend != nil {
 		flow = kitauth.NewOIDCWithBackend(backend, oidcCfg)
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, OIDCDiscoveryTimeout)
 		defer cancel()
+		// go-oidc keeps this context's client for the key fetches and drops
+		// its deadline. They are shared and ignore cancellation: without the
+		// client's timeout one stalled fetch blocks every later callback.
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
 		if flow, err = kitauth.NewOIDC(ctx, oidcCfg); err != nil {
 			return nil, fmt.Errorf("%s: %w", config.EnvOIDCIssuer, err)
 		}
@@ -258,8 +268,19 @@ func newSignIn(ctx context.Context, cfg *config.Config, backend kitauth.Backend,
 		SignedOut: status.Notice(status.NoticePage{Title: "Signed out",
 			Text:      "You are signed out of maloney. Your session at the sign-in provider may still be active.",
 			LinkLabel: "Sign in", LinkHref: auth.PathLogin}),
-		Log: log,
+		Client: client,
+		Log:    log,
 	}, nil
+}
+
+// oidcClient is the client for the sign-in provider: the default transport's
+// settings (proxy variables included) and a timeout.
+func oidcClient() *http.Client {
+	c := &http.Client{Timeout: OIDCRequestTimeout}
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		c.Transport = t.Clone()
+	}
+	return c
 }
 
 // Close releases the store.

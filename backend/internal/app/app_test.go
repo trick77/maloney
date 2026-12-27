@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -375,6 +376,44 @@ func TestOIDCLogout(t *testing.T) {
 	}
 	if w := callWith(a.Handler, http.MethodGet, "/"); w.Code != http.StatusFound || w.Header().Get("Location") != auth.PathLogin {
 		t.Errorf("GET / after logout = %d to %q, want 302 to the login", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestOIDCLogoutCrossOrigin(t *testing.T) {
+	a := newOIDCApp(t, &logBuf{})
+	r := httptest.NewRequest(http.MethodPost, auth.PathLogout, nil)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	w := httptest.NewRecorder()
+	a.Handler.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+		t.Errorf("logout = %d, cookies %v, want 403 and none", w.Code, w.Result().Cookies())
+	}
+}
+
+// An issuer that ends in a slash, as Auth0's does, is discovered, and the
+// requests after discovery have a timeout.
+func TestOIDCDiscovery(t *testing.T) {
+	var issuer string
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "authorize",
+			"token_endpoint": issuer + "token", "jwks_uri": issuer + "keys"})
+	}))
+	defer idp.Close()
+	issuer = idp.URL + "/"
+	cfg := oidcConfig(t)
+	cfg.OIDCIssuer = issuer
+
+	signIn, err := newSignIn(waittest.Context(t), cfg, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signIn.Client == nil || signIn.Client.Timeout != OIDCRequestTimeout {
+		t.Errorf("client = %v, want one with a timeout of %v", signIn.Client, OIDCRequestTimeout)
 	}
 }
 

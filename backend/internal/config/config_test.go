@@ -252,7 +252,7 @@ func TestLoadEnvAuthOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.AuthMode != AuthOIDC || c.OIDCIssuer != "https://idp.example.com/realms/dev" || c.OIDCClientID != "maloney" ||
+	if c.AuthMode != AuthOIDC || c.OIDCIssuer != "https://idp.example.com/realms/dev/" || c.OIDCClientID != "maloney" ||
 		c.OIDCClientSecret != testClientSecret || string(c.SessionKey) != testSessionSecret {
 		t.Errorf("mode = %q, issuer = %q, client = %q, session key of %d bytes",
 			c.AuthMode, c.OIDCIssuer, c.OIDCClientID, len(c.SessionKey))

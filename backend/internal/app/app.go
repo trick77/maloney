@@ -1,7 +1,8 @@
 // Package app builds the service from its configuration: the store, the
 // boot checks, one forge client (Bitbucket or GitHub) and one model client
 // per team, the daily scan runner and the HTTP surface (onboarding, webhook,
-// status page, probes). main serves it; the end-to-end tests build it the
+// status page, probes, and with BACKEND_AUTH_MODE=oidc the sign-in in front
+// of the status page). main serves it; the end-to-end tests build it the
 // same way.
 package app
 
@@ -23,11 +24,13 @@ import (
 	"sync"
 	"time"
 
+	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/maloney/internal/api"
+	"github.com/trick77/maloney/internal/auth"
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
@@ -45,6 +48,10 @@ import (
 
 // ShutdownTimeout bounds the drain of in-flight requests after SIGTERM.
 const ShutdownTimeout = 15 * time.Second
+
+// OIDCDiscoveryTimeout bounds the read of the provider's discovery document
+// at start.
+const OIDCDiscoveryTimeout = 30 * time.Second
 
 // ClonesDir is the clones' directory inside the data dir.
 const ClonesDir = "clones"
@@ -65,6 +72,9 @@ type Options struct {
 	GitBin string
 	// Count counts tokens; nil is the tiktoken counter.
 	Count func(string) int
+	// OIDC is the provider behind the sign-in; nil discovers
+	// cfg.OIDCIssuer. Tests pass a fake.
+	OIDC kitauth.Backend
 }
 
 // App is the built service.
@@ -74,7 +84,8 @@ type App struct {
 	Config *config.Config
 	DB     *sql.DB
 	Runner *run.Runner
-	// Handler is the one mux: probes, onboarding, webhook, status page.
+	// Handler is the one mux: probes, onboarding, webhook, status page. With
+	// config.AuthOIDC also the sign-in, and the page's tabs need a session.
 	Handler http.Handler
 	log     *slog.Logger
 }
@@ -118,6 +129,11 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*App, error) {
 
 func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log *slog.Logger, now func() time.Time,
 	gitBin string) (*App, error) {
+	// First: an unreachable provider aborts before anything is written.
+	signIn, err := newSignIn(ctx, cfg, opt.OIDC, log)
+	if err != nil {
+		return nil, err
+	}
 	if err := store.Migrate(ctx, db); err != nil {
 		return nil, err
 	}
@@ -186,16 +202,64 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		Now: now, Log: log,
 		Forge: func(t *config.Team) (webhook.Forge, error) { return forges.get(t) },
 	}))
-	page := status.Routes(status.Deps{
+	pageDeps := status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
 		Now: now, Repos: runner.Repos,
-	})
-	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations,
-		status.RouteFont, status.RouteIcon} {
-		mux.Handle(route, page)
 	}
+	if signIn != nil {
+		pageDeps.User, pageDeps.LogoutPath = auth.Username, auth.PathLogout
+	}
+	page := status.Routes(pageDeps)
+	tabs := page
+	if signIn != nil {
+		tabs = signIn.Require(page)
+		mux.Handle(auth.RouteLogin, signIn.Login())
+		mux.Handle(auth.RouteCallback, signIn.Callback())
+		mux.Handle(auth.RouteLogout, signIn.Logout())
+	}
+	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations} {
+		mux.Handle(route, tabs)
+	}
+	// Never behind the sign-in: the notice pages show them to the signed-out.
+	mux.Handle(status.RouteFont, page)
+	mux.Handle(status.RouteIcon, page)
 	handler := httpx.Chain(mux, httpx.Recover(log), httpx.AccessLog(log, httpx.AccessLogOptions{}))
 	return &App{Config: served, DB: db, Runner: runner, Handler: handler, log: log}, nil
+}
+
+// newSignIn is the sign-in in front of the status page, nil when cfg runs
+// without one. A nil backend reads the issuer's discovery document, a
+// network call.
+func newSignIn(ctx context.Context, cfg *config.Config, backend kitauth.Backend, log *slog.Logger) (*auth.Deps, error) {
+	if cfg.AuthMode != config.AuthOIDC {
+		return nil, nil
+	}
+	sessions, err := auth.NewSessions(cfg.SessionKey)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.EnvSessionSecret, err)
+	}
+	oidcCfg := auth.OIDCConfig(cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret, cfg.OIDCRedirectURL())
+	var flow *kitauth.OIDC
+	if backend != nil {
+		flow = kitauth.NewOIDCWithBackend(backend, oidcCfg)
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, OIDCDiscoveryTimeout)
+		defer cancel()
+		if flow, err = kitauth.NewOIDC(ctx, oidcCfg); err != nil {
+			return nil, fmt.Errorf("%s: %w", config.EnvOIDCIssuer, err)
+		}
+	}
+	return &auth.Deps{
+		Sessions: sessions,
+		Flow:     flow,
+		Failed: status.Notice(status.NoticePage{Title: "Sign-in failed",
+			Text:      "The sign-in could not be completed. Try again; if it keeps failing, ask whoever runs this instance.",
+			LinkLabel: "Sign in", LinkHref: auth.PathLogin, Status: http.StatusBadRequest}),
+		SignedOut: status.Notice(status.NoticePage{Title: "Signed out",
+			Text:      "You are signed out of maloney. Your session at the sign-in provider may still be active.",
+			LinkLabel: "Sign in", LinkHref: auth.PathLogin}),
+		Log: log,
+	}, nil
 }
 
 // Close releases the store.

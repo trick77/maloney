@@ -49,6 +49,25 @@ services:
       # webhooks go to https://<it>/webhooks/<team>. Empty leaves onboarding
       # off.
       BACKEND_PUBLIC_FQDN: "${PUBLIC_FQDN:-}"
+      # Who sees the status page. `none` (the default) leaves it open to whoever
+      # reaches the port; `oidc` puts its four pages behind a sign-in at your
+      # OIDC provider. oidc needs all four variables below and PUBLIC_FQDN; set
+      # under `none`, any of the four aborts the boot.
+      #  - Redirect URI at the provider: https://<PUBLIC_FQDN>/auth/callback
+      #  - Session secret: 32 bytes or more, e.g. `openssl rand -base64 48`.
+      #  - The browser must reach this instance over https: the cookies are
+      #    always Secure, over plain http the sign-in loops.
+      #  - Every signed-in user sees all teams; who may sign in is the
+      #    provider's decision.
+      #  - Sign-out only removes the cookie. The claims travel in it, there is
+      #    no session table: a copied cookie stays valid until it expires (24h
+      #    at most). Only a new session secret signs everyone out.
+      #  - A provider that is unreachable at start aborts the boot.
+      BACKEND_AUTH_MODE: "${BACKEND_AUTH_MODE:-}"
+      BACKEND_OIDC_ISSUER: "${BACKEND_OIDC_ISSUER:-}"
+      BACKEND_OIDC_CLIENT_ID: "${BACKEND_OIDC_CLIENT_ID:-}"
+      BACKEND_OIDC_CLIENT_SECRET: "${BACKEND_OIDC_CLIENT_SECRET:-}"
+      BACKEND_SESSION_SECRET: "${BACKEND_SESSION_SECRET:-}"
       # Not with an empty fallback: a blank scan day start fails the boot.
       BACKEND_SCAN_DAY_START: "${BACKEND_SCAN_DAY_START:-02:00}"
       # Every team's secrets, by the names its teams.yaml block gives. Listed

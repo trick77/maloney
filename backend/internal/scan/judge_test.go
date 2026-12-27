@@ -13,7 +13,11 @@ import (
 )
 
 func TestCheckVerdicts(t *testing.T) {
-	cands := []Candidate{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}, {ID: 6}, {ID: 7}, {ID: 8}, {ID: 9}, {ID: 10}}
+	in := func(id int, category string) Candidate {
+		return Candidate{ID: id, Finding: Finding{Category: category}}
+	}
+	cands := []Candidate{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}, {ID: 6}, {ID: 7},
+		in(8, "ssrf"), in(9, "ssrf"), in(10, "ssrf"), in(11, "injection"), in(12, "hardcoded_secret"), in(13, "unsafe_config")}
 	entry := "q := r.URL.Query().Get(\"q\")"
 	got := CheckVerdicts(cands, []JudgeVerdict{
 		{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: []string{entry, sqlLine}},
@@ -28,6 +32,9 @@ func TestCheckVerdicts(t *testing.T) {
 		{ID: 8, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
 		{ID: 9, Verdict: VerdictCritical, Reason: ReasonNotAttackerControlled, Proof: []string{sqlLine}},
 		{ID: 10, Verdict: VerdictNotCritical, Reason: ReasonNotAttackerControlled},
+		{ID: 11, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
+		{ID: 12, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
+		{ID: 13, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
 	}, scanIdx())
 
 	if len(got) != len(cands) {
@@ -53,6 +60,9 @@ func TestCheckVerdicts(t *testing.T) {
 		{true, VerdictDropped, "not_attacker_controlled"},
 		{false, "", ""}, // critical, though no attacker feeds it
 		{false, "", ""}, // not_attacker_controlled without dropped
+		{true, VerdictDropped, "not_attacker_controlled"},
+		{false, "", ""}, // a checked-in secret needs no input
+		{false, "", ""}, // nor does a setting
 	} {
 		g := got[i]
 		if g.Judged != w.judged || g.Verdict != w.verdict || g.Reason != w.reason {
@@ -202,6 +212,30 @@ func TestJudgeEnumsMatchThePrompt(t *testing.T) {
 	for _, v := range JudgeVerdicts {
 		if !strings.Contains(prompts.SecurityJudge, "`"+v+"`") {
 			t.Errorf("verdict %q is not in security_judge.txt", v)
+		}
+	}
+}
+
+// The prompt names the input-driven categories twice, both times the ones
+// CheckVerdicts accepts not_attacker_controlled for.
+func TestInputCategoriesMatchThePrompt(t *testing.T) {
+	want := slices.Sorted(slices.Values(inputCategories))
+	for name, re := range map[string]string{
+		"section": "\n## Attacker-controlled input\n\n([^.\n]*) need input an attacker controls\\.",
+		"reason":  "\n- `" + ReasonNotAttackerControlled + "`: only for ([^:\n]*):",
+	} {
+		m := regexp.MustCompile(re).FindStringSubmatch(prompts.SecurityJudge)
+		if m == nil {
+			t.Errorf("%s: security_judge.txt names no categories", name)
+			continue
+		}
+		var got []string
+		for _, id := range regexp.MustCompile("`([^`]+)`").FindAllStringSubmatch(m[1], -1) {
+			got = append(got, id[1])
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: security_judge.txt names %v, inputCategories = %v", name, got, want)
 		}
 	}
 }

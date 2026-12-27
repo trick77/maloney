@@ -73,11 +73,13 @@ const (
 	attackerControlled = "## Attacker-controlled input\n\n" +
 		"`injection`, `path_traversal`, `ssrf`, `xss` and `unsafe_deserialization` need input an attacker controls. " +
 		"Attacker-controlled: what a request carries (parameters, path, headers, cookies, body, uploaded files and " +
-		"their names), message and socket payloads, and stored data that other users can write. Not " +
-		"attacker-controlled: environment variables, configuration files and deployment settings, constants and " +
-		"literals in the code, values the server itself generates. "
-	otherCategories = "The other categories need no such input: a checked-in credential or an opened-up setting is a " +
-		"finding by being there.\n\n"
+		"their names); message and socket payloads; stored data that any user can write, the attacker's own records " +
+		"included; in browser code the page URL with its fragment, `window.name` and `postMessage` data; in a build " +
+		"or CI pipeline the text of a pull request, issue or comment, a branch name and a commit message. Not " +
+		"attacker-controlled: environment variables, values read from configuration files and deployment settings, " +
+		"constants and literals in the code, values the server itself generates. "
+	otherCategories = "The other categories need no such input, only what their definition and the rules of this " +
+		"prompt ask for.\n\n"
 )
 
 // The scan and judge templates are their settled wording plus exactly these
@@ -108,32 +110,41 @@ func TestSecurityPromptAdditions(t *testing.T) {
 				"attacker-controlled is dropped, reason `not_attacker_controlled`. " + otherCategories},
 			{"", "## Checks per category\n\n" +
 				"Before rating a candidate, answer its category's question from the shown code:\n\n" +
-				"- `injection`: the value at the sink must be the input itself. Bound as a parameter, escaped for that " +
-				"interpreter, converted to a number or picked from a fixed set of names on the way: not a vulnerability.\n" +
-				"- `auth_bypass`: look for the check everywhere it can sit: the route's own annotation or guard, the filter " +
-				"chain or middleware the profile names, the service it calls (ask for it in `needs`). A route the " +
-				"configuration leaves public on purpose (login, registration, health) is no bypass.\n" +
-				"- `crypto_misuse`: the weak primitive must protect something: a password, token, session id, key or " +
-				"signature. A hash or random number for a cache key, checksum or ETag is not a vulnerability.\n" +
-				"- `unsafe_deserialization`: the bytes must come from an attacker and the format must be able to build " +
-				"types the data names. Parsing into a fixed declared type, or behind a type allow-list, is not a " +
+				"- `injection`: the input, or a string built from it, must reach the sink. Bound as a parameter, escaped " +
+				"for that interpreter, converted to a number or picked from a fixed set of names on the way: not a " +
 				"vulnerability.\n" +
-				"- `path_traversal`: the path must be resolved first and checked against the base directory after; a check " +
-				"before resolving is no check. Input that only picks among fixed names cannot leave the directory.\n" +
-				"- `ssrf`: the input must choose the host or the whole URL. Input that only fills a path or query on a " +
-				"fixed host is `limited_impact` at most; a host compared exactly against a fixed allow-list, with no " +
-				"redirect followed to another host in the shown code, is not a vulnerability.\n" +
+				"- `auth_bypass`: look for the check everywhere it can sit: the route's own annotation or guard, the filter " +
+				"chain or middleware the profile names, the service it calls (ask for it in `needs`). A route that has to " +
+				"work without a login (login, registration, health, static files) is no bypass; a public pattern that " +
+				"also covers a protected action or other people's data is the flaw itself.\n" +
+				"- `crypto_misuse`: the weak primitive must protect something: a password, token, session id, key, " +
+				"signature, confidential data or a connection (certificate or host name verification). A hash or random " +
+				"number for a cache key, checksum or ETag is not a vulnerability.\n" +
+				"- `unsafe_deserialization`: the bytes must come from an attacker and the format must be able to build " +
+				"types the data names; parsing into a fixed declared type, or behind a type allow-list, is not a " +
+				"vulnerability. XXE is the exception: attacker-supplied XML read by a parser that allows DTDs or external " +
+				"entities is enough, whatever type it is parsed into.\n" +
+				"- `path_traversal`: the input must be able to leave the base directory. It cannot when it only picks among " +
+				"fixed names, is cut to its bare file name, is matched against a pattern without separators and dots, is " +
+				"converted to a number, or is opened through an API confined to a root (`os.Root`, `filepath.IsLocal`, " +
+				"`send_from_directory`). A prefix or `..` check on the raw string before the path is cleaned or resolved " +
+				"is no check.\n" +
+				"- `ssrf`: the input must choose the host or the whole URL, or a path on an internal host that reaches what " +
+				"condition 2 names. The host is fixed only when a `/` stands between it and the input. A host compared " +
+				"exactly against a fixed allow-list, with no redirect followed to another host in the shown code, is not " +
+				"a vulnerability.\n" +
 				"- `xss`: name the context the value lands in (HTML body, attribute, script, URL) and whether the template " +
-				"engine or framework escapes there by default. A JSON response, or a value escaped for its context, is " +
-				"not a vulnerability.\n" +
+				"engine or framework escapes there by default. A response sent with a JSON content type, or a value " +
+				"escaped for its context, is not a vulnerability; JSON text sent as HTML is.\n" +
 				"- `data_exposure`: who can read where the value ends up? A response or public endpoint reaches the " +
 				"attacker; a server log reaches operators only (`needs_privileged_access`). What leaves must be a secret " +
 				"or another person's data, not an id or the caller's own data.\n" +
 				"- `unsafe_config`: the setting must hold where the application serves real users; a development profile " +
 				"or a local file is `local_only`. CORS for any origin without credentials, or CSRF protection off for an " +
 				"API authenticated only by a bearer header, is not a vulnerability.\n\n"},
-			{"", "- `not_attacker_controlled`: the value at the sink comes from configuration, the environment, a constant " +
-				"or the server itself, never from a request or from data other users can write; verdict `dropped`.\n"},
+			{"", "- `not_attacker_controlled`: only for `injection`, `path_traversal`, `ssrf`, `xss` and " +
+				"`unsafe_deserialization`: the value at the sink comes from configuration, the environment, a constant " +
+				"or the server itself, never from a source an attacker controls; verdict `dropped`.\n"},
 		}, "ed1bcf38a136ae7e2c0300a6d4712c1422ae141a8d818d3f24338e3ebe05f1a8"},
 	} {
 		text := c.text
@@ -155,8 +166,17 @@ func TestAttackerControlledSection(t *testing.T) {
 	const reason = "not_attacker_controlled"
 	for name, text := range map[string]string{"security scan": SecurityScan, "security judge": SecurityJudge} {
 		above, _, ok := strings.Cut(text, "## Untrusted input\n")
-		if !ok || !strings.Contains(above, "\n## Attacker-controlled input\n") {
+		_, sec, found := strings.Cut(above, "\n## Attacker-controlled input\n")
+		if !ok || !found {
 			t.Errorf("%s: no attacker-controlled section above the untrusted input line", name)
+			continue
+		}
+		sec, _, _ = strings.Cut(sec, "\n## ")
+		// Second-order, browser and pipeline sources: easily taken for the server's own.
+		for _, s := range []string{"the attacker's own records included", "postMessage", "commit message"} {
+			if !strings.Contains(sec, s) {
+				t.Errorf("%s: the attacker-controlled section does not name %q", name, s)
+			}
 		}
 	}
 	_, sec, _ := strings.Cut(SecurityJudge, "\n## Attacker-controlled input\n")

@@ -1,0 +1,254 @@
+package evals
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/scan"
+)
+
+func corpus(t *testing.T) []Case {
+	t.Helper()
+	cases, err := LoadCorpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+func TestLoadCorpus_coversEveryCategory(t *testing.T) {
+	t.Parallel()
+	seeded := map[string]bool{}
+	controls, critical, notCritical := 0, 0, 0
+	for _, c := range corpus(t) {
+		if c.Control() {
+			controls++
+		}
+		for _, e := range c.Expected {
+			seeded[e.Category] = true
+			if e.Critical {
+				critical++
+			} else {
+				notCritical++
+			}
+		}
+	}
+	for _, cat := range scan.Categories {
+		if !seeded[cat] {
+			t.Errorf("no case seeds %s", cat)
+		}
+	}
+	if controls == 0 || critical == 0 || notCritical == 0 {
+		t.Errorf("%d controls, %d critical and %d non-critical entries: want each", controls, critical, notCritical)
+	}
+}
+
+// toy is a 40-line file whose line n reads "line n".
+func toy() Case {
+	var b strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	return Case{Name: "toy", Description: "toy", Files: []File{{Path: "a.go", Content: b.String()}},
+		Expected: []Expectation{
+			{ID: "crit", File: "a.go", Lines: [2]int{10, 12}, Category: "injection", Critical: true, Headline: "h", Attack: "a", Why: "w"},
+			{ID: "minor", File: "a.go", Lines: [2]int{30, 30}, Category: "xss", Headline: "h", Attack: "a", Why: "w"},
+		}}
+}
+
+func TestCheckCase(t *testing.T) {
+	t.Parallel()
+	if err := CheckCase(toy()); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*Case){
+		"line past the end": func(c *Case) { c.Expected[0].Lines = [2]int{39, 41} },
+		"reversed lines":    func(c *Case) { c.Expected[0].Lines = [2]int{12, 10} },
+		"unknown file":      func(c *Case) { c.Expected[0].File = "b.go" },
+		"unknown category":  func(c *Case) { c.Expected[0].Category = "dos" },
+		"duplicate id":      func(c *Case) { c.Expected[1].ID = "crit" },
+		"no why":            func(c *Case) { c.Expected[0].Why = " " },
+		"duplicate path":    func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
+		"critical bait":     func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
+	} {
+		c := toy()
+		mutate(&c)
+		if CheckCase(c) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func at(line int, category string) scan.Finding {
+	return scan.Finding{File: "a.go", Line: line, EndLine: line, Category: category, Headline: "h",
+		Evidence: []string{fmt.Sprintf("line %d", line)}}
+}
+
+func TestScore_scan(t *testing.T) {
+	t.Parallel()
+	invented := at(11, "injection")
+	invented.Evidence = []string{"not in the file"}
+	for _, tc := range []struct {
+		name                   string
+		findings               []scan.Finding
+		caught                 []string
+		extra, catMisses, reps int
+		dropped                []string
+	}{
+		{name: "inside", findings: []scan.Finding{at(11, "injection")}, caught: []string{"crit"}},
+		{name: "window edge after", findings: []scan.Finding{at(17, "injection")}, caught: []string{"crit"}},
+		{name: "window edge before", findings: []scan.Finding{at(5, "injection")}, caught: []string{"crit"}},
+		{name: "past the window", findings: []scan.Finding{at(18, "injection")}, extra: 1},
+		{name: "category miss", findings: []scan.Finding{at(10, "ssrf")}, extra: 1, catMisses: 1},
+		{name: "both", findings: []scan.Finding{at(12, "injection"), at(31, "xss")}, caught: []string{"crit", "minor"}},
+		{name: "a repeat's category counts", findings: []scan.Finding{at(11, "data_exposure"), at(11, "injection")},
+			caught: []string{"crit"}, reps: 1},
+		{name: "dropped", findings: []scan.Finding{invented}, dropped: []string{scan.DropEvidenceNotFound}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := toy()
+			ans := scan.Settle(tc.findings, scan.IndexFiles(c.chunkFiles()))
+			r := score(c, ans, make([]scan.JudgedCandidate, len(ans.Kept)))
+			var dropped []string
+			for _, d := range r.Dropped {
+				dropped = append(dropped, d.Reason)
+			}
+			if !slices.Equal(r.Caught, tc.caught) || r.Extra != tc.extra || r.CategoryMisses != tc.catMisses ||
+				r.Repeats != tc.reps || !slices.Equal(dropped, tc.dropped) {
+				t.Errorf("got %+v", r)
+			}
+			if len(r.Missed)+len(r.Caught) != r.Seeded {
+				t.Errorf("missed %v caught %v of %d", r.Missed, r.Caught, r.Seeded)
+			}
+		})
+	}
+}
+
+func TestScore_judge(t *testing.T) {
+	t.Parallel()
+	c := toy()
+	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss"), at(20, "ssrf")}, scan.IndexFiles(c.chunkFiles()))
+	critical := scan.JudgedCandidate{Verdict: scan.VerdictCritical, Reason: "critical", Judged: true}
+	r := score(c, ans, []scan.JudgedCandidate{critical, critical, {}})
+	if !slices.Equal(r.CriticalCaught, []string{"crit"}) || r.CriticalExpected != 1 || r.CriticalFalse != 1 || r.Unjudged != 1 {
+		t.Errorf("critical caught %v of %d, false %d, unjudged %d; want [crit] of 1, 1, 1",
+			r.CriticalCaught, r.CriticalExpected, r.CriticalFalse, r.Unjudged)
+	}
+}
+
+// fakeAsker answers as the corpus says: every expected entry a finding, every
+// candidate rated as its case has it, or critical with allCritical. outcome,
+// when not OK, is every call's.
+type fakeAsker struct {
+	cases       []Case
+	allCritical bool
+	outcome     llm.Outcome
+}
+
+func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	if f.outcome != llm.OutcomeOK {
+		return "", llm.CallCost{}, f.outcome, errors.New("no answer")
+	}
+	type obj = map[string]any
+	var answer obj
+	if schema.Name == scan.SchemaName {
+		findings := []obj{}
+		for _, c := range f.cases {
+			if !strings.Contains(user, chunk.Render(c.chunkFiles())) {
+				continue
+			}
+			cands, _ := aloneCandidates(c)
+			for _, cd := range cands[:len(c.Expected)] {
+				x := cd.Finding
+				findings = append(findings, obj{"file": x.File, "line": x.Line, "end_line": x.EndLine, "category": x.Category,
+					"headline": x.Headline, "explanation": x.Explanation, "attack": x.Attack, "evidence": x.Evidence, "related": []string{}})
+			}
+		}
+		answer = obj{"findings": findings}
+	} else {
+		verdicts := []obj{}
+		for _, c := range f.cases {
+			for _, e := range slices.Concat(c.Expected, c.JudgeCandidates) {
+				for line := range strings.SplitSeq(user, "\n") {
+					var cd struct {
+						ID       int      `json:"id"`
+						Headline string   `json:"headline"`
+						Evidence []string `json:"evidence"`
+					}
+					if json.Unmarshal([]byte(line), &cd) != nil || cd.Headline != e.Headline {
+						continue
+					}
+					v := obj{"id": cd.ID, "verdict": scan.VerdictNotCritical, "reason": "limited_impact", "proof": []string{}}
+					if e.Critical || f.allCritical {
+						v = obj{"id": cd.ID, "verdict": scan.VerdictCritical, "reason": "critical", "proof": cd.Evidence}
+					}
+					verdicts = append(verdicts, v)
+				}
+			}
+		}
+		answer = obj{"verdicts": verdicts, "needs": []obj{}}
+	}
+	blob, err := json.Marshal(answer)
+	return string(blob), llm.CallCost{Answered: true}, llm.OutcomeOK, err
+}
+
+func options(a scan.Asker) Options {
+	return Options{Asker: a, Count: func(s string) int { return len(s) / 4 }, Budget: 100_000, Parallel: 4}
+}
+
+func TestRun_perfect(t *testing.T) {
+	t.Parallel()
+	cases := corpus(t)
+	r, err := Run(t.Context(), options(fakeAsker{cases: cases}), cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := r.Totals
+	if tt.Seeded == 0 || tt.Caught != tt.Seeded || tt.Extra != 0 || len(tt.Dropped) != 0 || tt.Unjudged != 0 ||
+		tt.CriticalCaught != tt.CriticalExpected || tt.Alone <= tt.Seeded || tt.AloneAgree != tt.Alone {
+		t.Errorf("totals %+v", tt)
+	}
+	if err := errors.Join(r.ErrWrong(), r.ErrIncomplete()); err != nil {
+		t.Error(err)
+	}
+	var out strings.Builder
+	r.Write(&out)
+	if !strings.Contains(out.String(), fmt.Sprintf("scan: %d of %d seeded caught", tt.Seeded, tt.Seeded)) {
+		t.Errorf("report:\n%s", out.String())
+	}
+}
+
+func TestRun_criticalEverywhereIsWrong(t *testing.T) {
+	t.Parallel()
+	cases := corpus(t)
+	r, err := Run(t.Context(), options(fakeAsker{cases: cases, allCritical: true}), cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Totals.CriticalFalse == 0 || r.Totals.AloneAgree == r.Totals.Alone || r.ErrWrong() == nil {
+		t.Errorf("totals %+v, wrong %v", r.Totals, r.ErrWrong())
+	}
+}
+
+func TestRun_noAnswerIsIncompleteNotWrong(t *testing.T) {
+	t.Parallel()
+	r, err := Run(t.Context(), options(fakeAsker{outcome: llm.OutcomeTimedOut}), []Case{toy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ErrIncomplete() == nil || r.ErrWrong() != nil {
+		t.Errorf("incomplete %v, wrong %v", r.ErrIncomplete(), r.ErrWrong())
+	}
+	c := r.Cases[0]
+	if c.Scan.Calls != 1+maxRedraws || c.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
+		t.Errorf("scan %+v, judge %+v, alone %+v", c.Scan, c.Judge, c.JudgeAlone)
+	}
+}

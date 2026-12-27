@@ -136,7 +136,7 @@ func (s seeder) pr(team, project, repo string, prID int, at time.Time) {
 		Branch: "maloney/security-scan-2026-12-14", CommitID: "c"}, at)
 	s.must(err)
 	if prID > 0 {
-		s.must(store.SetPROpened(s.t.Context(), s.db, row, prID))
+		s.must(store.SetPROpened(s.t.Context(), s.db, row, prID, at))
 	}
 }
 

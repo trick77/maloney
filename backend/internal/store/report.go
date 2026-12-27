@@ -43,10 +43,20 @@ func InsertPR(ctx context.Context, db *sql.DB, p NewPR, now time.Time) (int64, e
 		if err != nil {
 			return fmt.Errorf("insert pr: %w", err)
 		}
-		id, err = res.LastInsertId()
-		return err
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		return insertPREvent(ctx, tx, id, PROpening, now)
 	})
 	return id, err
+}
+
+// insertPREvent records that the PR row moved to state at now, in the
+// transaction that moved it.
+func insertPREvent(ctx context.Context, q Querier, prRowID int64, state string, now time.Time) error {
+	return execOne(ctx, q, fmt.Sprintf("insert event of pr row %d", prRowID), `
+		INSERT INTO pr_events (pr_row_id, team_slug, project_key, repo_slug, state, created_at)
+		SELECT id, team_slug, project_key, repo_slug, ?, ? FROM prs WHERE id = ?`, state, formatTime(now), prRowID)
 }
 
 // noLivePR is ErrLivePR when the repo has a live PR row other than except.
@@ -65,37 +75,53 @@ func noLivePR(ctx context.Context, tx *sql.Tx, team, project, repo string, excep
 }
 
 // SetPROpened records the forge's id of the PR the opening row became and
-// moves it to open. ErrNotFound when the row is not opening.
-func SetPROpened(ctx context.Context, q Querier, prRowID int64, forgePRID int) error {
-	return execOne(ctx, q, fmt.Sprintf("open pr row %d", prRowID),
-		`UPDATE prs SET pr_id = ?, state = ? WHERE id = ? AND state = ?`, forgePRID, PROpen, prRowID, PROpening)
+// moves it to open, with its event at now. ErrNotFound when the row is not
+// opening.
+func SetPROpened(ctx context.Context, db *sql.DB, prRowID int64, forgePRID int, now time.Time) error {
+	return inTx(ctx, db, func(tx *sql.Tx) error {
+		if err := execOne(ctx, tx, fmt.Sprintf("open pr row %d", prRowID),
+			`UPDATE prs SET pr_id = ?, state = ? WHERE id = ? AND state = ?`, forgePRID, PROpen, prRowID, PROpening); err != nil {
+			return err
+		}
+		return insertPREvent(ctx, tx, prRowID, PROpen, now)
+	})
 }
 
 // SetPRState moves a PR row to state: PRDeclined, PRMerged or PRDeleted
 // close it (closed_at = now; PRDeleted also clears a stuck opening row),
 // PROpen reopens a closed one (a forge reopens declined PRs), ErrLivePR
-// when the repo has another live one by then.
+// when the repo has another live one by then. A row already in state gets no
+// second event.
 func SetPRState(ctx context.Context, db *sql.DB, prRowID int64, state string, now time.Time) error {
 	if !slices.Contains(prStates, state) {
 		return fmt.Errorf("pr row %d: state %q is not one to set", prRowID, state)
 	}
+	what := fmt.Sprintf("close pr row %d", prRowID)
+	if state == PROpen {
+		what = fmt.Sprintf("reopen pr row %d", prRowID)
+	}
 	return inTx(ctx, db, func(tx *sql.Tx) error {
-		if state != PROpen {
-			return execOne(ctx, tx, fmt.Sprintf("close pr row %d", prRowID),
-				`UPDATE prs SET state = ?, closed_at = ? WHERE id = ?`, state, formatTime(now), prRowID)
-		}
 		p, err := getPR(ctx, tx, prSelect+` WHERE id = ?`, prRowID)
 		if err != nil {
 			return err
 		}
 		if p == nil {
-			return fmt.Errorf("reopen pr row %d: %w", prRowID, ErrNotFound)
+			return fmt.Errorf("%s: %w", what, ErrNotFound)
 		}
-		if err := noLivePR(ctx, tx, p.TeamSlug, p.Project, p.Repo, prRowID); err != nil {
+		if state == PROpen {
+			if err := noLivePR(ctx, tx, p.TeamSlug, p.Project, p.Repo, prRowID); err != nil {
+				return err
+			}
+			err = execOne(ctx, tx, what,
+				`UPDATE prs SET state = ?, closed_at = NULL WHERE id = ? AND pr_id IS NOT NULL`, PROpen, prRowID)
+		} else {
+			err = execOne(ctx, tx, what,
+				`UPDATE prs SET state = ?, closed_at = ? WHERE id = ?`, state, formatTime(now), prRowID)
+		}
+		if err != nil || p.State == state {
 			return err
 		}
-		return execOne(ctx, tx, fmt.Sprintf("reopen pr row %d", prRowID),
-			`UPDATE prs SET state = ?, closed_at = NULL WHERE id = ? AND pr_id IS NOT NULL`, PROpen, prRowID)
+		return insertPREvent(ctx, tx, prRowID, state, now)
 	})
 }
 

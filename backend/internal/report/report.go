@@ -370,7 +370,7 @@ func (r *run) settle(ctx context.Context, p *store.PR) (*store.PR, error) {
 		}
 		return nil, nil
 	}
-	if err := store.SetPROpened(ctx, r.db, p.ID, prID); err != nil {
+	if err := store.SetPROpened(ctx, r.db, p.ID, prID, now); err != nil {
 		return nil, err
 	}
 	if closeAs := closedState(state); closeAs != "" {
@@ -456,7 +456,7 @@ func (r *run) open(ctx context.Context, fs []store.Finding) (*store.PR, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create PR from %s: %w", branch, err)
 	}
-	if err := store.SetPROpened(ctx, r.db, rowID, prID); err != nil {
+	if err := store.SetPROpened(ctx, r.db, rowID, prID, r.clock.Now()); err != nil {
 		return nil, err
 	}
 	r.log.InfoContext(ctx, "report_pr_opened", "pr", prID, "branch", branch, "reviewers", len(pr.Reviewers))

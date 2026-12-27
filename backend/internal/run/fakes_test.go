@@ -713,7 +713,7 @@ func (f *fakeReporter) openPR(ctx context.Context, scanID int64) error {
 		return err
 	}
 	f.opened[scanID]++
-	return store.SetPROpened(ctx, f.db, id, int(id)+1000)
+	return store.SetPROpened(ctx, f.db, id, int(id)+1000, now)
 }
 
 func (f *fakeReporter) openedPRs() map[int64]int {

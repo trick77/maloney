@@ -24,7 +24,7 @@ func closedPR(t *testing.T, d Deps, prID int, state string) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetPROpened(t.Context(), d.DB, id, prID); err != nil {
+	if err := store.SetPROpened(t.Context(), d.DB, id, prID, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetPRState(t.Context(), d.DB, id, state, t0); err != nil {

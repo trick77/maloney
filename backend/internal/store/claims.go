@@ -319,7 +319,8 @@ const targetWhere = `team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '
 
 // purgeTables are the tables PurgeScans empties for a target, scans first.
 // calls is not among them: it is the cost ledger.
-var purgeTables = []string{"scans", "findings", "mutes", "prs", "notices"}
+// Nor is forge_errors: its rows name no repo.
+var purgeTables = []string{"scans", "findings", "mutes", "prs", "notices", "pr_events", "fetches"}
 
 // purgeStatements are purgeTables' deletes, spelled out: constant SQL.
 var purgeStatements = []string{
@@ -328,14 +329,16 @@ var purgeStatements = []string{
 	`DELETE FROM mutes WHERE ` + targetWhere,
 	`DELETE FROM prs WHERE ` + targetWhere,
 	`DELETE FROM notices WHERE ` + targetWhere,
+	`DELETE FROM pr_events WHERE ` + targetWhere,
+	`DELETE FROM fetches WHERE ` + targetWhere,
 }
 
 func targetArgs(team, project, repo string) []any { return []any{team, project, repo, repo} }
 
 // PurgeScans deletes the team's scan data on the target (repoSlug "" = the
-// whole project) in one transaction: its rows in scans, findings, mutes, prs
-// and notices; calls stays. Only the team's own rows: another team's on a
-// project that changed hands stay. Returns the number of scans deleted.
+// whole project) in one transaction: its rows in purgeTables. Only the team's
+// own rows: another team's on a project that changed hands stay. Returns the
+// number of scans deleted.
 func (c *Claims) PurgeScans(ctx context.Context, teamSlug, projectKey, repoSlug string) (int, error) {
 	var n int
 	err := inTx(ctx, c.DB, func(tx *sql.Tx) error {

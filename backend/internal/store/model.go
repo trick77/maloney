@@ -2,8 +2,8 @@ package store
 
 import "time"
 
-// Scan states, finding states, PR states and call kinds, as the CHECK
-// constraints in migrations/0001_init.sql spell them.
+// Scan states, finding states, PR states, call kinds and fetch outcomes, as
+// the CHECK constraints in migrations/ spell them.
 const (
 	ScanRunning   = "running"
 	ScanCompleted = "completed"
@@ -27,6 +27,10 @@ const (
 	CallProfile = "profile"
 	CallScan    = "scan"
 	CallJudge   = "judge"
+
+	FetchOK       = "ok"
+	FetchTooLarge = "too_large"
+	FetchFailed   = "failed"
 )
 
 // Day is one team's scan day; the row is the daily limit. The calls taken
@@ -229,6 +233,49 @@ type Claim struct {
 	Repo      string
 	ClaimedBy string
 	ClaimedAt time.Time
+}
+
+// PREvent is one change of a report PR's state. PRRowID is the prs row
+// (PR.ID), not the forge's PR id.
+//
+// Table: pr_events
+type PREvent struct {
+	ID        int64
+	PRRowID   int64
+	TeamSlug  string
+	Project   string
+	Repo      string
+	State     string
+	CreatedAt time.Time
+}
+
+// Fetch is one clone fetch of a repo. ScanID is nil when it led to no scan
+// row, SizeBytes (the clone's size after it) when that was not measured.
+//
+// Table: fetches
+type Fetch struct {
+	ID        int64
+	TeamSlug  string
+	Project   string
+	Repo      string
+	ScanID    *int64
+	Outcome   string
+	Duration  time.Duration
+	SizeBytes *int64
+	CreatedAt time.Time
+}
+
+// ForgeError is one failed forge API request. ScanID is nil for a request
+// outside a scan; Status is the HTTP status, 0 a transport error.
+//
+// Table: forge_errors
+type ForgeError struct {
+	ID        int64
+	TeamSlug  string
+	ScanID    *int64
+	Method    string
+	Status    int
+	CreatedAt time.Time
 }
 
 // DaySpend is what the team's model calls of a scan day cost (DaySpent):

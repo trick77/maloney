@@ -264,17 +264,21 @@ func (r Report) Write(w io.Writer) {
 }
 
 // ErrWrong is what production would get wrong, on cases whose scan and judge
-// answered: a seeded vulnerability missed, a finding kept on a control, a
-// critical verdict that should not be reported. The judge alone is reported,
-// never an error.
+// answered: a seeded vulnerability missed, a critical one not rated critical
+// (production reports nothing else), a finding kept on a control, a critical
+// verdict that should not be reported. The judge alone is reported, never an
+// error.
 func (r Report) ErrWrong() error {
 	var errs []error
 	for _, c := range r.Cases {
-		if c.Scan.incomplete() || c.Judge.incomplete() {
+		if c.Scan.incomplete() || c.Judge.incomplete() || c.Unjudged > 0 {
 			continue
 		}
 		if len(c.Missed) > 0 {
 			errs = append(errs, fmt.Errorf("%s: missed %s", c.Case, strings.Join(c.Missed, ", ")))
+		}
+		if n := len(c.CriticalCaught); n < c.CriticalExpected {
+			errs = append(errs, fmt.Errorf("%s: %d of %d critical rated critical", c.Case, n, c.CriticalExpected))
 		}
 		if c.Control && c.Extra > 0 {
 			errs = append(errs, fmt.Errorf("%s: %d finding(s) on a control", c.Case, c.Extra))
@@ -286,7 +290,8 @@ func (r Report) ErrWrong() error {
 	return errors.Join(errs...)
 }
 
-// ErrIncomplete names the steps that never got an answer.
+// ErrIncomplete names the steps that never got a usable answer and the cases
+// with findings left unjudged.
 func (r Report) ErrIncomplete() error {
 	var errs []error
 	for _, c := range r.Cases {
@@ -297,6 +302,9 @@ func (r Report) ErrIncomplete() error {
 			if s.stat.incomplete() {
 				errs = append(errs, fmt.Errorf("%s: %s %s %s", c.Case, s.step, s.stat.Outcome, s.stat.Err))
 			}
+		}
+		if c.Unjudged > 0 && !c.Judge.incomplete() {
+			errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", c.Case, c.Unjudged))
 		}
 	}
 	return errors.Join(errs...)

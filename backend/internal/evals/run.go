@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trick77/toolkit/llmwire"
+
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/files"
 	"github.com/trick77/maloney/internal/llm"
@@ -23,6 +25,10 @@ const repoLine = "EVAL/service @ 4f1c2e9a7b3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f"
 
 // maxRedraws is how often a call that gave no answer is made again.
 const maxRedraws = 2
+
+// rateLimitWait is the wait before the first redraw of a rate-limited call,
+// doubled for the next.
+const rateLimitWait = 15 * time.Second
 
 // CallStat is one step's calls: a scan is one, a judge run up to
 // scan.MaxJudgeRounds, each with its redraws. Tokens and cost are summed over
@@ -42,10 +48,10 @@ type CallStat struct {
 	Unpriced int   `json:",omitempty"`
 }
 
-// incomplete reports a step that ended without an answer. An unparseable one
-// is an answer.
+// incomplete reports a step that ended without a usable answer: an
+// unparseable one is a failed call in production too, never a clean chunk.
 func (s *CallStat) incomplete() bool {
-	return s != nil && s.Outcome != llm.OutcomeOK.String() && s.Outcome != llm.OutcomeUnparseable.String()
+	return s != nil && s.Outcome != llm.OutcomeOK.String()
 }
 
 func (s *CallStat) end(o llm.Outcome, err error) {
@@ -75,10 +81,31 @@ func (d drawer) Ask(ctx context.Context, system, user string, schema llm.Schema)
 		if cost.Answered && !cost.Priced() {
 			d.stat.Unpriced++
 		}
-		if outcome == llm.OutcomeOK || outcome == llm.OutcomeTooLarge || n == maxRedraws || ctx.Err() != nil {
+		if !redrawable(outcome, err) || n == maxRedraws || ctx.Err() != nil {
 			return content, cost, outcome, err
 		}
+		if outcome == llm.OutcomeRateLimited {
+			select {
+			case <-ctx.Done():
+				return content, cost, outcome, err
+			case <-time.After(rateLimitWait << n):
+			}
+		}
 		d.stat.Redraws++
+	}
+}
+
+// redrawable reports whether the same call can end otherwise: not an answer,
+// an overflow, a refused key or a spent budget. llm keeps the budget cap, a
+// 429 too, apart from a rate limit by its outcome alone.
+func redrawable(o llm.Outcome, err error) bool {
+	switch o {
+	case llm.OutcomeOK, llm.OutcomeTooLarge:
+		return false
+	case llm.OutcomeError:
+		return !errors.Is(err, llmwire.ErrAuth) && !errors.Is(err, llmwire.ErrRateLimited)
+	default:
+		return true
 	}
 }
 
@@ -133,7 +160,9 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 }
 
 func runCase(ctx context.Context, opt Options, c Case) (CaseResult, error) {
-	plan, err := files.Order(ctx, source{c})
+	// Reads memory only. A run that is over still plans its queued cases, so
+	// they end as incomplete beside the results already paid for.
+	plan, err := files.Order(context.WithoutCancel(ctx), source{c})
 	if err != nil {
 		return CaseResult{Case: c.Name}, fmt.Errorf("%s: %w", c.Name, err)
 	}

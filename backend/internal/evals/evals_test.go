@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/llm"
@@ -250,5 +254,89 @@ func TestRun_noAnswerIsIncompleteNotWrong(t *testing.T) {
 	c := r.Cases[0]
 	if c.Scan.Calls != 1+maxRedraws || c.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
 		t.Errorf("scan %+v, judge %+v, alone %+v", c.Scan, c.Judge, c.JudgeAlone)
+	}
+}
+
+// script answers each call with the next entry, the last one from then on.
+type script struct {
+	calls   int
+	answers []answer
+}
+
+type answer struct {
+	content string
+	outcome llm.Outcome
+	err     error
+}
+
+func (s *script) Ask(context.Context, string, string, llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	a := s.answers[min(s.calls, len(s.answers)-1)]
+	s.calls++
+	return a.content, llm.CallCost{}, a.outcome, a.err
+}
+
+func TestDrawer_redraws(t *testing.T) {
+	t.Parallel()
+	ok := answer{outcome: llm.OutcomeOK}
+	for _, tc := range []struct {
+		name    string
+		answers []answer
+		calls   int
+		waited  time.Duration
+	}{
+		{"timeout", []answer{{outcome: llm.OutcomeTimedOut}, ok}, 2, 0},
+		{"rate limit waits", []answer{{outcome: llm.OutcomeRateLimited}}, 3, 45 * time.Second},
+		{"refused key", []answer{{outcome: llm.OutcomeError, err: llmwire.ErrAuth}, ok}, 1, 0},
+		{"spent budget", []answer{{outcome: llm.OutcomeError, err: llmwire.ErrRateLimited}, ok}, 1, 0},
+		{"too large", []answer{{outcome: llm.OutcomeTooLarge}, ok}, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s, stat, start := &script{answers: tc.answers}, &CallStat{}, time.Now()
+				_, _, _, _ = drawer{s, stat}.Ask(t.Context(), "", "", llm.Schema{})
+				if s.calls != tc.calls || stat.Calls != tc.calls || time.Since(start) != tc.waited {
+					t.Errorf("%d calls (%+v) in %s, want %d in %s", s.calls, stat, time.Since(start), tc.calls, tc.waited)
+				}
+			})
+		})
+	}
+}
+
+func TestRun_cancelledKeepsResults(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r, err := Run(ctx, options(fakeAsker{outcome: llm.OutcomeTimedOut}), []Case{toy()})
+	if err != nil || r.Cases[0].Scan.Calls != 1 || r.ErrIncomplete() == nil {
+		t.Errorf("Run() = %+v, %v; want an incomplete case, no error", r, err)
+	}
+}
+
+func TestRun_unparseableIsIncomplete(t *testing.T) {
+	t.Parallel()
+	r, err := Run(t.Context(), options(&script{answers: []answer{{content: "no JSON"}}}), []Case{toy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ErrIncomplete() == nil || r.ErrWrong() != nil {
+		t.Errorf("incomplete %v, wrong %v", r.ErrIncomplete(), r.ErrWrong())
+	}
+}
+
+func TestReport_loweredCriticalIsWrong(t *testing.T) {
+	t.Parallel()
+	c := toy()
+	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss")}, scan.IndexFiles(c.chunkFiles()))
+	low := scan.JudgedCandidate{Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}
+	cr := score(c, ans, []scan.JudgedCandidate{low, low})
+	cr.Scan.Outcome = llm.OutcomeOK.String()
+	r := Report{Cases: []CaseResult{cr}}
+	if r.ErrWrong() == nil || r.ErrIncomplete() != nil {
+		t.Errorf("wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
+	}
+	r.Cases[0].Unjudged = 1
+	if r.ErrWrong() != nil || r.ErrIncomplete() == nil {
+		t.Errorf("unjudged: wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
 	}
 }

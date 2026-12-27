@@ -175,6 +175,8 @@ func TestCostTab(t *testing.T) {
 		tileOf("Total", "$3.00")+`<dd class="n">&#43; 1 unpriced</dd>`,
 		tileOf("Per critical finding", "$0.25")+`<dd class="n">&#43; 1 unpriced, 12 critical</dd>`,
 		tileOf("Per completed scan", "$3.00")+`<dd class="n">&#43; 1 unpriced, 1 scan</dd>`,
+		tileOf("Average day", "$0.38")+`<dd class="n">&#43; 1 unpriced, 8 scan days</dd>`,
+		tileOf("Highest day", "$0.90")+`<dd class="n">on 12-13</dd>`,
 		`aria-label="Cost by call kind: profile $0.60, scan $1.80 &#43; 1 unpriced, judge $0.60"`,
 		`profile</span><b>$0.60<span class="of">20 %</span></b>`,
 		`scan</span><b>$1.80<span class="of">60 %</span><span class="un">&#43; 1 unpriced</span></b>`,
@@ -380,7 +382,8 @@ func TestThinTeam(t *testing.T) {
 	}
 	body = page(t, d, "/cost")
 	wantAll(t, body, tileOf("Total", "$1.50"), naTile("Per critical finding", "fewer than 10 reported findings"),
-		naTile("Per completed scan", "no completed scan"), "No chart before 7 scan days.",
+		naTile("Per completed scan", "no completed scan"), naTile("Average day", "fewer than 7 scan days"),
+		naTile("Highest day", "fewer than 7 scan days"), "No chart before 7 scan days.",
 		`<span class="l">12-12</span><b>$0.50</b>`)
 	if strings.Contains(body, `class="chart"`) {
 		t.Error("a chart over 3 days")
@@ -395,6 +398,7 @@ func TestTeamWithoutRows(t *testing.T) {
 	d, _ := statsDeps(t)
 	wantAll(t, page(t, d, "/findings"), tileOf("Findings created", "0"), naTile("Muted", "fewer than 10 reported findings"))
 	wantAll(t, page(t, d, "/cost"), naTile("Total", "no model call"), "No scan day in the period.",
+		naTile("Average day", "fewer than 7 scan days"), naTile("Highest day", "fewer than 7 scan days"),
 		naTile("Effective per 1M tokens", "no priced call"), naTile("Cache hit rate", "no input tokens"),
 		`<p class="empty">No model call in the period.</p>`)
 	wantAll(t, page(t, d, "/operations"), naTile("Repositories scanned", "no repository known yet"),
@@ -442,6 +446,31 @@ func TestFigures(t *testing.T) {
 	} {
 		if got := strings.ReplaceAll(c.got, "\u00a0", " "); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)
+		}
+	}
+}
+
+func TestDayTiles(t *testing.T) {
+	// Seven scan days, the first without a call.
+	days := func(call store.DayCost) []store.DayCost {
+		out := []store.DayCost{{Day: "2026-12-01"}}
+		for i := 2; i <= 7; i++ {
+			call.Day = fmt.Sprintf("2026-12-%02d", i)
+			out = append(out, call)
+		}
+		return out
+	}
+	average, highest := dayTiles(days(store.DayCost{NanoUSD: 700_000_000, Calls: 1}))
+	if average.Value != "$0.60" || average.Note != "7 scan days" {
+		t.Errorf("average = %+v", average)
+	}
+	if highest.Value != "$0.70" || highest.Note != "on 12-02" {
+		t.Errorf("highest of equal days = %+v, want the earliest", highest)
+	}
+	average, highest = dayTiles(days(store.DayCost{Calls: 2, UnpricedCalls: 2}))
+	for _, v := range []tile{average, highest} {
+		if !v.NA || v.Value != dash || v.Note != noPriced {
+			t.Errorf("without a priced call = %+v", v)
 		}
 	}
 }

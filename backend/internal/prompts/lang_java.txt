@@ -6,4 +6,4 @@
 - Deserialization: `ObjectInputStream.readObject` on untrusted bytes; Jackson with default typing enabled (`activateDefaultTyping`, `enableDefaultTyping`, `@JsonTypeInfo(use = Id.CLASS)`); XStream and SnakeYAML `new Yaml().load` on input.
 - XXE: `DocumentBuilderFactory`, `SAXParserFactory`, `XMLInputFactory` and `TransformerFactory` parsing input without disabling DTDs or external entities.
 - Authorization: `@PreAuthorize`, `@Secured`, `@RolesAllowed` and the `SecurityFilterChain` rules are the checks; an endpoint is unprotected only when neither the annotation nor the shown security configuration covers it.
-- Not attacker-controlled: `@Value` and `@ConfigurationProperties` fields, `Environment.getProperty`, `System.getenv`, values from `application.properties`/`application.yml`, constants.
+- Not attacker-controlled: `@Value` and `@ConfigurationProperties` fields, `Environment.getProperty`, `System.getenv`, values from `application.properties`/`application.yml`, constants. An environment variable a pipeline fills with pull request, branch or commit text is attacker-controlled.

@@ -203,6 +203,122 @@ func TestLoadEnvGitCAFileInvalid(t *testing.T) {
 	}
 }
 
+const (
+	testClientSecret  = "client-SECRET-value"
+	testSessionSecret = "session-SECRET-0123456789abcdefg" // 32 bytes
+)
+
+// oidcEnv is a valid oidc environment with kv set over it.
+func oidcEnv(kv ...string) map[string]string {
+	env := map[string]string{
+		EnvAuthMode:         "oidc",
+		EnvPublicFQDN:       "maloney.example.com",
+		EnvOIDCIssuer:       "https://idp.example.com/realms/dev/",
+		EnvOIDCClientID:     "maloney",
+		EnvOIDCClientSecret: testClientSecret,
+		EnvSessionSecret:    testSessionSecret,
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		env[kv[i]] = kv[i+1]
+	}
+	return env
+}
+
+// Unset, blank and explicit none are the same; blank OIDC variables, an
+// unfilled .env.example, are no fault.
+func TestLoadEnvAuthNone(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"unset":    nil,
+		"blank":    {EnvAuthMode: " "},
+		"explicit": {EnvAuthMode: "none"},
+		"blank variables": {EnvAuthMode: "none", EnvOIDCIssuer: "", EnvOIDCClientID: " ",
+			EnvOIDCClientSecret: "", EnvSessionSecret: " "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := LoadEnv(mapLookup(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.AuthMode != AuthNone || c.OIDCIssuer != "" || c.OIDCClientID != "" || c.OIDCClientSecret != "" ||
+				len(c.SessionKey) != 0 {
+				t.Errorf("mode = %q, issuer = %q, client = %q", c.AuthMode, c.OIDCIssuer, c.OIDCClientID)
+			}
+		})
+	}
+}
+
+func TestLoadEnvAuthOIDC(t *testing.T) {
+	c, err := LoadEnv(mapLookup(oidcEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AuthMode != AuthOIDC || c.OIDCIssuer != "https://idp.example.com/realms/dev" || c.OIDCClientID != "maloney" ||
+		c.OIDCClientSecret != testClientSecret || string(c.SessionKey) != testSessionSecret {
+		t.Errorf("mode = %q, issuer = %q, client = %q, session key of %d bytes",
+			c.AuthMode, c.OIDCIssuer, c.OIDCClientID, len(c.SessionKey))
+	}
+	if got := c.OIDCRedirectURL(); got != "https://maloney.example.com/auth/callback" {
+		t.Errorf("OIDCRedirectURL = %q", got)
+	}
+}
+
+// Each environment reports exactly its faults, one line each, and never a
+// secret's value.
+func TestLoadEnvAuthInvalid(t *testing.T) {
+	requires := func(name string) string { return "BACKEND_AUTH_MODE=oidc requires " + name }
+	unused := func(name string) string { return name + ": set but BACKEND_AUTH_MODE is not oidc" }
+	const badIssuer = EnvOIDCIssuer + ": must be an absolute https URL"
+	const badMode = EnvAuthMode + ": must be none or oidc"
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{"unknown mode", oidcEnv(EnvAuthMode, "saml"), []string{badMode}},
+		{"mode in upper case", oidcEnv(EnvAuthMode, "OIDC"), []string{badMode}},
+		{"everything missing", map[string]string{EnvAuthMode: "oidc"}, []string{requires(EnvOIDCIssuer),
+			requires(EnvOIDCClientID), requires(EnvOIDCClientSecret), requires(EnvSessionSecret), requires(EnvPublicFQDN)}},
+		{"issuer missing", oidcEnv(EnvOIDCIssuer, ""), []string{requires(EnvOIDCIssuer)}},
+		{"client id missing", oidcEnv(EnvOIDCClientID, " "), []string{requires(EnvOIDCClientID)}},
+		{"client secret missing", oidcEnv(EnvOIDCClientSecret, ""), []string{requires(EnvOIDCClientSecret)}},
+		{"session secret missing", oidcEnv(EnvSessionSecret, ""), []string{requires(EnvSessionSecret)}},
+		{"fqdn missing", oidcEnv(EnvPublicFQDN, ""), []string{requires(EnvPublicFQDN)}},
+		{"fqdn invalid", oidcEnv(EnvPublicFQDN, "https://x"), []string{EnvPublicFQDN + ": want a bare host name"}},
+		{"session secret short", oidcEnv(EnvSessionSecret, testSessionSecret[:31]),
+			[]string{EnvSessionSecret + ": must be at least 32 bytes"}},
+		{"issuer http", oidcEnv(EnvOIDCIssuer, "http://idp.example.com"), []string{badIssuer}},
+		{"issuer no scheme", oidcEnv(EnvOIDCIssuer, "idp.example.com"), []string{badIssuer}},
+		{"issuer no host", oidcEnv(EnvOIDCIssuer, "https:///realms/dev"), []string{badIssuer}},
+		{"issuer port only", oidcEnv(EnvOIDCIssuer, "https://:443"), []string{badIssuer}},
+		{"issuer slash", oidcEnv(EnvOIDCIssuer, "/"), []string{badIssuer}},
+		{"issuer holds the secret", oidcEnv(EnvOIDCIssuer, testClientSecret), []string{badIssuer}},
+		{"none with issuer", map[string]string{EnvOIDCIssuer: "https://idp.example.com"}, []string{unused(EnvOIDCIssuer)}},
+		{"none with client id", map[string]string{EnvOIDCClientID: "maloney"}, []string{unused(EnvOIDCClientID)}},
+		{"none with client secret", map[string]string{EnvOIDCClientSecret: testClientSecret}, []string{unused(EnvOIDCClientSecret)}},
+		{"none with session secret", map[string]string{EnvSessionSecret: testSessionSecret}, []string{unused(EnvSessionSecret)}},
+		{"explicit none with all", oidcEnv(EnvAuthMode, "none"), []string{unused(EnvOIDCIssuer), unused(EnvOIDCClientID),
+			unused(EnvOIDCClientSecret), unused(EnvSessionSecret)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadEnv(mapLookup(tc.env))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if got := strings.Split(err.Error(), "\n"); len(got) != len(tc.want) {
+				t.Errorf("%d faults, want %d: %q", len(got), len(tc.want), got)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q, want %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "SECRET-") {
+				t.Errorf("error %q quotes a secret", err)
+			}
+		})
+	}
+}
+
 // All faults at once, not one per restart.
 func TestLoadEnvReportsEveryFault(t *testing.T) {
 	_, err := LoadEnv(mapLookup(map[string]string{EnvScanMaxCalls: "0", EnvScanDayStart: "x"}))

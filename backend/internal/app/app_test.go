@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/store"
@@ -275,6 +276,67 @@ func TestClientsByForgeKind(t *testing.T) {
 	tm.Forge.Kind = "other"
 	if client, err := c.get(tm); err == nil || client != nil {
 		t.Errorf("unknown kind = %v, %v", client, err)
+	}
+}
+
+// A failed request of either forge's client, the caller's-token copy
+// included, reaches onFailure.
+func TestClientsReportFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	for _, kind := range []string{config.KindBitbucket, config.KindGitHub} {
+		var got []forge.Failure
+		c := newClients(slog.New(slog.DiscardHandler))
+		c.onFailure = func(_ context.Context, f forge.Failure) { got = append(got, f) }
+		tm := team("red", "mimo-v2.6-pro")
+		tm.Forge.Kind, tm.Forge.BaseURL = kind, srv.URL
+		client, err := c.get(tm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := waittest.Context(t)
+		if _, err := client.RepoInfo(ctx, "PRJ", "a"); forge.Status(err) != http.StatusInternalServerError {
+			t.Fatalf("%s: RepoInfo = %v, want the 500", kind, err)
+		}
+		want := forge.Failure{Team: "red", Method: http.MethodGet, Status: http.StatusInternalServerError}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: failures = %+v, want one %+v", kind, got, want)
+		}
+		if _, err := client.WithToken("admin").Hooks(ctx, "PRJ", "a"); err == nil {
+			t.Fatalf("%s: Hooks on the admin's token went through", kind)
+		}
+		if len(got) != 2 {
+			t.Errorf("%s: failures = %+v, want the admin's request too", kind, got)
+		}
+	}
+}
+
+// The app writes a failed forge request as a forge_errors row: here the
+// project listing's, which belongs to no scan.
+func TestForgeErrorRecorded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	tm := team("red", "mimo-v2.6-pro", config.ProjectScope{Key: "PRJ"})
+	tm.Forge.BaseURL = srv.URL
+	a := newApp(t, testConfig(t, tm), &logBuf{})
+
+	if err := a.Runner.RunDay(waittest.Context(t), tm, "2026-12-14"); err == nil {
+		t.Fatal("a day on a failing forge went through")
+	}
+
+	var teamSlug, method string
+	var scanID *int64
+	var status, n int
+	if err := a.DB.QueryRowContext(t.Context(), `SELECT team_slug, scan_id, method, status, count(*) OVER () FROM forge_errors`).
+		Scan(&teamSlug, &scanID, &method, &status, &n); err != nil {
+		t.Fatal(err)
+	}
+	if teamSlug != "red" || scanID != nil || method != http.MethodGet || status != http.StatusInternalServerError || n != 1 {
+		t.Errorf("row = %s %v %s %d of %d, want red's one GET 500 outside a scan", teamSlug, scanID, method, status, n)
 	}
 }
 

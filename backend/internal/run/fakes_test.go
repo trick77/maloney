@@ -189,6 +189,44 @@ func (e *env) scans(teamSlug string) []store.Scan {
 	return out
 }
 
+// fetches are the repo's fetch rows, oldest first; of the row only what the
+// runner decides.
+func (e *env) fetches(teamSlug, project, repo string) []store.Fetch {
+	e.t.Helper()
+	rows, err := e.db.QueryContext(e.t.Context(), `SELECT scan_id, outcome, size_bytes FROM fetches
+		WHERE team_slug = ? AND project_key = ? AND repo_slug = ? ORDER BY id`, teamSlug, project, repo)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []store.Fetch
+	for rows.Next() {
+		var f store.Fetch
+		if err := rows.Scan(&f.ScanID, &f.Outcome, &f.SizeBytes); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+// wantFetch checks one fetch row: its outcome, its scan (0 for none), and a
+// size for an ok one only.
+func (e *env) wantFetch(f store.Fetch, outcome string, scanID int64) {
+	e.t.Helper()
+	var got int64
+	if f.ScanID != nil {
+		got = *f.ScanID
+	}
+	sized := f.SizeBytes != nil && *f.SizeBytes > 0
+	if f.Outcome != outcome || got != scanID || sized != (outcome == store.FetchOK) {
+		e.t.Errorf("fetch = %s of scan %d, sized %t; want %s of scan %d", f.Outcome, got, sized, outcome, scanID)
+	}
+}
+
 // lastScan is the repo's newest scan.
 func (e *env) lastScan(teamSlug, project, repo string) *store.Scan {
 	e.t.Helper()
@@ -267,6 +305,15 @@ type fakeBB struct {
 	git string
 	// compares counts the ChangedPaths calls.
 	compares int
+	// headScans are the scans the BranchHead calls were marked with
+	// (forge.WithScan), in order; 0 for none.
+	headScans []int64
+}
+
+func (f *fakeBB) branchHeadScans() []int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.headScans)
 }
 
 // failing is f.fail's answer; f.mu held.
@@ -348,9 +395,11 @@ func (f *fakeBB) DefaultBranch(_ context.Context, project, repo string) (string,
 	return "refs/heads/main", nil
 }
 
-func (f *fakeBB) BranchHead(_ context.Context, project, repo, branch string) (string, bool, error) {
+func (f *fakeBB) BranchHead(ctx context.Context, project, repo, branch string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	id, _ := forge.ScanFrom(ctx)
+	f.headScans = append(f.headScans, id)
 	if err := f.failing("BranchHead", project, repo); err != nil {
 		return "", false, err
 	}
@@ -666,6 +715,9 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reports[scanID]++
+	if id, _ := forge.ScanFrom(ctx); id != scanID {
+		return report.Result{}, fmt.Errorf("report of scan %d under a context of scan %d", scanID, id)
+	}
 	if f.err != nil {
 		return f.errRes, f.err
 	}

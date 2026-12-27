@@ -134,6 +134,12 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	}
 
 	forges := newClients(log)
+	forges.onFailure = func(ctx context.Context, f forge.Failure) {
+		if err := store.InsertForgeError(context.WithoutCancel(ctx), db, store.ForgeError{TeamSlug: f.Team, ScanID: f.ScanID,
+			Method: f.Method, Status: f.Status}, now()); err != nil {
+			log.WarnContext(ctx, "forge_error_record_failed", "team", f.Team, logging.Err(err))
+		}
+	}
 	reporter := report.New(report.Deps{
 		DB:               db,
 		Forge:            func(t *config.Team) (report.Forge, error) { return forges.get(t) },
@@ -344,6 +350,9 @@ type clients struct {
 	mu  sync.Mutex
 	log *slog.Logger
 	by  map[string]clientEntry
+	// onFailure is told of every client's failed requests, nil for nobody;
+	// set before the first get.
+	onFailure forge.FailureFunc
 }
 
 type clientEntry struct {
@@ -363,7 +372,10 @@ func (c *clients) get(t *config.Team) (forge.Client, error) {
 	if e, ok := c.by[t.Slug]; ok && e.cfg == t.Forge {
 		return e.client, nil
 	}
-	var client forge.Client
+	var client interface {
+		forge.Client
+		OnFailure(fn forge.FailureFunc)
+	}
 	var err error
 	switch t.Forge.Kind {
 	case config.KindBitbucket, "":
@@ -376,6 +388,7 @@ func (c *clients) get(t *config.Team) (forge.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	client.OnFailure(c.onFailure)
 	c.by[t.Slug] = clientEntry{cfg: t.Forge, client: client}
 	return client, nil
 }

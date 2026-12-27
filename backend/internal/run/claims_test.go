@@ -169,7 +169,7 @@ func TestCloneSweepKeepsRunningScan(t *testing.T) {
 		t.Fatalf("a after day 1 = %+v, want running", s)
 	}
 	for _, r := range []gitrepo.Repo{{Team: "t1", Project: "PRJ", Slug: "b"}, {Team: "t2", Project: "PRJ", Slug: "b"}} {
-		if _, err := e.git.Fetch(t.Context(), r, orphan.remote.URL, "Bearer bot-token", "main"); err != nil {
+		if _, _, err := e.git.Fetch(t.Context(), r, orphan.remote.URL, "Bearer bot-token", "main"); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -549,14 +549,17 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: project, Slug: slug}
-	commit, err := w.fetch(ctx, repo, info.CloneURL, branch)
+	commit, st, err := w.fetch(ctx, repo, info.CloneURL, branch)
 	switch {
 	case errors.Is(err, gitrepo.ErrTooLarge):
-		return w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch, CommitID: head})
+		id, serr := w.tooLarge(ctx, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch, CommitID: head})
+		w.recordFetch(ctx, repo, id, st, err)
+		return serr
 	case errors.Is(err, gitrepo.ErrBranchNotFound):
 		w.skip(ctx, project, slug, "branch_gone")
 		return nil
 	case err != nil:
+		w.recordFetch(ctx, repo, nil, st, err)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -565,6 +568,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 	sr, err := w.open(ctx, repo, commit)
 	if err != nil {
+		w.recordFetch(ctx, repo, nil, st, nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -575,9 +579,12 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	id, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch,
 		CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files)}, r.now())
 	if err != nil {
+		w.recordFetch(ctx, repo, nil, st, nil)
 		sr.close()
 		return err
 	}
+	w.recordFetch(ctx, repo, &id, st, nil)
+	ctx = forge.WithScan(ctx, id)
 	if sr.scan, err = store.GetScan(ctx, db, id); err != nil || sr.scan == nil {
 		sr.close()
 		return cmp.Or(err, fmt.Errorf("scan %d vanished", id))
@@ -654,15 +661,15 @@ func (w *dayWork) defaultHead(ctx context.Context, project, slug string) (branch
 }
 
 // tooLarge records a repo over the clone size limit: its directory is gone
-// already.
-func (w *dayWork) tooLarge(ctx context.Context, s store.NewScan) error {
+// already. Returns the row's id, nil when none was written.
+func (w *dayWork) tooLarge(ctx context.Context, s store.NewScan) (*int64, error) {
 	id, err := store.InsertTooLargeScan(ctx, w.r.d.DB, s, w.r.now())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	w.worked = true
 	w.r.log.WarnContext(ctx, "repo_too_large", "project", s.Project, "repo", s.Repo, "scan", id)
-	return nil
+	return &id, nil
 }
 
 func shortSHA(s string) string {

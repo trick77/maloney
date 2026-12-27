@@ -57,6 +57,7 @@ func (sr *scanRun) close() {
 // errForgeFailed, counted as no failure. Its cursor is reset when the
 // file order hashes differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
+	ctx = forge.WithScan(ctx, s.ID)
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
 	if !w.held[keyOf(s.Project, s.Repo)] && !w.unlisted[strings.ToUpper(s.Project)] {
 		return w.endScan(ctx, s, repo, store.ScanAbandoned, store.EndRepoGone)
@@ -92,7 +93,8 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 				"step", "clone_url", logging.Err(forge.ErrNoHTTPClone))
 			return errForgeFailed
 		}
-		commit, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
+		commit, st, err := w.fetch(ctx, repo, info.CloneURL, s.Branch)
+		w.recordFetch(ctx, repo, &s.ID, st, err)
 		switch {
 		case errors.Is(err, gitrepo.ErrTooLarge):
 			return w.endScan(ctx, s, repo, store.ScanTooLarge, store.EndTooLarge)
@@ -159,6 +161,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 // ended (vanished).
 func (w *dayWork) work(ctx context.Context, sr *scanRun) error {
 	id, repo := sr.scan.ID, sr.repo
+	ctx = forge.WithScan(ctx, id)
 	return w.vanished(ctx, id, repo, w.scanWork(ctx, sr))
 }
 
@@ -533,6 +536,7 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 	if r.d.Reporter == nil {
 		return nil
 	}
+	ctx = forge.WithScan(ctx, s.ID)
 	res, err := r.d.Reporter.Report(ctx, w.team, s.ID, mayOpen)
 	if res.Opened {
 		w.scanned[keyOf(s.Project, s.Repo)] = true
@@ -904,10 +908,34 @@ func (w *dayWork) endScan(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	return nil
 }
 
-// fetch brings branch into repo's clone under the clone's lock.
-func (w *dayWork) fetch(ctx context.Context, repo gitrepo.Repo, cloneURL, branch string) (string, error) {
+// fetch brings branch into repo's clone under the clone's lock. Callers
+// record it (recordFetch) once they know the scan it led to.
+func (w *dayWork) fetch(ctx context.Context, repo gitrepo.Repo, cloneURL, branch string) (string, gitrepo.FetchStat, error) {
 	defer w.r.locks.lock(repo.String())()
 	return w.r.d.Git.Fetch(ctx, repo, cloneURL, w.fg.GitAuthHeader(), branch)
+}
+
+// recordFetch stores one fetch's row, err what the fetch returned, scanID nil
+// when it led to no scan row. A branch not found leaves none: nothing was
+// fetched. A row that cannot be written is logged and fails nothing.
+func (w *dayWork) recordFetch(ctx context.Context, repo gitrepo.Repo, scanID *int64, st gitrepo.FetchStat, err error) {
+	outcome := store.FetchFailed
+	switch {
+	case errors.Is(err, gitrepo.ErrBranchNotFound):
+		return
+	case errors.Is(err, gitrepo.ErrTooLarge):
+		outcome = store.FetchTooLarge
+	case err == nil:
+		outcome = store.FetchOK
+	}
+	f := store.Fetch{TeamSlug: w.team.Slug, Project: repo.Project, Repo: repo.Slug, ScanID: scanID, Outcome: outcome,
+		Duration: st.Duration}
+	if st.SizeBytes > 0 {
+		f.SizeBytes = &st.SizeBytes
+	}
+	if err := store.InsertFetch(context.WithoutCancel(ctx), w.r.d.DB, f, w.r.now()); err != nil {
+		w.r.log.WarnContext(ctx, "fetch_record_failed", "project", repo.Project, "repo", repo.Slug, logging.Err(err))
+	}
 }
 
 // cloneHead is the commit repo's clone holds, under its lock.

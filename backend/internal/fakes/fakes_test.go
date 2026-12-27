@@ -102,7 +102,7 @@ func TestReposAndGit(t *testing.T) {
 	// scan reads, with the flaw where the constants say.
 	git := gitrepo.New(gittest.Bin(t), t.TempDir(), SmallMax)
 	repo := gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedVulnerable}
-	got, err := git.Fetch(ctx, repo, cloneURL, "Bearer "+BotToken, "main")
+	got, _, err := git.Fetch(ctx, repo, cloneURL, "Bearer "+BotToken, "main")
 	if err != nil || got != head {
 		t.Fatalf("fetch = %q, %v; want %q", got, err, head)
 	}
@@ -130,16 +130,16 @@ func TestReposAndGit(t *testing.T) {
 	// LargeBytes.
 	for _, slug := range []string{SeedClean, SeedInfra} {
 		u, _ := bot.CloneURL(ctx, SeedProject, slug)
-		if _, err := git.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: slug}, u, "Bearer "+BotToken, "main"); err != nil {
+		if _, _, err := git.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: slug}, u, "Bearer "+BotToken, "main"); err != nil {
 			t.Errorf("fetch %s under %d: %v", slug, SmallMax, err)
 		}
 	}
 	big := gitrepo.New(gittest.Bin(t), t.TempDir(), LargeBytes)
 	u, _ := bot.CloneURL(ctx, SeedProject, SeedLarge)
-	if _, err := big.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedLarge}, u, "Bearer "+BotToken, "main"); !errors.Is(err, gitrepo.ErrTooLarge) {
+	if _, _, err := big.Fetch(ctx, gitrepo.Repo{Team: "t", Project: SeedProject, Slug: SeedLarge}, u, "Bearer "+BotToken, "main"); !errors.Is(err, gitrepo.ErrTooLarge) {
 		t.Errorf("fetch %s under %d = %v, want too large", SeedLarge, LargeBytes, err)
 	}
-	if _, err := git.Fetch(ctx, repo, cloneURL, "Bearer wrong", "main"); err == nil {
+	if _, _, err := git.Fetch(ctx, repo, cloneURL, "Bearer wrong", "main"); err == nil {
 		t.Error("fetch with an unknown token went through")
 	}
 

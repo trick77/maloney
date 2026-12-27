@@ -147,6 +147,13 @@ func checkBranch(b string) error {
 	return nil
 }
 
+// FetchStat is what one Fetch cost: the wall time of the whole call, set on
+// an error too, and the clone's size once pruned, 0 when the fetch failed.
+type FetchStat struct {
+	Duration  time.Duration
+	SizeBytes int64
+}
+
 // Fetch brings branch at depth 1 into r's bare repository, creating it on
 // first use, and returns the commit the branch is at. A later fetch updates
 // the same repository. authHeader is the whole value of the Authorization
@@ -164,22 +171,29 @@ func checkBranch(b string) error {
 // into an existing clone still holds the old packs while the new one
 // arrives; when it ends over the bound, the clone is removed and fetched once
 // from scratch, and only that result counts.
-func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, authHeader, branch string) (string, error) {
+func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, authHeader, branch string) (commit string, st FetchStat, err error) {
+	start := time.Now()
+	commit, size, err := c.fetch(ctx, r, cloneURL, authHeader, branch)
+	return commit, FetchStat{Duration: time.Since(start), SizeBytes: size}, err
+}
+
+// fetch is Fetch untimed, with the clone's size; 0 on an error.
+func (c *Client) fetch(ctx context.Context, r Repo, cloneURL, authHeader, branch string) (string, int64, error) {
 	dir, err := c.dir(r)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := checkURL(cloneURL); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := checkBranch(branch); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if strings.ContainsAny(authHeader, "\r\n\x00") {
-		return "", errors.New("authorization header holds a line break or NUL")
+		return "", 0, errors.New("authorization header holds a line break or NUL")
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
-		return "", fmt.Errorf("create clone directory: %w", err)
+		return "", 0, fmt.Errorf("create clone directory: %w", err)
 	}
 	env := c.remoteEnv(authHeader)
 
@@ -187,32 +201,37 @@ func (c *Client) Fetch(ctx context.Context, r Repo, cloneURL, authHeader, branch
 	// told by status, not by git's wording.
 	if _, err := c.run(ctx, "", env, authHeader, "ls-remote", "--exit-code", cloneURL, "refs/heads/"+branch); err != nil {
 		if exitCode(err) == 2 {
-			return "", fmt.Errorf("%s: %q: %w", r, branch, ErrBranchNotFound)
+			return "", 0, fmt.Errorf("%s: %q: %w", r, branch, ErrBranchNotFound)
 		}
-		return "", fmt.Errorf("fetch %s: %w", r, err)
+		return "", 0, fmt.Errorf("fetch %s: %w", r, err)
 	}
 
 	_, statErr := os.Stat(filepath.Join(dir, "HEAD"))
-	err = c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
+	size, err := c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
 	if statErr == nil && errors.Is(err, ErrTooLarge) {
 		// A refetch measures the old packs beside the new one; fetchInto
 		// removed the clone, so this one starts from init.
-		err = c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
+		size, err = c.fetchInto(ctx, r, dir, env, cloneURL, authHeader, branch)
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return c.Head(ctx, r)
+	commit, err := c.Head(ctx, r)
+	if err != nil {
+		return "", 0, err
+	}
+	return commit, size, nil
 }
 
 // fetchInto is one fetch into dir, from init when it holds no repository,
-// pruned and measured once git is done. Any failure removes dir.
-func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string, cloneURL, authHeader, branch string) error {
+// pruned and measured once git is done; it returns that size. Any failure
+// removes dir.
+func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string, cloneURL, authHeader, branch string) (int64, error) {
 	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil {
 		// An empty --template: no sample hooks, nothing but the repository.
 		if _, err := c.run(ctx, "", nil, "", "init", "--quiet", "--bare", "--template=",
 			"--initial-branch="+strings.TrimPrefix(headRef, "refs/heads/"), dir); err != nil {
-			return fmt.Errorf("fetch %s: %w", r, err)
+			return 0, fmt.Errorf("fetch %s: %w", r, err)
 		}
 	}
 
@@ -226,38 +245,38 @@ func (c *Client) fetchInto(ctx context.Context, r Repo, dir string, env []string
 		// Whatever ended it, a fetch that failed may have left lock files
 		// that fail every later one: the next call starts from init.
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
-			return fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
+			return 0, fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
 		}
 		if fctx.Err() == nil {
-			return fmt.Errorf("fetch %s: %w", r, err)
+			return 0, fmt.Errorf("fetch %s: %w", r, err)
 		}
 		if errors.Is(context.Cause(fctx), ErrTooLarge) {
-			return fmt.Errorf("%s: %w", r, ErrTooLarge)
+			return 0, fmt.Errorf("%s: %w", r, ErrTooLarge)
 		}
-		return fmt.Errorf("fetch %s: %w", r, ctx.Err())
+		return 0, fmt.Errorf("fetch %s: %w", r, ctx.Err())
 	}
 
 	if err := c.prune(ctx, dir); err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
-			return fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
+			return 0, fmt.Errorf("fetch %s: remove after failure: %w", r, rmErr)
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("fetch %s: %w", r, ctxErr)
+			return 0, fmt.Errorf("fetch %s: %w", r, ctxErr)
 		}
-		return fmt.Errorf("fetch %s: %w", r, err)
+		return 0, fmt.Errorf("fetch %s: %w", r, err)
 	}
 
 	size, err := dirSize(dir)
 	if err != nil {
-		return fmt.Errorf("fetch %s: measure: %w", r, err)
+		return 0, fmt.Errorf("fetch %s: measure: %w", r, err)
 	}
 	if size > c.maxBytes {
 		if err := os.RemoveAll(dir); err != nil {
-			return fmt.Errorf("fetch %s: remove: %w", r, err)
+			return 0, fmt.Errorf("fetch %s: remove: %w", r, err)
 		}
-		return fmt.Errorf("%s: %w", r, ErrTooLarge)
+		return 0, fmt.Errorf("%s: %w", r, ErrTooLarge)
 	}
-	return nil
+	return size, nil
 }
 
 // prune drops what headRef no longer reaches: the previous commit's objects

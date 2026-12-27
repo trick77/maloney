@@ -64,6 +64,7 @@ type Client struct {
 	web, api    *url.URL
 	token       string
 	botUsername string
+	transport   *forge.Transport
 	http        *http.Client
 	log         *slog.Logger
 	idleTimeout time.Duration
@@ -93,19 +94,21 @@ func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 		}
 		api = *public
 	}
+	transport := forge.NewTransport(&http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+		TLSHandshakeTimeout:   dialTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		ForceAttemptHTTP2:     true,
+	}, team)
 	return &Client{
 		web:         web,
 		api:         &api,
 		token:       cfg.Token,
 		botUsername: cfg.Username,
+		transport:   transport,
 		http: &http.Client{
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
-				TLSHandshakeTimeout:   dialTimeout,
-				ResponseHeaderTimeout: headerTimeout,
-				ForceAttemptHTTP2:     true,
-			},
+			Transport: transport,
 			// Redirects are not followed: a 3xx would replay the bearer token
 			// at the new host. Non-2xx, so a redirect cannot read as success.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -114,6 +117,10 @@ func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 		idleTimeout: bodyIdleTimeout,
 	}, nil
 }
+
+// OnFailure sets who is told of every failed API request (forge.Transport),
+// those of the client's WithToken copies too.
+func (c *Client) OnFailure(fn forge.FailureFunc) { c.transport.OnFailure(fn) }
 
 // WithToken is the same GitHub on the caller's own token.
 func (c *Client) WithToken(token string) forge.Admin {

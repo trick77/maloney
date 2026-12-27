@@ -62,6 +62,7 @@ type Client struct {
 	base        *url.URL
 	token       string
 	botUsername string
+	transport   *forge.Transport
 	http        *http.Client
 	log         *slog.Logger
 	idleTimeout time.Duration
@@ -79,18 +80,20 @@ func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 	if base.Scheme == "" || base.Host == "" {
 		return nil, fmt.Errorf("parse bitbucket.url: %q is not an absolute URL", cfg.BaseURL)
 	}
+	transport := forge.NewTransport(&http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+		TLSHandshakeTimeout:   dialTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		ForceAttemptHTTP2:     true,
+	}, team)
 	return &Client{
 		base:        base,
 		token:       cfg.Token,
 		botUsername: cfg.Username,
+		transport:   transport,
 		http: &http.Client{
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
-				TLSHandshakeTimeout:   dialTimeout,
-				ResponseHeaderTimeout: headerTimeout,
-				ForceAttemptHTTP2:     true,
-			},
+			Transport: transport,
 			// Redirects are not followed: a 3xx would replay the bearer token
 			// at the new host. Non-2xx, so a redirect cannot read as success.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -99,6 +102,10 @@ func New(team string, cfg config.Forge, log *slog.Logger) (*Client, error) {
 		idleTimeout: bodyIdleTimeout,
 	}, nil
 }
+
+// OnFailure sets who is told of every failed API request (forge.Transport),
+// those of the client's WithToken copies too.
+func (c *Client) OnFailure(fn forge.FailureFunc) { c.transport.OnFailure(fn) }
 
 // BotUsername is the account's user slug: the author of the report PR and
 // of its comments.

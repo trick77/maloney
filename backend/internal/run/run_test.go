@@ -187,6 +187,62 @@ func TestCloneGoneHeadMoved(t *testing.T) {
 	if n := scans[1]; n.Status != store.ScanRunning || n.CommitID != r.head || n.FilesTotal != 3 || n.NextIndex != 1 {
 		t.Errorf("new scan = %+v, want running at %s over 3 files", n, r.head)
 	}
+	// The second fetch was the old scan's, though it led to the new one.
+	fetches := e.fetches("t1", "PRJ", "a")
+	if len(fetches) != 2 {
+		t.Fatalf("fetches = %+v, want one per day", fetches)
+	}
+	for _, f := range fetches {
+		e.wantFetch(f, store.FetchOK, scans[0].ID)
+	}
+}
+
+// Forge requests carry the scan they are made for: none while a repo is
+// looked at for a new one, the running scan's on a resume.
+func TestForgeCallsCarryTheScan(t *testing.T) {
+	e := newEnv(t, 2)
+	e.addRepo("PRJ", "a", goFiles(2))
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+	s := e.lastScan("t1", "PRJ", "a")
+	if got := e.bb.branchHeadScans(); s.Status != store.ScanRunning || !slices.Equal(got, []int64{0}) {
+		t.Fatalf("day 1: scan %+v, asked under %v; want running, one call under no scan", s, got)
+	}
+
+	e.runDay(e.runner(), tm, day2)
+	if got := e.bb.branchHeadScans(); len(got) < 2 || got[1] != s.ID {
+		t.Errorf("asked under %v, want the resume's under scan %d", got, s.ID)
+	}
+}
+
+// One fetches row per fetch: the scan's for one it led to, no scan for one
+// that failed, no row for a branch that is not there.
+func TestFetchRecorded(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("PRJ", "ok", goFiles(1))
+	// Bitbucket still names the branch; the remote no longer has it.
+	gone := e.addRepo("PRJ", "gone", goFiles(1))
+	gittest.Git(t, gone.remote.Bare, "update-ref", "-d", "refs/heads/main")
+	down := e.addRepo("PRJ", "down", goFiles(1))
+	down.remote.URL += "-nowhere"
+	tm := team("t1", whole("PRJ"))
+
+	e.runDay(e.runner(), tm, day1)
+
+	if got := e.fetches("t1", "PRJ", "ok"); len(got) != 1 {
+		t.Errorf("ok's fetches = %+v, want one", got)
+	} else {
+		e.wantFetch(got[0], store.FetchOK, e.lastScan("t1", "PRJ", "ok").ID)
+	}
+	if got := e.fetches("t1", "PRJ", "down"); len(got) != 1 {
+		t.Errorf("down's fetches = %+v, want one", got)
+	} else {
+		e.wantFetch(got[0], store.FetchFailed, 0)
+	}
+	if got := e.fetches("t1", "PRJ", "gone"); len(got) != 0 {
+		t.Errorf("gone's fetches = %+v, want none", got)
+	}
 }
 
 // A running scan whose file order hashes differently at the same commit
@@ -255,6 +311,11 @@ func TestTooLarge(t *testing.T) {
 	e.runDay(e.runner(), tm, day2)
 	if n := len(e.scans("t1")); n != 2 {
 		t.Errorf("scans after day 2 = %d, want no new row", n)
+	}
+	if got := e.fetches("t1", "PRJ", "big"); len(got) != 1 {
+		t.Errorf("big's fetches = %+v, want one", got)
+	} else {
+		e.wantFetch(got[0], store.FetchTooLarge, e.lastScan("t1", "PRJ", "big").ID)
 	}
 }
 

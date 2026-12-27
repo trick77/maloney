@@ -166,29 +166,25 @@ type quotedLine struct {
 // A line that is nothing but a copied gutter or diff marker (`+`, `-`,
 // `   12  `) and matches nothing as written is left out the same way: it
 // quotes no code.
+//
+// An entry with newlines in it is tried whole first: the model wraps a long
+// line, or a note, over two. Only when it is neither does each of its lines
+// have to match on its own: a statement of two lines sent as one entry.
 func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 	var out []quotedLine
-	for _, e := range splitQuotes(evidence) {
+	for _, e := range evidence {
+		if strings.TrimSpace(e) == "" {
+			continue
+		}
 		form, h, found := matchEvidence(e, fa)
 		if !found && (isAnnotation(e) || markerOnly(e)) {
 			continue
 		}
-		out = append(out, quotedLine{text: e, form: form, hash: h, found: found})
-	}
-	return out
-}
-
-// splitQuotes is the non-blank lines of a quote list. An entry can hold
-// several: a statement that runs over two lines comes back as one entry with
-// a newline in it.
-func splitQuotes(quotes []string) []string {
-	var out []string
-	for _, q := range quotes {
-		for l := range strings.SplitSeq(q, "\n") {
-			if strings.TrimSpace(l) != "" {
-				out = append(out, l)
-			}
+		if !found && strings.Contains(e, "\n") {
+			out = append(out, quotedLines(strings.Split(e, "\n"), fa)...)
+			continue
 		}
+		out = append(out, quotedLine{text: e, form: form, hash: h, found: found})
 	}
 	return out
 }

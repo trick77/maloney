@@ -387,6 +387,46 @@ func TestSecretLike(t *testing.T) {
 	}
 }
 
+// Two handlers of one file, each quoted whole: their shared lines neither
+// place a finding nor make the two one.
+func TestQuotedBlocks(t *testing.T) {
+	handler := func(name, sink string) string {
+		return "func " + name + "() {\n\tif err != nil {\n\t\treturn\n\t}\n\t" + sink + "\n}\n"
+	}
+	first, second := handler("a", "query(q)"), handler("b", "exec(q)")
+	idx := IndexFiles([]chunk.File{{Path: "app.go", Content: first + second}})
+	at := func(line int, evidence ...string) Finding { return injection(line, evidence...) }
+
+	ans := Settle([]Finding{at(5, first), at(11, second)}, idx)
+	if len(ans.Kept) != 2 || len(ans.Repeats) != 0 {
+		t.Fatalf("got %+v, want two findings", ans)
+	}
+	if want := []string{"func a() {", "query(q)"}; len(ans.Kept[0].Evidence) != 2 || strings.TrimSpace(ans.Kept[0].Evidence[1]) != want[1] {
+		t.Errorf("evidence = %q, want %q", ans.Kept[0].Evidence, want)
+	}
+	// Cited at the other handler's closing bracket: moved to its own code.
+	if v := ValidateScanFindings([]Finding{at(12, first)}, idx); len(v.Kept) != 1 || v.Kept[0].Line != 1 {
+		t.Errorf("got %+v, want line 1", v)
+	}
+	// A note beside the entry does not hide that it was split.
+	v := ValidateScanFindings([]Finding{at(5, "query(q)\n}", "// no check here")}, idx)
+	if len(v.Kept) != 1 || !slices.Equal(v.Kept[0].Evidence, []string{"query(q)"}) {
+		t.Errorf("got %+v, want the call alone", v)
+	}
+	// Nothing in the block is there once: all of it stays.
+	v = ValidateScanFindings([]Finding{at(3, "if err != nil {\nreturn")}, idx)
+	if len(v.Kept) != 1 || len(v.Kept[0].Evidence) != 2 {
+		t.Errorf("got %+v, want both lines", v)
+	}
+	// The key's line is there twice, its literal once: both stay, or the
+	// literal would be reported unmasked.
+	idx = IndexFiles([]chunk.File{{Path: "app.go", Content: "password =\n\"hunter2pass\"\npassword =\nread()\n"}})
+	v = ValidateScanFindings([]Finding{at(2, "password =\n\"hunter2pass\"")}, idx)
+	if len(v.Kept) != 1 || !HasSecret(v.Kept[0]) {
+		t.Errorf("got %+v, want it marked as a secret", v)
+	}
+}
+
 // A class name of short words shifts as often as a key does: prose may name
 // it, while masking stays strict.
 func TestProseSecretLike(t *testing.T) {
@@ -396,6 +436,7 @@ func TestProseSecretLike(t *testing.T) {
 		"ByteArrayInputStream7aQ9zK2xW4":          true, // words do not excuse the rest of the run
 		`connect("svc", "Admin123Root456Test7")`:  true,
 		"abc12def3gh45ijk6lm7":                    true,
+		`connect("svc", "SqlAppUserProdPass123")`: true,
 		"aB3dE5gH7jK9mN1pQ3sT5vW7":                true,
 		`password = "admin123"`:                   true,
 		"token=ghp_abcdefghijklmnopqrstuvwxyz012": true,

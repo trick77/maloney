@@ -257,6 +257,13 @@ func TestSecretMasked(t *testing.T) {
 	if strings.Contains(got, "ghp_") || !strings.Contains(got, "key := ****") {
 		t.Errorf("proof secret not masked:\n%s", got)
 	}
+
+	// The key on one line, its literal on the next.
+	f.Proof = []string{"static final String DB_PASSWORD =", `    "hunter2pass";`}
+	got = renderComment(config.EN, f, "u", commit)
+	if strings.Contains(got, "hunter2pass") {
+		t.Errorf("proof secret over two lines not masked:\n%s", got)
+	}
 }
 
 func TestMaskLine(t *testing.T) {

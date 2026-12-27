@@ -150,12 +150,14 @@ func isAnnotation(quote string) bool {
 }
 
 // quotedLine is one evidence line as matchEvidence found it. form is the
-// form that matched, empty when none did.
+// form that matched, empty when none did; split, that it came out of an entry
+// of several lines.
 type quotedLine struct {
 	text  string
 	form  string
 	hash  uint64
 	found bool
+	split bool
 }
 
 // quotedLines matches every evidence line against fa, in order, leaving out
@@ -181,7 +183,10 @@ func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 			continue
 		}
 		if !found && strings.Contains(e, "\n") {
-			out = append(out, quotedLines(strings.Split(e, "\n"), fa)...)
+			for _, q := range quotedLines(strings.Split(e, "\n"), fa) {
+				q.split = true
+				out = append(out, q)
+			}
 			continue
 		}
 		out = append(out, quotedLine{text: e, form: form, hash: h, found: found})

@@ -36,12 +36,12 @@ const (
 )
 
 // wordsRE is a run made of whole words: camel case or separated, a word at
-// least two lower-case letters, one group of digits in the whole run. Short
-// words shift as often as a key does ("ByteArrayInputStream": 7 in 20), and
-// that class name in an explanation once dropped a critical finding. One
-// digit group only: with more, keys of lower case and digits pass as words,
-// and so does "Admin123Root456Test789".
-var wordsRE = regexp.MustCompile(`^(?:[A-Z]*[a-z]{2,}|[_/-])*(?:[a-z][0-9]{1,3})?(?:[A-Z]*[a-z]{2,}|[_/-])*$`)
+// least two lower-case letters. Short words shift as often as a key does
+// ("ByteArrayInputStream": 7 in 20), and that class name in an explanation
+// once dropped a critical finding. No digits but in the names of an encoding
+// or a hash: "SqlAppUserProdPass123" is a password, and prose is posted
+// unmasked.
+var wordsRE = regexp.MustCompile(`^(?:[A-Z]*[a-z]{2,}|Base64|Utf8|Sha256|[_/-])+$`)
 
 // ProseSecretLike is SecretLike for the model's own prose, where a long
 // class name is common: a run made of words (wordsRE) passes. Only for

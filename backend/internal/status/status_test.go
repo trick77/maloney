@@ -253,12 +253,89 @@ func TestHeaders(t *testing.T) {
 	for _, path := range tabPaths {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, Routes(d), path)
-			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"))
+			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSP, "'none'")
+			if strings.Contains(body, "<form") || strings.Contains(body, "Sign out") {
+				t.Error("a sign-out form without sign-in")
+			}
 		})
 	}
 }
 
-func checkHeaders(t *testing.T, res *http.Response, body string) {
+func TestSignedIn(t *testing.T) {
+	const form = `<form class="signout" method="post" action="/auth/logout"><button>Sign out</button></form>`
+	d := deps(t, []*config.Team{alpha()}, nil)
+	seedAlpha(t, &d)
+	d.LogoutPath = "/auth/logout"
+	d.User = func(r *http.Request) string { return r.Header.Get("X-Test-User") }
+	h := Routes(d)
+	for _, path := range tabPaths {
+		for _, c := range []struct{ user, want string }{
+			{"jane@example.com", "<span><b>jane@example.com</b></span>"},
+			{"<script>x</script>", "<span><b>&lt;script&gt;x&lt;/script&gt;</b></span>"},
+			{"", ""},
+		} {
+			t.Run(path+" "+c.user, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("X-Test-User", c.user)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				body := rec.Body.String()
+				checkHeaders(t, rec.Result(), prLinkRE.ReplaceAllString(body, "<a"), CSPSignOut, "'self'")
+				if strings.Count(body, form) != 1 {
+					t.Error("want one sign-out form")
+				}
+				if !strings.Contains(body, c.want) {
+					t.Errorf("page lacks %s", c.want)
+				}
+				if strings.Contains(body, "<b></b>") {
+					t.Error("an empty name element")
+				}
+			})
+		}
+	}
+}
+
+func TestNotice(t *testing.T) {
+	n := NoticePage{Title: "Sign-in <failed>", Text: "Ask <b>your</b> admin.", LinkLabel: "Sign in", LinkHref: "/auth/login"}
+	for _, c := range []struct {
+		method       string
+		status, want int
+	}{
+		{http.MethodGet, 0, http.StatusOK},
+		{http.MethodPost, 0, http.StatusOK},
+		{http.MethodGet, http.StatusBadRequest, http.StatusBadRequest},
+		{http.MethodPost, http.StatusBadRequest, http.StatusBadRequest},
+	} {
+		n.Status = c.status
+		rec := httptest.NewRecorder()
+		Notice(n).ServeHTTP(rec, httptest.NewRequest(c.method, "/auth/callback", nil))
+		body := rec.Body.String()
+		if rec.Code != c.want {
+			t.Errorf("%s with status %d = %d, want %d", c.method, c.status, rec.Code, c.want)
+		}
+		checkHeaders(t, rec.Result(), body, NoticeCSP, "'none'")
+		for _, want := range []string{
+			"<h1>Sign-in &lt;failed&gt;</h1>", "<p>Ask &lt;b&gt;your&lt;/b&gt; admin.</p>", `<a href="/auth/login">Sign in</a>`,
+			`href="../icon.svg?v=` + iconVersion, `src="../icon.svg?v=` + iconVersion,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("notice lacks %s", want)
+			}
+		}
+		fonts := strings.Count(body, `url("../fonts/`)
+		if fonts != len(fontFiles) || strings.Count(body, "url(") != fonts {
+			t.Errorf("%d font URLs under ../fonts/, want all %d", fonts, len(fontFiles))
+		}
+		for _, not := range []string{"<form", "<nav", `class="meta"`} {
+			if strings.Contains(body, not) {
+				t.Errorf("notice carries %s", not)
+			}
+		}
+	}
+}
+
+// checkHeaders holds a page to its policy, wantCSP with formAction.
+func checkHeaders(t *testing.T, res *http.Response, body, wantCSP, formAction string) {
 	t.Helper()
 	h := res.Header
 	if got := h.Get("Cache-Control"); got != "no-store" {
@@ -268,11 +345,11 @@ func checkHeaders(t *testing.T, res *http.Response, body string) {
 		t.Errorf("Content-Type = %q", got)
 	}
 	csp := h.Get("Content-Security-Policy")
-	if csp != CSP {
+	if csp != wantCSP {
 		t.Errorf("CSP = %q", csp)
 	}
 	for _, want := range []string{"default-src 'none'", "font-src 'self'", "img-src 'self'", "frame-ancestors 'none'",
-		"base-uri 'none'", "form-action 'none'"} {
+		"base-uri 'none'", "form-action " + formAction} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP lacks %s", want)
 		}

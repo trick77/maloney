@@ -280,12 +280,14 @@ func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index) []Judg
 	return out
 }
 
-// proofShown reports whether any non-blank proof line is a line of a shown
-// file, by the matcher evidence is checked with.
+// proofShown reports whether any proof entry is in a shown file, by the
+// matcher evidence is checked with: every line of the entry, so a real `}`
+// does not vouch for an invented line sent with it.
 func proofShown(proof []string, idx Index) bool {
-	for _, p := range splitQuotes(proof) {
+	for _, p := range proof {
 		for _, fa := range idx {
-			if _, _, found := matchEvidence(p, fa); found {
+			q := quotedLines([]string{p}, fa)
+			if len(q) > 0 && !slices.ContainsFunc(q, func(l quotedLine) bool { return !l.found }) {
 				return true
 			}
 		}

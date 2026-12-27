@@ -85,10 +85,18 @@ func TestCheckVerdictsProofInAnyFile(t *testing.T) {
 	}
 }
 
+// An entry of several real lines is a proof.
+func TestProofShownOverTwoLines(t *testing.T) {
+	if !proofShown([]string{"q := r.URL.Query().Get(\"q\")\n" + sqlLine}, scanIdx()) {
+		t.Error("two real lines in one entry are no proof")
+	}
+}
+
 // A proof of bare diff markers or gutters quotes no line, though stripped it
-// would hash like a blank one: the critical verdict is lowered.
-func TestCheckVerdictsMarkerOnlyProof(t *testing.T) {
-	for _, proof := range [][]string{{"-"}, {"+", "    2  "}} {
+// would hash like a blank one, and a real bracket does not vouch for an
+// invented line beside it: the critical verdict is lowered.
+func TestCheckVerdictsNoProof(t *testing.T) {
+	for _, proof := range [][]string{{"-"}, {"+", "    2  "}, {"invented()\n}"}} {
 		got := CheckVerdicts([]Candidate{{ID: 1}}, []JudgeVerdict{
 			{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: proof},
 		}, scanIdx())

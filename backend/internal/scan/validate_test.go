@@ -70,6 +70,7 @@ func TestValidateScanFindingsDrops(t *testing.T) {
 		// Forgiving more than five lines or two lines in one entry excuses
 		// none of them.
 		"one invented of six":        {injection(5, sqlLine, "}", "package app", "}", "}", "os.Exit(1)"), DropEvidenceNotFound},
+		"over the most it takes":     {injection(5, slices.Repeat([]string{sqlLine}, maxQuoted+1)...), DropNoEvidence},
 		"invented line in one entry": {injection(5, sqlLine+"\nos.Exit(1)"), DropEvidenceNotFound},
 		// A bare diff marker or gutter quotes no code, though stripped it
 		// would hash like the blank lines 2 and 7.
@@ -152,10 +153,29 @@ func TestValidateScanFindingsKeeps(t *testing.T) {
 		}
 	})
 
-	t.Run("two lines in one entry", func(t *testing.T) {
-		v := ValidateScanFindings([]Finding{injection(5, sqlLine+"\n\n}")}, scanIdx())
-		if len(v.Kept) != 1 || !slices.Equal(v.Kept[0].Evidence, []string{sqlLine, "}"}) {
+	// The lone bracket is checked, not kept: it would tie the finding to any
+	// other that quotes one.
+	t.Run("several lines in one entry", func(t *testing.T) {
+		v := ValidateScanFindings([]Finding{injection(5, "q := r.URL.Query().Get(\"q\")\n\t"+sqlLine+"\n\n}")}, scanIdx())
+		if len(v.Kept) != 1 || len(v.Kept[0].Evidence) != 2 || strings.TrimSpace(v.Kept[0].Evidence[1]) != sqlLine {
 			t.Fatalf("got %+v", v)
+		}
+	})
+
+	t.Run("one line wrapped over two", func(t *testing.T) {
+		wrapped := strings.Replace(sqlLine, " + q + ", "\n    + q + ", 1)
+		v := ValidateScanFindings([]Finding{injection(5, wrapped)}, scanIdx())
+		if len(v.Kept) != 1 || !slices.Equal(EvidenceHashes(v.Kept[0]), EvidenceHashes(injection(5, sqlLine))) {
+			t.Fatalf("got %+v", v)
+		}
+	})
+
+	t.Run("a note over two lines is left out", func(t *testing.T) {
+		for _, note := range []string{"/* the check\n is missing */", "// the check is missing,\nso anyone reads it"} {
+			v := ValidateScanFindings([]Finding{injection(5, sqlLine, note)}, scanIdx())
+			if len(v.Kept) != 1 || !slices.Equal(v.Kept[0].Evidence, []string{sqlLine}) {
+				t.Errorf("%q: got %+v", note, v)
+			}
 		}
 	})
 
@@ -166,12 +186,14 @@ func TestValidateScanFindingsKeeps(t *testing.T) {
 		}
 	})
 
-	// The whole struct quoted, the flaw in its last fields: those stay.
-	t.Run("over five lines keeps the nearest", func(t *testing.T) {
+	// The same struct quoted whole twice is one finding, whichever of its
+	// lines is cited.
+	t.Run("over five lines keeps them all but brackets", func(t *testing.T) {
 		fields := []string{"type User struct {", "ID int64", "Name string", "Email string", "Phone string", "Hash string", "IBAN string"}
-		idx := IndexFiles([]chunk.File{{Path: "app.go", Content: strings.Join(fields, "\n")}})
-		v := ValidateScanFindings([]Finding{injection(6, fields...)}, idx)
-		if len(v.Kept) != 1 || v.Kept[0].Line != 6 || !slices.Equal(v.Kept[0].Evidence, fields[2:]) {
+		block := append(slices.Clone(fields), "}")
+		idx := IndexFiles([]chunk.File{{Path: "app.go", Content: strings.Join(block, "\n")}})
+		v := ValidateScanFindings([]Finding{injection(1, block...), injection(7, block...)}, idx)
+		if len(v.Kept) != 2 || !slices.Equal(v.Kept[0].Evidence, fields) || !slices.Equal(v.Kept[1].Evidence, fields) {
 			t.Fatalf("got %+v", v)
 		}
 	})
@@ -344,19 +366,17 @@ func TestHasSecret(t *testing.T) {
 
 func TestSecretLike(t *testing.T) {
 	for s, want := range map[string]bool{
-		`password = "admin123"`:                 true,
-		"db.password=admin123":                  true,
-		"token: ${TOKEN}":                       false,
-		"AKIAEXAMPLEEXAMPLEXXX":                 true,  // fake: one character too long for the gate's own scan
-		"aB3dE5gH7jK9mN1pQ3sT5vW7":              true,  // shifts class at almost every character
-		"new ByteArrayInputStream(raw)":         false, // short words shift as often as a key
-		"Base64InputStreamReader":               false,
-		"ByteArrayInputStream7aQ9zK2xW4":        true, // words do not excuse the rest of the run
-		"handleConnectionRecoveryTimeout":       false,
-		"base64.RawURLEncoding.EncodeToString":  false,
-		"-----BEGIN RSA PRIVATE KEY-----":       true,
-		"the request carries the session id":    false,
-		"path/to/some/deeply/nested/directory/": false,
+		`password = "admin123"`:                  true,
+		"db.password=admin123":                   true,
+		"token: ${TOKEN}":                        false,
+		"AKIAEXAMPLEEXAMPLEXXX":                  true, // fake: one character too long for the gate's own scan
+		"aB3dE5gH7jK9mN1pQ3sT5vW7":               true, // shifts class at almost every character
+		`connect("svc", "Admin123Root456Test7")`: true,
+		"handleConnectionRecoveryTimeout":        false,
+		"base64.RawURLEncoding.EncodeToString":   false,
+		"-----BEGIN RSA PRIVATE KEY-----":        true,
+		"the request carries the session id":     false,
+		"path/to/some/deeply/nested/directory/":  false,
 	} {
 		if got := SecretLike(s); got != want {
 			t.Errorf("SecretLike(%q) = %v, want %v", s, got, want)
@@ -364,5 +384,42 @@ func TestSecretLike(t *testing.T) {
 	}
 	if AnySecretLike("a", "b") || !AnySecretLike("a", `secret: "s3"`) {
 		t.Error("AnySecretLike")
+	}
+}
+
+// A class name of short words shifts as often as a key does: prose may name
+// it, while masking stays strict.
+func TestProseSecretLike(t *testing.T) {
+	for s, want := range map[string]bool{
+		"new ByteArrayInputStream(raw)":           false,
+		"Base64InputStreamReader":                 false,
+		"ByteArrayInputStream7aQ9zK2xW4":          true, // words do not excuse the rest of the run
+		`connect("svc", "Admin123Root456Test7")`:  true,
+		"abc12def3gh45ijk6lm7":                    true,
+		"aB3dE5gH7jK9mN1pQ3sT5vW7":                true,
+		`password = "admin123"`:                   true,
+		"token=ghp_abcdefghijklmnopqrstuvwxyz012": true,
+	} {
+		if got := ProseSecretLike("plain", s); got != want {
+			t.Errorf("ProseSecretLike(%q) = %v, want %v", s, got, want)
+		}
+		if !SecretLike(s) {
+			t.Errorf("SecretLike(%q) = false: masking is no longer strict", s)
+		}
+	}
+}
+
+// The key on one line, its literal on the next: neither line shows a secret,
+// the report must mask both.
+func TestHasSecretOverTwoLines(t *testing.T) {
+	idx := IndexFiles([]chunk.File{{Path: "app.go", Content: "class Db {\n  static final String DB_PASSWORD =\n      \"hunter2pass\";\n}\n"}})
+	for _, evidence := range [][]string{
+		{"static final String DB_PASSWORD =\n      \"hunter2pass\";"},
+		{"static final String DB_PASSWORD =", "\"hunter2pass\";"},
+	} {
+		v := ValidateScanFindings([]Finding{injection(2, evidence...)}, idx)
+		if len(v.Kept) != 1 || !HasSecret(v.Kept[0]) {
+			t.Errorf("%q: got %+v, want it kept and marked as a secret", evidence, v)
+		}
 	}
 }

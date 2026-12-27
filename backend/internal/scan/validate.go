@@ -1,10 +1,9 @@
 package scan
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +14,8 @@ import (
 const (
 	// DropUnknownFile: the finding names a file the prompt did not show.
 	DropUnknownFile = "unknown_file"
-	// DropNoEvidence: no non-blank evidence line, or only notes.
+	// DropNoEvidence: no non-blank evidence line, only notes, or more than
+	// maxQuoted lines.
 	DropNoEvidence = "no_evidence"
 	// DropEvidenceNotFound: a quoted line is not in the finding's file. A
 	// line of another shown file does not count: the scan has no cross-file
@@ -32,9 +32,15 @@ const (
 	DropUnknownCategory = "unknown_category"
 )
 
-// MaxEvidence is the most evidence lines a finding keeps. The prompt and
-// schema ask for no more, but a model does not always hold to it.
+// MaxEvidence is the most evidence lines a finding may quote, as the prompt
+// and schema say.
 const MaxEvidence = 5
+
+// maxQuoted is the most evidence lines validation takes. A model that quotes
+// a whole struct has proven more than asked, not less. All of them are kept:
+// identity rests on their hashes, so a cut to some would make it depend on
+// the line the model happened to cite.
+const maxQuoted = 20
 
 // MaxSpan is the most lines a finding's span may reach past its line: a
 // bogus end_line (999999) would otherwise make the judge's excerpt the
@@ -61,10 +67,10 @@ type Validation struct {
 //   - the file must be a shown path (an a/ or b/ prefix resolved);
 //   - the category must be one of Categories;
 //   - headline, explanation and attack carry no secret-like token;
-//   - at least one non-blank evidence line, every one a line of that file (a
-//     gutter copied with it, an escaped indentation, a lost comment marker
-//     or a string-literal wrapping forgiven; a note that matches nothing
-//     left out); of more than MaxEvidence the ones nearest the line stay;
+//   - 1 to maxQuoted non-blank evidence lines, each one a line of that file
+//     (a gutter copied with it, an escaped indentation, a lost comment
+//     marker or a string-literal wrapping forgiven; a note that matches
+//     nothing left out);
 //   - `line` must sit within anchorSlack of an evidence line, else the
 //     finding moves to the first evidence line when that is unique in the
 //     file, else it is dropped. A moved finding keeps its span: EndLine
@@ -97,11 +103,11 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	if !slices.Contains(Categories, f.Category) {
 		return f, DropUnknownCategory
 	}
-	if AnySecretLike(f.Headline, f.Explanation, f.Attack) {
+	if ProseSecretLike(f.Headline, f.Explanation, f.Attack) {
 		return f, DropSecretInText
 	}
 	quoted := quotedLines(f.Evidence, fa)
-	if len(quoted) == 0 {
+	if len(quoted) == 0 || len(quoted) > maxQuoted {
 		return f, DropNoEvidence
 	}
 	anchors := make([]uint64, 0, len(quoted))
@@ -117,38 +123,24 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	}
 	span := min(max(f.EndLine-f.Line, 0), MaxSpan)
 	f.Line, f.EndLine = line, min(line+span, max(lastShown(fa), line))
-	f.Evidence = nil
-	for _, q := range closestQuotes(quoted, line, fa) {
-		f.Evidence = append(f.Evidence, q.form)
+	// A whole block quoted, as extra lines or in one entry, brings its lone
+	// brackets along, and two findings that share a `}` count as one
+	// (Overlaps): out, unless nothing else is quoted.
+	if len(quoted) > min(MaxEvidence, len(f.Evidence)) {
+		code := slices.DeleteFunc(slices.Clone(quoted), func(q quotedLine) bool { return !hasWordRE.MatchString(q.form) })
+		if len(code) > 0 {
+			quoted = code
+		}
+	}
+	f.Evidence = make([]string, len(quoted))
+	for i, q := range quoted {
+		f.Evidence[i] = q.form
 	}
 	return f, ""
 }
 
-// closestQuotes is the MaxEvidence matched quotes nearest line, in quoted
-// order; all of them when there are no more. A model that quotes a whole
-// struct has proven more than asked, not less, but its first lines are
-// seldom the ones that show the flaw.
-func closestQuotes(quoted []quotedLine, line int, fa FileIndex) []quotedLine {
-	if len(quoted) <= MaxEvidence {
-		return quoted
-	}
-	type ranked struct{ at, dist int }
-	rank := make([]ranked, len(quoted))
-	for i, q := range quoted {
-		rank[i] = ranked{i, math.MaxInt}
-		for _, n := range linesWithHash(q.hash, fa.Shown) {
-			rank[i].dist = min(rank[i].dist, max(n-line, line-n))
-		}
-	}
-	slices.SortStableFunc(rank, func(a, b ranked) int { return cmp.Compare(a.dist, b.dist) })
-	rank = rank[:MaxEvidence]
-	slices.SortFunc(rank, func(a, b ranked) int { return cmp.Compare(a.at, b.at) })
-	out := make([]quotedLine, len(rank))
-	for i, r := range rank {
-		out[i] = quoted[r.at]
-	}
-	return out
-}
+// hasWordRE is a line with a letter or a digit in it, not brackets alone.
+var hasWordRE = regexp.MustCompile(`[\p{L}\p{N}]`)
 
 // lastShown is the file's last shown line, 0 when none is.
 func lastShown(fa FileIndex) int {
@@ -189,8 +181,10 @@ func Fingerprint(project, repo string, f Finding) string {
 }
 
 // HasSecret reports whether a finding's evidence may carry a secret:
-// SecretLike on any evidence line, or the hardcoded_secret category, whose
-// evidence is the secret by definition.
+// SecretLike on any evidence line or on all of them together (a key on one
+// line, its literal on the next: neither half shows it), or the
+// hardcoded_secret category, whose evidence is the secret by definition.
 func HasSecret(f Finding) bool {
-	return f.Category == CategoryHardcodedSecret || AnySecretLike(f.Evidence...)
+	return f.Category == CategoryHardcodedSecret || AnySecretLike(f.Evidence...) ||
+		SecretLike(strings.Join(f.Evidence, "\n"))
 }

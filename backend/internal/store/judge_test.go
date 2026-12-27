@@ -91,4 +91,19 @@ func TestSetVerdicts(t *testing.T) {
 	if err := SetVerdicts(t.Context(), db, []Verdict{{FindingID: more.Kept[0], Status: FindingRepeat}}); err == nil {
 		t.Error("a status no verdict sets was accepted")
 	}
+
+	v, ok := VerdictOf(more.Kept[0], scan.JudgedCandidate{
+		Verdict: scan.VerdictDropped, Reason: scan.ReasonNotAttackerControlled, Judged: true,
+	})
+	if !ok {
+		t.Fatal("a dropped verdict is an update")
+	}
+	if err := SetVerdicts(t.Context(), db, []Verdict{v}); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	if err := db.QueryRow(`SELECT status, judge_reason FROM findings WHERE id = ?`, more.Kept[0]).Scan(&status, &reason); err != nil ||
+		status != "judged_dropped" || reason != "not_attacker_controlled" {
+		t.Errorf("stored %q/%q, %v", status, reason, err)
+	}
 }

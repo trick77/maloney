@@ -93,10 +93,14 @@ const (
 // JudgeVerdicts are the verdicts the judge may give.
 var JudgeVerdicts = []string{VerdictCritical, VerdictNotCritical, VerdictDropped}
 
+// ReasonNotAttackerControlled is the judge's reason for a candidate whose
+// sink no attacker feeds; only valid with verdict dropped.
+const ReasonNotAttackerControlled = "not_attacker_controlled"
+
 // JudgeReasons are the reason ids security_judge.txt lists, in its order.
 var JudgeReasons = []string{
 	"critical", "needs_privileged_access", "limited_impact", "path_not_shown", "test_or_example",
-	"local_only", "not_a_vulnerability", "placeholder_secret", "out_of_scope",
+	"local_only", ReasonNotAttackerControlled, "not_a_vulnerability", "placeholder_secret", "out_of_scope",
 }
 
 // JudgeVerdict is the judge's rating of one candidate, unchecked.
@@ -240,8 +244,9 @@ type JudgedCandidate struct {
 //   - a verdict for an id no candidate has is ignored: the judge cannot add;
 //   - a duplicate id keeps its first verdict;
 //   - an unknown verdict or reason, or a pair the prompt forbids (verdict
-//     critical without reason critical, or reason critical without verdict
-//     critical), counts as no verdict;
+//     critical without reason critical, reason critical without verdict
+//     critical, or reason not_attacker_controlled without verdict dropped),
+//     counts as no verdict;
 //   - critical whose proof has no line found in any shown file is lowered
 //     to not_critical, reason ReasonProofNotFound;
 //   - a candidate with no verdict stays Judged false.
@@ -257,7 +262,8 @@ func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index) []Judg
 		jc := JudgedCandidate{Candidate: c}
 		v, ok := first[c.ID]
 		if ok && slices.Contains(JudgeVerdicts, v.Verdict) && slices.Contains(JudgeReasons, v.Reason) &&
-			(v.Verdict == VerdictCritical) == (v.Reason == VerdictCritical) {
+			(v.Verdict == VerdictCritical) == (v.Reason == VerdictCritical) &&
+			(v.Reason != ReasonNotAttackerControlled || v.Verdict == VerdictDropped) {
 			jc.Verdict, jc.Reason, jc.Proof, jc.Judged = v.Verdict, v.Reason, v.Proof, true
 			if jc.Verdict == VerdictCritical && !proofShown(v.Proof, idx) {
 				jc.Verdict, jc.Reason = VerdictNotCritical, ReasonProofNotFound

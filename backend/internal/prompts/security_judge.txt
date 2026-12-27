@@ -10,6 +10,24 @@ Files: each file starts with a heading `## File: <path>`. Every line after it st
 
 The category ids a candidate may carry: `injection`, `auth_bypass`, `hardcoded_secret`, `crypto_misuse`, `unsafe_deserialization` (XXE included), `path_traversal`, `ssrf`, `xss`, `data_exposure`, `unsafe_config`.
 
+## Attacker-controlled input
+
+`injection`, `path_traversal`, `ssrf`, `xss` and `unsafe_deserialization` need input an attacker controls. Attacker-controlled: what a request carries (parameters, path, headers, cookies, body, uploaded files and their names), message and socket payloads, and stored data that other users can write. Not attacker-controlled: environment variables, configuration files and deployment settings, constants and literals in the code, values the server itself generates. A candidate in these categories whose sink is fed only by values that are not attacker-controlled is dropped, reason `not_attacker_controlled`. The other categories need no such input: a checked-in credential or an opened-up setting is a finding by being there.
+
+## Checks per category
+
+Before rating a candidate, answer its category's question from the shown code:
+
+- `injection`: the value at the sink must be the input itself. Bound as a parameter, escaped for that interpreter, converted to a number or picked from a fixed set of names on the way: not a vulnerability.
+- `auth_bypass`: look for the check everywhere it can sit: the route's own annotation or guard, the filter chain or middleware the profile names, the service it calls (ask for it in `needs`). A route the configuration leaves public on purpose (login, registration, health) is no bypass.
+- `crypto_misuse`: the weak primitive must protect something: a password, token, session id, key or signature. A hash or random number for a cache key, checksum or ETag is not a vulnerability.
+- `unsafe_deserialization`: the bytes must come from an attacker and the format must be able to build types the data names. Parsing into a fixed declared type, or behind a type allow-list, is not a vulnerability.
+- `path_traversal`: the path must be resolved first and checked against the base directory after; a check before resolving is no check. Input that only picks among fixed names cannot leave the directory.
+- `ssrf`: the input must choose the host or the whole URL. Input that only fills a path or query on a fixed host is `limited_impact` at most; a host compared exactly against a fixed allow-list, with no redirect followed to another host in the shown code, is not a vulnerability.
+- `xss`: name the context the value lands in (HTML body, attribute, script, URL) and whether the template engine or framework escapes there by default. A JSON response, or a value escaped for its context, is not a vulnerability.
+- `data_exposure`: who can read where the value ends up? A response or public endpoint reaches the attacker; a server log reaches operators only (`needs_privileged_access`). What leaves must be a secret or another person's data, not an id or the caller's own data.
+- `unsafe_config`: the setting must hold where the application serves real users; a development profile or a local file is `local_only`. CORS for any origin without credentials, or CSRF protection off for an API authenticated only by a bearer header, is not a vulnerability.
+
 ## Verdicts
 
 Each candidate gets exactly one `verdict`:
@@ -39,6 +57,7 @@ Each candidate gets exactly one `reason`, one of these ids:
 - `path_not_shown`: part of the path between entry point and sink is not in the shown code.
 - `test_or_example`: the code is test, fixture, sample or example code.
 - `local_only`: the code or configuration is only for local development or runs.
+- `not_attacker_controlled`: the value at the sink comes from configuration, the environment, a constant or the server itself, never from a request or from data other users can write; verdict `dropped`.
 - `not_a_vulnerability`: the code is safe as written, or the candidate misreads it.
 - `placeholder_secret`: the "credential" is a placeholder, empty, templated or looked up at runtime.
 - `out_of_scope`: outside the category list, or one of the kinds never reported.

@@ -5,3 +5,4 @@
 - Safe, not a finding: placeholders (`?`, `$1`) with arguments, `exec.Command` with a fixed binary and input only as separate arguments, `html/template` (it escapes by context).
 - Paths: `filepath.Join` or `os.Open` with input and no check that the cleaned result stays under the base directory; `filepath.Clean` alone is no such check.
 - Crypto: `InsecureSkipVerify: true` outside tests; `math/rand` for tokens, session ids, keys or passwords (`crypto/rand` is the safe one); MD5 or SHA-1 for passwords.
+- Not attacker-controlled: `os.Getenv`, flags, a config struct loaded at startup, constants.

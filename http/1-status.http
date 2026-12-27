@@ -20,3 +20,12 @@ X-Forge-Token: {{token}}
 Content-Type: application/json
 
 {"action": "status", "targets": ["PLAT", "INFRA/terraform-core"]}
+
+### Statistics page: findings and report PRs of every team, last 30 days. No secret, no token.
+GET {{host}}/findings
+
+### The same for model cost and tokens
+GET {{host}}/cost
+
+### The same for coverage, model calls and forge
+GET {{host}}/operations

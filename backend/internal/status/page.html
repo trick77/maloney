@@ -1,10 +1,10 @@
-<!doctype html>
+{{define "head"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>maloney</title>
+<title>{{.Title}}</title>
 <link rel="icon" type="image/svg+xml" href="icon.svg?v={{.IconVersion}}">
 <style>{{.CSS}}</style>
 </head>
@@ -18,10 +18,45 @@
   </div>
 </header>
 <main>
+<nav class="tabs" aria-label="Views">
+{{range .Tabs}}  <a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+{{end}}</nav>{{end}}
+
+{{- define "foot"}}<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}. Counts only: finding texts stay in the report PRs.</div>
+</main>
+</body>
+</html>{{end}}
+
+{{- define "team"}}  <div class="th"><h2>{{.Slug}}</h2>{{if .Disabled}}<span class="pill bad">disabled</span>{{else}}<span class="facts"><span class="code">{{.Model}}</span>&ensp;·&ensp;{{.Language}}</span>{{if .Scanning}}<span class="pill on">scanning on</span>{{else}}<span class="pill off">scanning off</span>{{end}}{{end}}</div>
+{{end}}
+
+{{- define "period"}}<p class="period" title="{{.Period.Title}}">{{.Period.Text}}</p>
+{{if not .Teams}}<section class="team"><div class="panel"><p class="empty">No team is enabled.</p></div></section>{{end}}{{end}}
+
+{{- define "tiles"}}<dl class="tiles">
+{{range .}}          <div class="tile{{if .NA}} na{{end}}"{{with .Title}} title="{{.}}"{{end}}><dt>{{.Label}}</dt><dd class="v">{{.Value}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</dd>{{with .Meter}}<dd class="m"><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/><rect class="fill" width="{{.}}" height="8"/></svg></dd>{{end}}{{with .Note}}<dd class="n">{{.}}</dd>{{end}}</div>
+{{end}}        </dl>{{end}}
+
+{{- define "rank"}}<ul class="rank">
+{{range .}}          <li{{if not .Width}} class="zero"{{end}}{{with .Title}} title="{{.}}"{{end}}><span class="l{{if .Code}} code{{end}}">{{.Label}}</span><svg class="hb" aria-hidden="true" focusable="false">{{with .Width}}<rect width="{{.}}" height="12" rx="4"/><rect width="4" height="12"/>{{end}}</svg><b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>
+{{end}}        </ul>{{end}}
+
+{{- define "bar"}}{{if .Bar}}<svg class="seg" role="img" aria-label="{{.Aria}}" focusable="false">
+{{range .Bar}}              <rect class="{{.Class}}" x="{{or .X "0"}}" width="{{.Width}}" height="8"><title>{{.Title}}</title></rect>
+{{end}}{{range .Bar}}{{with .X}}              <line x1="{{.}}" x2="{{.}}" y1="0" y2="8"/>
+{{end}}{{end}}            </svg>{{end}}{{end}}
+
+{{- define "row"}}<li{{with .Title}} title="{{.}}"{{end}}><span class="l sw {{.Class}}">{{.Label}}</span><b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>{{end}}
+
+{{- define "split"}}{{template "bar" .}}
+            <ul class="kv">
+{{range .Rows}}              {{template "row" .}}
+{{end}}            </ul>{{end}}
+
+{{- template "head" .}}
 {{if not .Teams}}<section class="team"><div class="panel"><p class="empty">No teams are configured. Add one to teams.yaml and restart.</p></div></section>{{end}}
 {{range .Teams}}<section class="team" id="team-{{.Slug}}">
-  <div class="th"><h2>{{.Slug}}</h2>{{if .Disabled}}<span class="pill bad">disabled</span>{{else}}<span class="facts"><span class="code">{{.Model}}</span>&ensp;·&ensp;{{.Language}}</span>{{if .Scanning}}<span class="pill on">scanning on</span>{{else}}<span class="pill off">scanning off</span>{{end}}{{end}}</div>
-{{if .Disabled}}  <div class="panel"><p class="reason"><span class="k">Why</span><code>{{.Reason}}</code></p></div>
+{{template "team" .}}{{if .Disabled}}  <div class="panel"><p class="reason"><span class="k">Why</span><code>{{.Reason}}</code></p></div>
 {{else}}
   <div class="h3"><h3>Scan days</h3><p>Last {{$.DayLimit}}, newest first.</p></div>
   <div class="panel scroll">
@@ -53,7 +88,4 @@
 {{end}}  </div>
 {{end}}</section>
 {{end}}
-<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}. Counts only: finding texts stay in the report PRs.</div>
-</main>
-</body>
-</html>
+{{template "foot" .}}

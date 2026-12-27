@@ -1,0 +1,38 @@
+{{template "head" .}}
+{{template "period" .}}
+{{range .Teams}}<section class="team" id="team-{{.Slug}}">
+{{template "team" .}}{{with .Stats}}  <div class="blocks">
+    <div class="blk">
+      <div class="h3"><h3>Findings by status</h3></div>
+      <div class="panel stat">
+        {{template "tiles" .Funnel}}
+        {{template "rank" .Statuses}}
+      </div>
+    </div>
+
+    <div class="blk">
+      <div class="h3"><h3>Critical by category</h3></div>
+      <div class="panel stat">
+        {{template "tiles" .Critical}}
+{{if .Categories}}        {{template "rank" .Categories}}
+{{end}}{{with .CriticalSub}}        <p class="thin">{{.}}</p>
+{{end}}      </div>
+    </div>
+
+    <div class="blk full">
+      <div class="h3"><h3>Report PRs</h3></div>
+      <div class="panel stat">
+        <div class="split">
+          <div>
+            {{template "tiles" .PRs}}
+          </div>
+          <div>
+            <p class="cap">By state</p>
+            {{template "split" .PRStates}}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+{{end}}</section>
+{{end}}{{template "foot" .}}

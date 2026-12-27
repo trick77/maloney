@@ -1,0 +1,94 @@
+{{template "head" .}}
+{{template "period" .}}
+{{range .Teams}}<section class="team" id="team-{{.Slug}}">
+{{template "team" .}}{{with .Stats}}  <div class="h3"><h3>Cost</h3></div>
+  <div class="panel stat">
+    {{template "tiles" .Cost}}
+    <div class="split">
+      <div>
+        <p class="cap">By call kind</p>
+        {{template "split" .Kinds}}
+      </div>
+      <div>
+{{with .Chart}}        <p class="cap">Per scan day</p>
+        <div class="chart">
+          <svg class="y" aria-hidden="true" focusable="false">{{range .Ticks}}<text x="100%" y="{{.Y}}" dy=".35em" text-anchor="end">{{.Text}}</text>{{end}}</svg>
+          <svg class="cols" role="img" aria-label="{{.Aria}}{{with .Limit}}, {{.}} per day{{end}}" focusable="false">
+{{range .Ticks}}            <line class="grid" x1="0" x2="100%" y1="{{.Y}}" y2="{{.Y}}"/>
+{{end}}{{range .Slots}}            <g><title>{{.Title}}</title><rect class="hit" x="{{.X}}" width="{{.W}}" height="100%"/>{{if .BarY}}<rect class="bar" x="{{.BarX}}" y="{{.BarY}}" width="{{.BarW}}" height="100%" rx="2"/>{{end}}</g>
+{{end}}{{if .Limit}}            <line class="ref" x1="0" x2="100%" y1="{{.LimitY}}" y2="{{.LimitY}}"/>
+            <text x="100%" y="{{.LimitY}}" dy="-6" text-anchor="end">{{.Limit}}</text>
+{{end}}          </svg>
+          <div class="x" aria-hidden="true"><span>{{.First}}</span><span>{{.Middle}}</span><span>{{.Last}}</span></div>
+        </div>
+{{else}}        <p class="cap">Per scan day{{with .NoChart}}. {{.}}{{end}}</p>
+{{if .Days}}        <ul class="kv">
+{{range .Days}}          <li><span class="l">{{.Day}}</span><b>{{.Cost}}{{with .Unpriced}}<span class="of">{{.}}</span>{{end}}</b></li>
+{{end}}        </ul>
+{{else}}        <p class="thin">No scan day in the period.</p>
+{{end}}{{end}}      </div>
+    </div>
+{{if .Chart}}    <details class="tv" open>
+      <summary>Cost per scan day, figures</summary>
+      <ol class="daylist">
+{{range .Days}}        <li><span class="l">{{.Day}}</span><span>{{.Cost}}{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</span></li>
+{{end}}      </ol>
+    </details>
+{{end}}  </div>
+
+  <div class="h3"><h3>Tokens</h3></div>
+  <div class="panel stat">
+    <div class="split">
+      <div>
+        {{template "tiles" .Tokens}}
+      </div>
+      <div>
+        <p class="cap">By lane</p>
+        {{template "bar" .Lanes}}
+        <ul class="kv">
+{{range .Lanes.Rows}}          {{template "row" .}}
+{{end}}          <li title="reasoning tokens, inside the output"><span class="l">of which reasoning</span><b>{{.Reasoning}}</b></li>
+        </ul>
+{{with .Unsplit}}        <p class="thin">{{.}} more input tokens came without their lane.</p>
+{{end}}      </div>
+    </div>
+  </div>
+
+  <div class="h3"><h3>By model</h3></div>
+  <div class="panel">
+{{if .Models}}  <table class="t rates">
+    <thead>
+      <tr><th rowspan="2">Model</th><th rowspan="2" class="num">Calls</th><th rowspan="2" class="num" title="input and output">Tokens</th><th rowspan="2" class="num">Cost</th><th rowspan="2" class="num" title="cost / tokens; priced calls only">Effective $/1M</th><th colspan="4" class="num grp" title="the vendor's published pay-as-you-go rate; the gateway may bill differently">Vendor list rate, $/1M</th></tr>
+      <tr><th class="num">Input</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Output</th></tr>
+    </thead>
+    <tbody>
+{{range .Models}}    <tr>
+      <td class="model"><span class="code">{{.Profile}}</span></td>
+      <td class="num" data-label="calls">{{.Calls}}</td>
+      <td class="num" data-label="tokens">{{.Tokens}}</td>
+      <td class="num" data-label="cost"><span>{{.Cost}}{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</span></td>
+      <td class="num" data-label="effective $/1M">{{.Effective}}</td>
+{{range .List}}      <td class="num{{if .NA}} na{{end}}" data-label="{{.Label}}" title="{{.Title}}">{{.Text}}</td>
+{{end}}    </tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No model call in the period.</p>
+{{end}}  </div>
+
+  <div class="h3"><h3>By repository</h3></div>
+  <div class="panel">
+{{if .Repos}}  <table class="t repos costs">
+    <thead><tr><th>Repository</th><th class="num" title="model calls made in the period">Cost</th><th class="num" title="all calls of the repository's newest scan, before the period too">Last scan</th><th class="share" title="of the team's cost in the period">Share</th></tr></thead>
+    <tbody>
+{{range .Repos}}    <tr>
+      <td class="repo"><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span></td>
+      <td class="num" data-label="Cost"{{with .Cost.Title}} title="{{.}}"{{end}}>{{.Cost.Text}}</td>
+      <td class="num" data-label="Last scan"{{with .Last.Title}} title="{{.}}"{{end}}>{{.Last.Text}}</td>
+      <td data-label="Share"><span class="shr"><b>{{.Share}}</b><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/>{{with .Width}}<rect class="fill" width="{{.}}" height="8"/>{{end}}</svg></span></td>
+    </tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No model call in the period.</p>
+{{end}}  </div>
+{{end}}</section>
+{{end}}{{template "foot" .}}

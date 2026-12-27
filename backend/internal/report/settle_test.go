@@ -24,7 +24,7 @@ func TestSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetPROpened(t.Context(), db, id, 7); err != nil {
+	if err := store.SetPROpened(t.Context(), db, id, 7, t0); err != nil {
 		t.Fatal(err)
 	}
 	bb.prs = append(bb.prs, fakePR{id: 7, branch: day, state: "OPEN"})

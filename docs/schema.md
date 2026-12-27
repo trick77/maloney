@@ -2,7 +2,7 @@
 
 # Database schema
 
-8 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+11 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## calls
 
@@ -105,6 +105,34 @@ Checks:
 
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
 
+## fetches
+
+Go types:
+
+- `store.Fetch` (internal/store): Fetch is one clone fetch of a repo. ScanID is nil when it led to no scan row, SizeBytes (the clone's size after it) when that was not measured.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `team_slug` | TEXT | no |  |  |
+| `project_key` | TEXT | no |  |  |
+| `repo_slug` | TEXT | no |  |  |
+| `scan_id` | INTEGER | yes |  |  |
+| `outcome` | TEXT | no |  |  |
+| `duration_ms` | INTEGER | no |  |  |
+| `size_bytes` | INTEGER | yes |  |  |
+| `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+
+Indexes:
+
+- `fetches_team_idx` (`team_slug`, `created_at`)
+
+Checks:
+
+- `CHECK (outcome IN ('ok', 'too_large', 'failed'))`
+- `CHECK (duration_ms >= 0)`
+- `CHECK (size_bytes >= 0)`
+
 ## findings
 
 Go types:
@@ -160,6 +188,29 @@ Checks:
 - `CHECK (json_type(proof) = 'array')`
 - `CHECK (comment_failures >= 0)`
 
+## forge_errors
+
+Go types:
+
+- `store.ForgeError` (internal/store): ForgeError is one failed forge API request. ScanID is nil for a request outside a scan; Status is the HTTP status, 0 a transport error.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `team_slug` | TEXT | no |  |  |
+| `scan_id` | INTEGER | yes |  |  |
+| `method` | TEXT | no |  |  |
+| `status` | INTEGER | no |  |  |
+| `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+
+Indexes:
+
+- `forge_errors_team_idx` (`team_slug`, `created_at`)
+
+Checks:
+
+- `CHECK (status >= 0)`
+
 ## mutes
 
 Go types:
@@ -203,6 +254,31 @@ Go types:
 | `pr_id` | INTEGER | no |  | 4 |
 | `root_comment_id` | INTEGER | no |  | 5 |
 | `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+
+## pr_events
+
+Go types:
+
+- `store.PREvent` (internal/store): PREvent is one change of a report PR's state. PRRowID is the prs row (PR.ID), not the forge's PR id.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `pr_row_id` | INTEGER | no |  |  |
+| `team_slug` | TEXT | no |  |  |
+| `project_key` | TEXT | no |  |  |
+| `repo_slug` | TEXT | no |  |  |
+| `state` | TEXT | no |  |  |
+| `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+
+Indexes:
+
+- `pr_events_pr_idx` (`pr_row_id`, `id`)
+- `pr_events_team_idx` (`team_slug`, `created_at`)
+
+Checks:
+
+- `CHECK (state IN ('opening', 'open', 'declined', 'merged', 'deleted'))`
 
 ## prs
 
@@ -343,6 +419,17 @@ erDiagram
         TEXT outcome
         INTEGER scan_id
     }
+    fetches {
+        INTEGER id PK
+        TEXT team_slug
+        TEXT project_key
+        TEXT repo_slug
+        INTEGER scan_id
+        TEXT outcome
+        INTEGER duration_ms
+        INTEGER size_bytes
+        TEXT created_at
+    }
     findings {
         INTEGER id PK
         INTEGER scan_id
@@ -373,6 +460,14 @@ erDiagram
         TEXT created_at
         INTEGER comment_failures
     }
+    forge_errors {
+        INTEGER id PK
+        TEXT team_slug
+        INTEGER scan_id
+        TEXT method
+        INTEGER status
+        TEXT created_at
+    }
     mutes {
         INTEGER id PK
         TEXT team_slug
@@ -392,6 +487,15 @@ erDiagram
         TEXT repo_slug PK
         INTEGER pr_id PK
         INTEGER root_comment_id PK
+        TEXT created_at
+    }
+    pr_events {
+        INTEGER id PK
+        INTEGER pr_row_id
+        TEXT team_slug
+        TEXT project_key
+        TEXT repo_slug
+        TEXT state
         TEXT created_at
     }
     prs {

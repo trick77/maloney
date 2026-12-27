@@ -179,7 +179,7 @@ func TestDayRepos(t *testing.T) {
 			t.Fatal(err)
 		}
 		if p.opened {
-			if err := SetPROpened(ctx, db, row, int(row)); err != nil {
+			if err := SetPROpened(ctx, db, row, int(row), p.at); err != nil {
 				t.Fatal(err)
 			}
 		}

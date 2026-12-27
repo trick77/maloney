@@ -154,7 +154,7 @@ func seed(t *testing.T, db *sql.DB, team, project, repo string) (finding, prRow 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetPROpened(ctx, db, row, testPRID); err != nil {
+	if err := store.SetPROpened(ctx, db, row, testPRID, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MarkReported(ctx, db, ids[0], row, findingComment, t0); err != nil {

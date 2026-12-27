@@ -353,7 +353,7 @@ func (e *env) declinedPR(head string) int64 {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := store.SetPROpened(e.t.Context(), e.db, id, 7); err != nil {
+	if err := store.SetPROpened(e.t.Context(), e.db, id, 7, time.Now()); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := store.SetPRState(e.t.Context(), e.db, id, store.PRDeclined, time.Now()); err != nil {

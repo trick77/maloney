@@ -253,6 +253,8 @@ func TestPurgeScans(t *testing.T) {
 				VALUES (?, ?, ?, 'a.go', '[]', ?4, 1, 1, 'x')`,
 			`INSERT INTO prs (team_slug, project_key, repo_slug, branch, commit_id, state) VALUES (?, ?, ?, 'b', 'c', 'merged')`,
 			`INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id) VALUES (?, ?, ?, 1, ?4)`,
+			`INSERT INTO pr_events (team_slug, project_key, repo_slug, pr_row_id, state) VALUES (?, ?, ?, 1, 'merged')`,
+			`INSERT INTO fetches (team_slug, project_key, repo_slug, outcome, duration_ms) VALUES (?, ?, ?, 'ok', 1)`,
 			`INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome) VALUES (?, ?, ?, '2026-12-14', 'scan', 'ok')`,
 		} {
 			args := []any{team, project, repo}

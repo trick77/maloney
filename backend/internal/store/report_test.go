@@ -32,10 +32,10 @@ func TestPRLifecycle(t *testing.T) {
 	if err != nil || p == nil || p.ID != row || p.State != PROpening || p.PRID != nil || !p.CreatedAt.Equal(t0) {
 		t.Fatalf("opening = %+v, %v", p, err)
 	}
-	if err := SetPROpened(ctx, db, row, 17); err != nil {
+	if err := SetPROpened(ctx, db, row, 17, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPROpened(ctx, db, row, 18); !errors.Is(err, ErrNotFound) {
+	if err := SetPROpened(ctx, db, row, 18, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("opening twice: %v", err)
 	}
 	p, err = PRByForgeID(ctx, db, "a", "P", "r", 17)
@@ -91,6 +91,70 @@ func TestPRLifecycle(t *testing.T) {
 	}
 }
 
+// prEvents are the PR row's events in order, their IDs left 0.
+func prEvents(t *testing.T, db *sql.DB, prRowID int64) []PREvent {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `
+		SELECT pr_row_id, team_slug, project_key, repo_slug, state, created_at
+		FROM pr_events WHERE pr_row_id = ? ORDER BY id`, prRowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PREvent
+	for rows.Next() {
+		var e PREvent
+		var created string
+		if err := rows.Scan(&e.PRRowID, &e.TeamSlug, &e.Project, &e.Repo, &e.State, &created); err != nil {
+			t.Fatal(err)
+		}
+		if e.CreatedAt, err = parseTime("created_at", created); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Every change of a PR's state is one event at its time; setting the state
+// the row is in already, or a refused change, is none.
+func TestPREvents(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	row, err := InsertPR(ctx, db, newPR("a"), at(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, row, 17, at(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, row, 18, at(2)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("opening twice: %v", err)
+	}
+	for _, s := range []struct {
+		state string
+		at    time.Time
+	}{
+		{PROpen, at(3)}, {PRDeclined, at(4)}, {PRDeclined, at(5)}, {PROpen, at(6)}, {PRMerged, at(7)}, {PRMerged, at(8)},
+	} {
+		if err := SetPRState(ctx, db, row, s.state, s.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := func(state string, at time.Time) PREvent {
+		return PREvent{PRRowID: row, TeamSlug: "a", Project: "P", Repo: "r", State: state, CreatedAt: at}
+	}
+	want := []PREvent{event(PROpening, at(0)), event(PROpen, at(1)), event(PRDeclined, at(4)), event(PROpen, at(6)),
+		event(PRMerged, at(7))}
+	if got := prEvents(t, db, row); !slices.Equal(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+}
+
 // reportFixture stores a scan with two critical findings and one not
 // critical, judged.
 func reportFixture(t *testing.T) (db *sql.DB, scanID int64, critical []int64) {
@@ -138,7 +202,7 @@ func TestReportAndMute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPROpened(ctx, db, row, 17); err != nil {
+	if err := SetPROpened(ctx, sqlDB, row, 17, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := MarkReported(ctx, db, crit[0], row, 501, t0.Add(time.Minute)); err != nil {
@@ -217,7 +281,7 @@ func TestInsertMutesCoversEveryFindingOfAComment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SetPROpened(ctx, db, row, 17); err != nil {
+	if err := SetPROpened(ctx, db, row, 17, t0); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range crit {

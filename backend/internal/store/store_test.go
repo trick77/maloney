@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/schemadoc"
@@ -140,6 +142,47 @@ func TestMigrateCommentFailures(t *testing.T) {
 	}
 }
 
+// A database before 0004 takes it: the PRs in it get the events prs still
+// knows.
+func TestMigrateStats(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	before := fstest.MapFS{}
+	for _, name := range []string{"0001_init.sql", "0002_chunks_scanned.sql", "0003_comment_failures.sql"} {
+		body, err := migrationsFS.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[name] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO prs (id, team_slug, project_key, repo_slug, branch, commit_id, pr_id, state, created_at, closed_at) VALUES
+		(1, 'a', 'P', 'r1', 'b', 'c', NULL, 'opening', '2026-12-14T02:00:00Z', NULL),
+		(2, 'a', 'P', 'r2', 'b', 'c', 17, 'open', '2026-12-14T03:00:00Z', NULL),
+		(3, 'b', 'Q', 'r3', 'b', 'c', 18, 'declined', '2026-12-14T04:00:00Z', '2026-12-14T05:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate over 0003: %v", err)
+	}
+	for id, want := range map[int64][]PREvent{
+		1: {{PRRowID: 1, TeamSlug: "a", Project: "P", Repo: "r1", State: PROpening, CreatedAt: t0}},
+		2: {{PRRowID: 2, TeamSlug: "a", Project: "P", Repo: "r2", State: PROpen, CreatedAt: t0.Add(time.Hour)}},
+		3: {{PRRowID: 3, TeamSlug: "b", Project: "Q", Repo: "r3", State: PROpen, CreatedAt: t0.Add(2 * time.Hour)},
+			{PRRowID: 3, TeamSlug: "b", Project: "Q", Repo: "r3", State: PRDeclined, CreatedAt: t0.Add(3 * time.Hour)}},
+	} {
+		if got := prEvents(t, db, id); !slices.Equal(got, want) {
+			t.Errorf("events of pr row %d = %+v, want %+v", id, got, want)
+		}
+	}
+}
+
 func TestOpenFailsOnUnwritablePath(t *testing.T) {
 	if _, err := Open(filepath.Join(t.TempDir(), "missing", "dir", "test.db")); err == nil {
 		t.Error("Open in a missing directory succeeded")
@@ -264,6 +307,26 @@ func TestSchemaConstraints(t *testing.T) {
 		VALUES ('a', 'P', 'r', 1, 10)`)
 	mustFail("second notice in a thread", `INSERT INTO notices (team_slug, project_key, repo_slug, pr_id, root_comment_id)
 		VALUES ('a', 'P', 'r', 1, 10)`)
+
+	insertEvent := `INSERT INTO pr_events (pr_row_id, team_slug, project_key, repo_slug, state) VALUES (1, 'a', 'P', 'r', ?)`
+	for _, state := range []string{PROpening, PROpen, PRDeclined, PRMerged, PRDeleted} {
+		mustExec(insertEvent, state)
+	}
+	mustFail("unknown pr event state", insertEvent, "reopened")
+
+	insertFetch := `INSERT INTO fetches (team_slug, project_key, repo_slug, outcome, duration_ms, size_bytes)
+		VALUES ('a', 'P', 'r', ?, ?, ?)`
+	for _, outcome := range []string{FetchOK, FetchTooLarge, FetchFailed} {
+		mustExec(insertFetch, outcome, 0, nil)
+	}
+	mustFail("unknown fetch outcome", insertFetch, "maybe", 0, nil)
+	mustFail("negative duration_ms", insertFetch, FetchOK, -1, nil)
+	mustFail("NULL duration_ms", insertFetch, FetchOK, nil, nil)
+	mustFail("negative size_bytes", insertFetch, FetchOK, 0, -1)
+
+	insertForgeError := `INSERT INTO forge_errors (team_slug, method, status) VALUES ('a', 'GET', ?)`
+	mustExec(insertForgeError, 0)
+	mustFail("negative forge error status", insertForgeError, -1)
 
 	insertClaim := `INSERT INTO claims (team_slug, server, project_key, repo_slug, claimed_by) VALUES (?, ?, ?, ?, 'x')`
 	mustExec(insertClaim, "a", "https://bb", "PAY", "")

@@ -1,7 +1,8 @@
 // Package status is the read-only status page: per team its configuration,
 // its scan days (budget and cost) and its repositories' last scan, findings
-// counted by status. Server-rendered from one embedded template, fonts and
-// icon embedded too: the page makes no request off this host and runs no
+// counted by status. Beside it three statistics tabs over the last days:
+// findings, cost, operations. Server-rendered from embedded templates, fonts
+// and icon embedded too: no page makes a request off this host or runs a
 // script.
 //
 // It shows figures, states and references only: never a finding's text, a
@@ -33,9 +34,12 @@ import (
 
 // Route patterns, for mounting on the service's mux.
 const (
-	RoutePage = "GET /{$}"
-	RouteFont = "GET /fonts/{name}"
-	RouteIcon = "GET /icon.svg"
+	RoutePage       = "GET /{$}"
+	RouteFindings   = "GET /findings"
+	RouteCost       = "GET /cost"
+	RouteOperations = "GET /operations"
+	RouteFont       = "GET /fonts/{name}"
+	RouteIcon       = "GET /icon.svg"
 )
 
 // DayLimit is how many scan days a team shows.
@@ -56,10 +60,13 @@ type Deps struct {
 	// latest scan day made); one without a scan shows as not scanned yet.
 	// Nil shows the scanned repos only.
 	Repos func(team string) []store.RepoRef
+	// Rates is a model profile's list rate, false when none is known. Nil is
+	// the vendors' rates as llmwire embeds them.
+	Rates func(profile string) (ListRate, bool)
 }
 
-//go:embed page.html
-var pageHTML string
+//go:embed page.html findings.html cost.html operations.html
+var pageHTML embed.FS
 
 //go:embed page.css
 var pageCSS string
@@ -90,7 +97,7 @@ var iconVersion = func() string {
 	return hex.EncodeToString(h[:5])
 }()
 
-// css is the page's one inline style, allowed by its hash in CSP: no
+// css is the one inline style all tabs share, allowed by its hash in CSP: no
 // 'unsafe-inline', no style attribute anywhere, no script.
 var css = strings.ReplaceAll(pageCSS, "@v@", fontVersion)
 
@@ -102,13 +109,18 @@ var CSP = func() string {
 		"font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 }()
 
-var page = template.Must(template.New("page").Parse(pageHTML))
+// pages holds a template per tab, by file name; page.html defines what they
+// share.
+var pages = template.Must(template.ParseFS(pageHTML, "*.html"))
 
-// Routes serves the page, its fonts and its icon under the Route* patterns,
-// with kit's security headers and CSP.
+// Routes serves the tabs, their fonts and their icon under the Route*
+// patterns, with kit's security headers and CSP.
 func Routes(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(RoutePage, d.page)
+	mux.HandleFunc(RouteFindings, statsPage(d, "findings", findingsOf))
+	mux.HandleFunc(RouteCost, statsPage(d, "cost", costOf))
+	mux.HandleFunc(RouteOperations, statsPage(d, "operations", operationsOf))
 	mux.HandleFunc(RouteFont, serveFont)
 	mux.HandleFunc(RouteIcon, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
@@ -135,8 +147,13 @@ func (d Deps) page(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err, "status unavailable")
 		return
 	}
+	render(w, r, "page.html", v)
+}
+
+// render answers with the named template on v, whole or not at all.
+func render(w http.ResponseWriter, r *http.Request, name string, v any) {
 	var buf bytes.Buffer
-	if err := page.Execute(&buf, v); err != nil {
+	if err := pages.ExecuteTemplate(&buf, name, v); err != nil {
 		httpx.ServerError(w, r, err, "status unavailable")
 		return
 	}
@@ -149,18 +166,32 @@ func (d Deps) page(w http.ResponseWriter, r *http.Request) {
 //
 // Every string is worked out here, so the template only prints.
 
-type pageView struct {
+// frame is what every tab shows around its teams.
+type frame struct {
 	CSS         template.CSS
 	IconVersion string
+	Title       string
 	Version     string
 	NextDay     cell
 	MaxCalls    int
 	MaxRepos    int
 	MaxUSD      string
-	DayLimit    int
-	Teams       []teamView
+	Tabs        []tabView
 	Rendered    string
 	Zone        string
+}
+
+// tabView is a link of the tab bar, relative: the pages may be served under
+// a path prefix.
+type tabView struct {
+	Label, Href string
+	Current     bool
+}
+
+type pageView struct {
+	frame
+	DayLimit int
+	Teams    []teamView
 }
 
 // cell is a piece of text with its CSS class and tooltip.
@@ -216,20 +247,41 @@ type prView struct {
 	Text, URL string
 }
 
-func (d Deps) view(ctx context.Context) (*pageView, error) {
-	now := d.Now()
-	v := &pageView{
+// tabs are the views in the bar's order; the status page is the directory
+// itself.
+var tabs = []struct{ name, label, href string }{
+	{"status", "Status", "./"},
+	{"findings", "Findings", "findings"},
+	{"cost", "Cost", "cost"},
+	{"operations", "Operations", "operations"},
+}
+
+// frame is the named tab's frame at now.
+func (d Deps) frame(name string, now time.Time) frame {
+	f := frame{
 		CSS:         template.CSS(css), //nolint:gosec // G203: our own embedded stylesheet, no input in it
 		IconVersion: iconVersion,
+		Title:       "maloney",
 		Version:     d.Version,
 		NextDay:     nextDay(d.Scan, now),
 		MaxCalls:    d.Scan.MaxCallsPerDay,
 		MaxRepos:    d.Scan.MaxReposPerDay,
 		MaxUSD:      usd(d.Scan.MaxNanoUSDPerDay),
-		DayLimit:    DayLimit,
 		Rendered:    abs(now),
 		Zone:        now.Format("MST"),
 	}
+	for i, t := range tabs {
+		f.Tabs = append(f.Tabs, tabView{Label: t.label, Href: t.href, Current: t.name == name})
+		if i > 0 && t.name == name {
+			f.Title = t.label + "\u2002·\u2002maloney"
+		}
+	}
+	return f
+}
+
+func (d Deps) view(ctx context.Context) (*pageView, error) {
+	now := d.Now()
+	v := &pageView{frame: d.frame("status", now), DayLimit: DayLimit}
 	for _, t := range d.Teams {
 		tv := teamView{Slug: t.Slug, Model: t.Model, Language: language(t.Language), Scanning: t.SecurityScan}
 		days, err := store.TeamDays(ctx, d.DB, t.Slug, DayLimit)

@@ -112,3 +112,138 @@ progress::-moz-progress-bar { background: var(--blue); border-radius: 3px; }
   table.repos tbody tr:hover td { background: transparent; }
   progress { width: 100%; max-width: 180px; }
 }
+
+.tabs { display: flex; gap: 22px; margin: 4px 0 0; border-bottom: 1px solid var(--border-soft); overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs a { flex: none; padding: 10px 2px 8px; font-size: 14px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.tabs a:hover, .tabs a:focus-visible { color: var(--ink); text-decoration: none; }
+.tabs a:focus-visible { outline-offset: -2px; }
+.tabs a[aria-current="page"] { color: var(--ink); font-weight: 500; border-bottom-color: var(--ink-dim); }
+.period { margin: 14px 0 -12px; color: var(--muted); font-size: 13px; }
+
+/* Statistics. A number is a tile, a ratio a meter, a whole a thin segmented bar over its figure list, a
+   ranking bars on one baseline, a series over days columns. Every value also stands as text beside its
+   mark. Series colours (--s1..--s4, fixed order) are for marks only, text stays in the ink tokens. */
+:root { --s1: #9887ef; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s1-track: #34277d;
+  --gap: #1b1b1a; --grid: #2a2a28; --axis: #474743; }
+.thin { margin: 0; color: var(--muted); font-size: 13px; }
+.na { color: var(--muted); }
+.blocks { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; }
+.blk { display: flex; flex-direction: column; min-width: 0; }
+.blk > .panel { flex: 1 1 auto; }
+.stat { padding: 16px 18px; display: flex; flex-direction: column; gap: 16px; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px 52px; }
+.split > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cap { margin: 0; font-size: 13px; color: var(--muted); }
+.cap + .kv, .cap + .rank { margin-top: 10px; }
+.split .cap + .kv { margin-top: 0; }
+
+/* Tiles: value on top so a row's values share one line, label below, note last. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 14px 20px; margin: 0; }
+.tile { display: flex; flex-direction: column; min-width: 0; }
+.tile dt { order: 2; font-size: 12.5px; line-height: 1.35; color: var(--ink-dim); overflow-wrap: normal; }
+.tile dd { margin: 0; }
+.tile .v { order: 1; font: 600 22px/1.3 var(--sans); color: var(--ink); white-space: nowrap; }
+.tile .v .of { font-size: 14px; font-weight: 400; }
+.tile .n { order: 3; font-size: 12.5px; line-height: 1.35; color: var(--muted); overflow-wrap: normal; }
+.tile .m { order: 2; padding: 5px 0 2px; }
+.tile.na .v { color: var(--muted); font-weight: 400; }
+
+ul.rank, ul.kv, ol.daylist { list-style: none; margin: 0; padding: 0; }
+.rank { display: grid; grid-template-columns: max-content minmax(40px, 1fr) max-content; gap: 8px 12px; align-items: center; font-size: 13px; }
+.rank li { display: contents; }
+.rank .l, .rank .l.code { color: var(--ink-dim); }
+.rank b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.rank b .of { display: inline-block; min-width: 4em; font-weight: 400; font-size: 12.5px; }
+.rank .zero .l, .rank .zero b { color: var(--muted); }
+svg.hb { display: block; width: 100%; height: 12px; overflow: hidden; }
+.hb rect { fill: var(--s1); }
+
+/* The lines are the surface-coloured gap between the pieces. */
+svg.seg { display: block; width: 100%; height: 8px; border-radius: 4px; overflow: hidden; }
+.seg line { stroke: var(--gap); stroke-width: 2; }
+rect.k1 { fill: var(--s1); } rect.k2 { fill: var(--s2); } rect.k3 { fill: var(--s3); } rect.k4 { fill: var(--s4); }
+
+/* One ratio; the track is a darker step of the fill's own hue. */
+svg.meter { display: block; width: 100%; max-width: 220px; height: 8px; border-radius: 4px; overflow: hidden; }
+.meter .trk { fill: var(--s1-track); }
+.meter .fill { fill: var(--s1); }
+
+.kv li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border-soft); font-size: 13px; }
+.kv li:first-child { border-top: 0; padding-top: 0; }
+.kv li:last-child { padding-bottom: 0; }
+.kv .l { color: var(--muted); }
+.kv b { font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.kv b .of { display: inline-block; min-width: 4em; margin-left: 8px; font-weight: 400; }
+.sw::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; }
+.sw.k1::before { background: var(--s1); } .sw.k2::before { background: var(--s2); }
+.sw.k3::before { background: var(--s3); } .sw.k4::before { background: var(--s4); }
+
+/* A column per calendar day: ticks left, plot, dates below. */
+.chart { display: grid; grid-template-columns: 2.8em minmax(0, 1fr); gap: 6px 8px; max-width: 720px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart text { fill: var(--muted); font: 11.5px var(--sans); }
+svg.cols, svg.y { display: block; width: 100%; height: 150px; }
+svg.y { overflow: visible; }
+svg.cols { overflow: hidden; border-bottom: 1px solid var(--axis); }
+.cols .grid { stroke: var(--grid); stroke-width: 1; }
+.cols .ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.cols .bar { fill: var(--s1); }
+.cols .hit { fill: transparent; }
+/* A day over the limit stands behind the label: the halo keeps it legible. */
+.cols text { fill: var(--ink-dim); paint-order: stroke; stroke: var(--gap); stroke-width: 4px; stroke-linejoin: round; }
+.chart .x { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; }
+
+details.tv { font-size: 13px; }
+details.tv summary { width: max-content; max-width: 100%; color: var(--muted); cursor: pointer; }
+details.tv summary:hover, details.tv summary:focus-visible { color: var(--ink); }
+details.tv summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 3px; }
+.daylist { columns: 120px 6; column-gap: 28px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.daylist li { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; break-inside: avoid; text-align: right; }
+.daylist .l { color: var(--muted); }
+.un { display: block; font-size: 11.5px; line-height: 1.3; color: var(--muted); }
+
+table.rates th { vertical-align: bottom; letter-spacing: .08em; }
+table.rates th.grp { padding-bottom: 5px; border-bottom-color: var(--border-soft); }
+table.rates thead tr + tr th { padding-top: 5px; }
+table.rates .code { color: var(--ink-dim); }
+
+table.costs th.share { width: 38%; padding-left: 40px; }
+table.costs td:last-child { padding-left: 40px; }
+.shr { display: flex; align-items: center; gap: 12px; }
+.shr svg.meter { flex: 1 1 auto; min-width: 48px; max-width: 240px; }
+.shr b { flex: none; min-width: 3.6em; text-align: right; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+@media (min-width: 761px) {
+  .blocks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .blk.full { grid-column: 1 / -1; }
+  .split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .tabs { gap: 18px; }
+  .stat { padding: 14px; }
+  svg.cols, svg.y { height: 120px; }
+  table.repos td.num { text-align: left; }
+  table.costs td:last-child { padding-left: 14px; }
+  .shr svg.meter { max-width: 150px; }
+  .shr b { min-width: 0; }
+}
+/* By model on a narrow screen: a group per model, each cell a labelled line. */
+@media (max-width: 1019px) {
+  table.rates, table.rates tbody { display: block; width: 100%; }
+  table.rates thead { display: none; }
+  table.rates tr { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 52px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+  table.rates tr:last-child { border-bottom: 0; }
+  table.rates td, table.rates tr:last-child td { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 0; border: 0; border-top: 1px solid var(--border-soft); white-space: normal; font-size: 13px; }
+  table.rates td::before { content: attr(data-label); color: var(--muted); text-align: left; }
+  table.rates td.model, table.rates tr:last-child td.model { display: block; grid-column: 1 / -1; padding: 0 0 6px; border-top: 0; }
+  table.rates td.model::before { content: none; }
+  table.rates tr td.model + td { border-top: 0; }
+  table.rates tbody tr:hover td { background: transparent; }
+}
+@media (min-width: 761px) and (max-width: 1019px) {
+  table.rates tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  table.rates tr td.model + td + td { border-top: 0; }
+}
+@media (max-width: 760px) {
+  table.rates tr { padding: 12px 14px; }
+}

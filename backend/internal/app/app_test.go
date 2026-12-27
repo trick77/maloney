@@ -132,11 +132,14 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 func TestRoutes(t *testing.T) {
 	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
 	for path, want := range map[string]int{
-		"/":         http.StatusOK,
-		"/icon.svg": http.StatusOK,
-		"/healthz":  http.StatusOK,
-		"/readyz":   http.StatusOK,
-		"/nope":     http.StatusNotFound,
+		"/":           http.StatusOK,
+		"/findings":   http.StatusOK,
+		"/cost":       http.StatusOK,
+		"/operations": http.StatusOK,
+		"/icon.svg":   http.StatusOK,
+		"/healthz":    http.StatusOK,
+		"/readyz":     http.StatusOK,
+		"/nope":       http.StatusNotFound,
 	} {
 		if got := call(a.Handler, http.MethodGet, path); got != want {
 			t.Errorf("GET %s = %d, want %d", path, got, want)

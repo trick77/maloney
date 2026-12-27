@@ -67,13 +67,50 @@ func (s seeder) day(team, day string, claimed time.Time, outcome string, finishe
 	}
 }
 
+// stamp sets a row's created_at, which the schema defaults to the wall clock.
+func (s seeder) stamp(table string, id int64, at time.Time) {
+	s.t.Helper()
+	//nolint:gosec // G202: the table is the caller's literal
+	_, err := s.db.ExecContext(s.t.Context(), `UPDATE `+table+` SET created_at = ? WHERE id = ?`,
+		at.UTC().Format("2006-01-02T15:04:05Z"), id)
+	s.must(err)
+}
+
 // call records a call of kind on day; nano nil is unpriced.
 func (s seeder) call(team, day, kind string, nano *int64) {
 	s.t.Helper()
-	site := store.CallSite{TeamSlug: team, Project: "P", Repo: "r", Day: day, Kind: kind}
-	cost := llm.CallCost{Answered: true, Profile: "m", NanoUSD: nano}
-	_, err := store.InsertCall(s.t.Context(), s.db, store.CallOf(site, llm.OutcomeOK, cost))
+	at, err := time.Parse(time.DateOnly, day)
 	s.must(err)
+	s.callAt(at, callSpec{team: team, project: "P", repo: "r", day: day, kind: kind, profile: "m", nano: nano})
+}
+
+// callSpec is a model call: tokens are uncached input, cache read, cache
+// write, output and reasoning; profile "" is a call that never answered.
+type callSpec struct {
+	team, project, repo, day, kind, profile string
+	scan                                    int64
+	round                                   int
+	outcome                                 llm.Outcome
+	nano                                    *int64
+	tokens                                  [5]int64
+	took                                    time.Duration
+}
+
+func (s seeder) callAt(at time.Time, c callSpec) {
+	s.t.Helper()
+	site := store.CallSite{TeamSlug: c.team, Project: c.project, Repo: c.repo, Day: c.day, Kind: c.kind, Round: c.round}
+	if c.scan != 0 {
+		site.ScanID = &c.scan
+	}
+	cost := llm.CallCost{Answered: c.profile != "", Profile: c.profile, NanoUSD: c.nano, Total: c.took}
+	if c.tokens != [5]int64{} {
+		in := c.tokens[0] + c.tokens[1] + c.tokens[2]
+		cost.InputTokens, cost.InputUncachedTokens, cost.CacheReadTokens = &in, &c.tokens[0], &c.tokens[1]
+		cost.CacheWriteTokens, cost.OutputTokens, cost.ReasoningTokens = &c.tokens[2], &c.tokens[3], &c.tokens[4]
+	}
+	id, err := store.InsertCall(s.t.Context(), s.db, store.CallOf(site, c.outcome, cost))
+	s.must(err)
+	s.stamp("calls", id, at)
 }
 
 func newScan(team, project, repo, commit string, total int) store.NewScan {
@@ -108,6 +145,29 @@ func (s seeder) running(team, project, repo, commit string, total, scanned, skip
 	return id
 }
 
+// completed is a scan completed over total files, skipped of them unread;
+// reason store.EndChunkLimit or "".
+func (s seeder) completed(team, project, repo, reason string, total, skipped int, finished time.Time) int64 {
+	s.t.Helper()
+	id, err := store.InsertScan(s.t.Context(), s.db, newScan(team, project, repo, "0123456789abcdef", total), finished.Add(-time.Hour))
+	s.must(err)
+	s.must(store.AdvanceCursor(s.t.Context(), s.db, id,
+		store.Advance{Done: true, Scanned: total - skipped, Skipped: skipped}, finished))
+	s.must(store.EndScan(s.t.Context(), s.db, id, store.ScanCompleted, reason, finished))
+	return id
+}
+
+func (s seeder) fetch(team, repo, outcome string, took time.Duration, size *int64, at time.Time) {
+	s.t.Helper()
+	s.must(store.InsertFetch(s.t.Context(), s.db, store.Fetch{TeamSlug: team, Project: "P", Repo: repo, Outcome: outcome,
+		Duration: took, SizeBytes: size}, at))
+}
+
+func (s seeder) forgeError(team string, at time.Time) {
+	s.t.Helper()
+	s.must(store.InsertForgeError(s.t.Context(), s.db, store.ForgeError{TeamSlug: team, Method: "GET", Status: 502}, at))
+}
+
 func (s seeder) tooLarge(team, project, repo string, at time.Time) {
 	s.t.Helper()
 	_, err := store.InsertTooLargeScan(s.t.Context(), s.db, newScan(team, project, repo, "0123456789abcdef", 0), at)
@@ -127,6 +187,42 @@ func (s seeder) findings(scanID int64, team, project, repo, status string, n int
 	}
 	_, err := store.InsertFindings(s.t.Context(), s.db, rows)
 	s.must(err)
+}
+
+// reported writes n findings of category in status, created at and posted in
+// a report PR at reported (zero: never).
+func (s seeder) reported(team, project, repo, category, status string, n int, at, reported time.Time) {
+	s.t.Helper()
+	for range n {
+		f := store.Finding{ScanID: 1, TeamSlug: team, Project: project, Repo: repo, Day: at.Format(time.DateOnly),
+			File: markFile, Line: 1, EndLine: 1, Category: category, Headline: markHeadline, Explanation: markExplain,
+			Attack: markAttack, Evidence: []string{markEvidence}, EvidenceHashes: []string{"x"}, Fingerprint: "fp", Status: status}
+		if !reported.IsZero() {
+			f.ReportedAt = &reported
+		}
+		ids, err := store.InsertFindings(s.t.Context(), s.db, []store.Finding{f})
+		s.must(err)
+		s.stamp("findings", ids[0], at)
+	}
+}
+
+// prStep is a state a report PR moved to.
+type prStep struct {
+	state string
+	at    time.Time
+}
+
+// prRun opens the repo's report PR prID at opened and takes it through the
+// steps.
+func (s seeder) prRun(team, project, repo string, prID int, opened time.Time, steps ...prStep) {
+	s.t.Helper()
+	id, err := store.InsertPR(s.t.Context(), s.db, store.NewPR{TeamSlug: team, Project: project, Repo: repo,
+		Branch: "maloney/security-scan", CommitID: "c"}, opened)
+	s.must(err)
+	s.must(store.SetPROpened(s.t.Context(), s.db, id, prID, opened))
+	for _, st := range steps {
+		s.must(store.SetPRState(s.t.Context(), s.db, id, st.state, st.at))
+	}
 }
 
 // pr opens the repo's report PR; prID 0 leaves it opening.

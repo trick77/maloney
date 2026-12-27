@@ -12,6 +12,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -31,8 +32,16 @@ func TestPreview(t *testing.T) {
 		Teams: []*config.Team{
 			{Slug: "payments", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
 				Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
-			{Slug: "search", Model: "claude-sonnet", Language: config.DE,
+			{Slug: "search", Model: "mimo-v2.6-pro", Language: config.DE, SecurityScan: true,
 				Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
+			{Slug: "mobile", Model: "gpt-5.5", Language: config.EN, Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
+		},
+		Repos: func(team string) []store.RepoRef {
+			if team != "search" {
+				return nil
+			}
+			return []store.RepoRef{{Project: "SRCH", Repo: "indexer"}, {Project: "SRCH", Repo: "query-api"},
+				{Project: "SRCH", Repo: "synonyms"}}
 		},
 		Disabled: map[string]string{
 			"platform": "bitbucket.token_env: environment variable PLATFORM_BITBUCKET_TOKEN is not set; " +
@@ -50,7 +59,8 @@ func TestPreview(t *testing.T) {
 	}
 }
 
-// seedPreview is a week of scan days and repos in every state for payments.
+// seedPreview is a full period with a model switch and repos in every state
+// for payments, three thin days for search, nothing for mobile.
 func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s := seeder{t: t, db: d.DB}
 	const team = "payments"
@@ -61,23 +71,73 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	label := func(back int) string { return dayStart(back).Format(time.DateOnly) }
 	outcomes := []string{"", store.DayBudgetSpent, store.DayRepoLimit, store.DayNothingToScan, store.DayBudgetSpent,
 		store.DayFailed, store.DayBudgetSpent, store.DayCostLimit}
+	repos := []string{"payment-api", "card-gateway", "checkout-web", "fraud-rules", "refunds", "ledger"}
+	spend := func(back int, kind string, round int, cost *int64) {
+		c := callSpec{team: team, project: "PAY", repo: repos[back%len(repos)], day: label(back), kind: kind, round: round,
+			profile: "gpt-5.5", nano: cost, tokens: [5]int64{210_000, 520_000, 60_000, 41_000, 17_000},
+			took: time.Duration(9+back*7%60) * time.Second}
+		if back > 18 {
+			c.profile = "house-model-3"
+		}
+		s.callAt(dayStart(back).Add(time.Hour), c)
+	}
 	for back, o := range outcomes {
 		s.day(team, label(back), dayStart(back), o, dayStart(back).Add(95*time.Minute))
 		if o == store.DayCostLimit {
-			s.call(team, label(back), store.CallProfile, nano(0.42))
-			s.call(team, label(back), store.CallScan, nano(2.71))
-			s.call(team, label(back), store.CallJudge, nano(0.38))
+			spend(back, store.CallProfile, 0, nano(0.42))
+			spend(back, store.CallScan, 0, nano(2.71))
+			spend(back, store.CallJudge, 1, nano(0.38))
 		}
 		if o == store.DayBudgetSpent {
-			s.call(team, label(back), store.CallProfile, nano(0.21))
-			s.call(team, label(back), store.CallScan, nano(1.84))
-			s.call(team, label(back), store.CallScan, nano(2.07))
-			s.call(team, label(back), store.CallJudge, nano(0.33))
+			spend(back, store.CallProfile, 0, nano(0.21))
+			spend(back, store.CallScan, 0, nano(1.04))
+			spend(back, store.CallScan, 0, nano(1.07))
+			spend(back, store.CallJudge, 1, nano(0.33))
 			if back == 4 {
-				s.call(team, label(back), store.CallJudge, nil)
+				spend(back, store.CallJudge, 2, nil)
 			}
 		}
 	}
+	for back := len(outcomes); back < PeriodDays; back++ {
+		if back == 15 || back == 16 {
+			continue
+		}
+		s.day(team, label(back), dayStart(back), store.DayBudgetSpent, dayStart(back).Add(95*time.Minute))
+		spend(back, store.CallScan, 0, nano(0.9+float64(back*7%11)/10))
+		spend(back, store.CallJudge, 1, nano(0.2+float64(back%4)/10))
+	}
+	for i, o := range []llm.Outcome{llm.OutcomeTimedOut, llm.OutcomeTimedOut, llm.OutcomeTimedOut, llm.OutcomeUnparseable,
+		llm.OutcomeUnparseable, llm.OutcomeRateLimited} {
+		s.callAt(dayStart(i+8), callSpec{team: team, project: "PAY", repo: "ledger", day: label(i + 8), kind: store.CallScan, outcome: o,
+			took: 3 * time.Minute})
+	}
+	for i := range 34 {
+		mb := int64(12+i*9) << 20
+		s.fetch(team, repos[i%len(repos)], store.FetchOK, time.Duration(1200+i*i*35)*time.Millisecond, &mb, dayStart(i%PeriodDays))
+	}
+	s.fetch(team, "warehouse-monorepo", store.FetchTooLarge, 192*time.Second, nil, dayStart(2))
+	s.fetch(team, "ledger", store.FetchFailed, 30*time.Second, nil, dayStart(5))
+	for i := range 3 {
+		s.forgeError(team, dayStart(i*4))
+	}
+	for i, c := range []string{"hardcoded_secret", "injection", "auth_bypass", "ssrf", "unsafe_deserialization", "xss", "path_traversal"} {
+		s.reported(team, "PAY", "card-gateway", c, store.FindingCritical, 8-i, dayStart(9), dayStart(8))
+	}
+	s.reported(team, "PAY", "card-gateway", "xss", store.FindingMuted, 4, dayStart(9), dayStart(8))
+	s.reported(team, "PAY", "card-gateway", "xss", store.FindingRepeat, 61, dayStart(9), time.Time{})
+	s.reported(team, "PAY", "card-gateway", "xss", store.FindingDroppedValidation, 44, dayStart(9), time.Time{})
+	s.prRun(team, "PAY", "card-gateway", 1201, dayStart(20), prStep{store.PRDeclined, dayStart(18)}, prStep{store.PROpen, dayStart(17)},
+		prStep{store.PRMerged, dayStart(12)})
+	s.prRun(team, "PAY", "card-gateway", 1230, dayStart(11), prStep{store.PRMerged, dayStart(9)})
+	s.prRun(team, "PAY", "card-gateway", 1244, dayStart(8), prStep{store.PRMerged, dayStart(7)})
+	s.prRun(team, "PAY", "ledger", 1250, dayStart(7), prStep{store.PRDeclined, dayStart(6)})
+	s.prRun(team, "PAY", "ledger", 1255, dayStart(5))
+	for i, repo := range repos {
+		s.completed(team, "PAY", repo, "", 180+i*40, 20+i*3, dayStart(22-i))
+		s.completed(team, "PAY", repo, "", 180+i*40, 20+i*3, dayStart(14-i))
+	}
+	s.completed(team, "DATA", "warehouse-monorepo", "", 2400, 310, dayStart(13))
+	seedThin(s, dayStart)
 
 	api := s.ended(team, "PAY", "payment-api", "9f3c2a17b4e85d60", store.ScanCompleted, "", dayStart(3), dayStart(1).Add(80*time.Minute))
 	s.findings(api, team, "PAY", "payment-api", store.FindingCritical, 2)
@@ -103,4 +163,35 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	web := s.running(team, "PAY", "checkout-web", "e7d6c5b4a3928170", 214, 61, 9, dayStart(0), now.Add(-12*time.Minute))
 	s.findings(web, team, "PAY", "checkout-web", store.FindingUnjudged, 3)
 	s.findings(web, team, "PAY", "checkout-web", store.FindingCritical, 1)
+	for repo, id := range map[string]int64{"payment-api": api, "card-gateway": gw, "fraud-rules": cut, "checkout-web": web} {
+		s.callAt(dayStart(1), callSpec{team: team, project: "PAY", repo: repo, day: label(1), scan: id, kind: store.CallScan,
+			profile: "gpt-5.5", nano: nano(0.02 * float64(id%7+1)), tokens: [5]int64{12_000, 8_000, 0, 2_000, 0}, took: 14 * time.Second})
+	}
+}
+
+// seedThin is search, onboarded three days ago: every threshold unmet.
+func seedThin(s seeder, dayStart func(back int) time.Time) {
+	const team = "search"
+	for back := 2; back >= 0; back-- {
+		at := dayStart(back)
+		day, outcome := at.Format(time.DateOnly), store.DayBudgetSpent
+		if back == 0 {
+			outcome = ""
+		}
+		s.day(team, day, at, outcome, at.Add(time.Hour))
+		for i, kind := range []string{store.CallProfile, store.CallScan, store.CallScan, store.CallJudge} {
+			c := callSpec{team: team, project: "SRCH", repo: "indexer", day: day, kind: kind, profile: "mimo-v2.6-pro",
+				nano: nano(0.03 * float64(i+1)), tokens: [5]int64{90_000, 30_000, 0, 9_000, 2_000}, took: time.Duration(5+i) * time.Second}
+			if kind == store.CallJudge {
+				c.round = 1
+			}
+			s.callAt(at.Add(time.Hour), c)
+		}
+	}
+	clone := int64(188) << 20
+	s.fetch(team, "indexer", store.FetchOK, 9*time.Second, &clone, dayStart(2))
+	s.completed(team, "SRCH", "indexer", "", 140, 12, dayStart(1).Add(time.Hour))
+	s.reported(team, "SRCH", "indexer", "ssrf", store.FindingCritical, 2, dayStart(1), dayStart(1))
+	s.reported(team, "SRCH", "indexer", "xss", store.FindingJudgedDropped, 5, dayStart(1), time.Time{})
+	s.prRun(team, "SRCH", "indexer", 12, dayStart(1).Add(2*time.Hour))
 }

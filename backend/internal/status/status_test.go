@@ -132,8 +132,8 @@ func TestPage(t *testing.T) {
 			t.Errorf("%s after %s", order[i-1], order[i])
 		}
 	}
-	if n := strings.Count(body, "<a "); n != 1 {
-		t.Errorf("%d links, want the one report PR", n)
+	if n := strings.Count(body, "<a ") - len(tabs); n != 1 {
+		t.Errorf("%d links beside the tabs, want the one report PR", n)
 	}
 }
 
@@ -153,15 +153,24 @@ func TestPRLinkOnGitHub(t *testing.T) {
 func TestPageLeaksNothing(t *testing.T) {
 	d := deps(t, []*config.Team{alpha()}, map[string]string{"off": "webhook_secret_env: environment variable X is empty"})
 	seedAlpha(t, &d)
-	_, body := get(t, Routes(d), "/")
-	for _, m := range []string{markHeadline, markExplain, markAttack, markEvidence, markFile, markCategory, markJudge,
-		markProof, markRelated, markProfile, markToken, markWebhook, markAPIKey, "LEAK"} {
-		if strings.Contains(body, m) {
-			t.Errorf("page carries %s", m)
+	// Enough reported ones for the categories to show, none a known id.
+	seeder{t: t, db: d.DB}.reported("alpha", "PAY", "legacy", markCategory, store.FindingCritical, minReported, t0, t0)
+	for _, tab := range []struct{ path, data string }{
+		{"/", "<b>2</b>critical"},
+		{"/findings", `<span class="l">unknown</span>`},
+		{"/cost", tileOf("Total", "$1.75")},
+		{"/operations", tileOf("Repositories scanned", `1<span class="of"> of 4</span>`)},
+	} {
+		_, body := get(t, Routes(d), tab.path)
+		for _, m := range []string{markHeadline, markExplain, markAttack, markEvidence, markFile, markCategory, markJudge,
+			markProof, markRelated, markProfile, markToken, markWebhook, markAPIKey, "LEAK"} {
+			if strings.Contains(body, m) {
+				t.Errorf("%s carries %s", tab.path, m)
+			}
 		}
-	}
-	if !strings.Contains(body, "<b>2</b>critical") {
-		t.Error("seeded findings not counted: the leak check saw no data")
+		if !strings.Contains(body, tab.data) {
+			t.Errorf("%s lacks %s: the leak check saw no data", tab.path, tab.data)
+		}
 	}
 }
 
@@ -180,12 +189,15 @@ func TestPageLeaksNoPastedSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, body := get(t, Routes(deps(t, []*config.Team{alpha()}, disabled)), "/")
+	h := Routes(deps(t, []*config.Team{alpha()}, disabled))
+	_, body := get(t, h, "/")
 	if !strings.Contains(body, "<h2>pasted</h2>") || !strings.Contains(body, "is not a variable name") {
 		t.Fatalf("page lacks the disabled team and its reason: %s", body)
 	}
-	if strings.Contains(body, "LEAKCHECK") {
-		t.Error("page carries the pasted token")
+	for _, path := range tabPaths {
+		if _, body := get(t, h, path); strings.Contains(body, "LEAKCHECK") {
+			t.Errorf("%s carries the pasted token", path)
+		}
 	}
 }
 
@@ -229,8 +241,25 @@ func TestNoTeams(t *testing.T) {
 
 var styleRE = regexp.MustCompile(`(?s)<style>(.*?)</style>`)
 
+var prLinkRE = regexp.MustCompile(`<a href="https://bitbucket\.example\.com/[^"]*"`)
+
+// tabPaths are the four views.
+var tabPaths = []string{"/", "/findings", "/cost", "/operations"}
+
 func TestHeaders(t *testing.T) {
-	res, body := get(t, Routes(deps(t, nil, nil)), "/")
+	d := deps(t, []*config.Team{alpha(), {Slug: "beta", Language: config.DE}}, nil)
+	seedAlpha(t, &d)
+	seedCosts(seeder{t: t, db: d.DB}, "beta")
+	for _, path := range tabPaths {
+		t.Run(path, func(t *testing.T) {
+			res, body := get(t, Routes(d), path)
+			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"))
+		})
+	}
+}
+
+func checkHeaders(t *testing.T, res *http.Response, body string) {
+	t.Helper()
 	h := res.Header
 	if got := h.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q", got)
@@ -262,6 +291,9 @@ func TestHeaders(t *testing.T) {
 	}
 	if strings.Contains(body, " style=") {
 		t.Error("a style attribute: the CSP blocks it")
+	}
+	if strings.Contains(body, "<script") {
+		t.Error("a script element")
 	}
 	for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"} {
 		if got := h.Get(k); got != want {

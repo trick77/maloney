@@ -190,7 +190,8 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
 		Now: now, Repos: runner.Repos,
 	})
-	for _, route := range []string{status.RoutePage, status.RouteFont, status.RouteIcon} {
+	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations,
+		status.RouteFont, status.RouteIcon} {
 		mux.Handle(route, page)
 	}
 	handler := httpx.Chain(mux, httpx.Recover(log), httpx.AccessLog(log, httpx.AccessLogOptions{}))

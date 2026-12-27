@@ -3,12 +3,15 @@
 package auth
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
 	kitauth "github.com/trick77/ship/kit/auth"
+	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
+	"golang.org/x/oauth2"
 )
 
 // The patterns the handlers are mounted under, and the paths pages link to.
@@ -45,6 +48,9 @@ type Deps struct {
 	// its own session would sign the user straight back in, or loop.
 	Failed    http.Handler
 	SignedOut http.Handler
+	// Client carries the callback's code exchange; nil leaves oauth2's
+	// default, which has no timeout.
+	Client *http.Client
 	// Log nil is slog.Default().
 	Log *slog.Logger
 }
@@ -79,6 +85,9 @@ func (d Deps) Login() http.Handler {
 // of its own would send the browser straight back here.
 func (d Deps) Callback() http.Handler {
 	return noStore(func(w http.ResponseWriter, r *http.Request) {
+		if d.Client != nil {
+			r = r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, d.Client))
+		}
 		// Only the error is logged: the URL carries the code and the state.
 		claims, err := d.Flow.Callback(w, r)
 		if err != nil {
@@ -86,6 +95,10 @@ func (d Deps) Callback() http.Handler {
 			d.Failed.ServeHTTP(w, r)
 			return
 		}
+		// No group decides anything here, and a provider may send them
+		// unasked: long names push the cookie over the browsers' 4 KB limit,
+		// they drop it silently and the sign-in loops.
+		claims.Groups = nil
 		if err := d.Sessions.Issue(w, claims); err != nil {
 			d.log().ErrorContext(r.Context(), "session_issue_failed", logging.Err(err))
 			d.Failed.ServeHTTP(w, r)
@@ -95,12 +108,14 @@ func (d Deps) Callback() http.Handler {
 	})
 }
 
-// Logout ends maloney's session only; the provider's own stays.
+// Logout ends maloney's session only; the provider's own stays. A
+// cross-origin post gets a 403: clearing the cookie needs no session with the
+// request, so any site could sign the user out.
 func (d Deps) Logout() http.Handler {
-	return noStore(func(w http.ResponseWriter, r *http.Request) {
+	return noStore(httpx.CrossOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.Sessions.Clear(w)
 		d.SignedOut.ServeHTTP(w, r)
-	})
+	})).ServeHTTP)
 }
 
 // Require lets any valid session through to next and sends everyone else to

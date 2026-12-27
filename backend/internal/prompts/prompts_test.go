@@ -74,10 +74,13 @@ const (
 		"`injection`, `path_traversal`, `ssrf`, `xss` and `unsafe_deserialization` need input an attacker controls. " +
 		"Attacker-controlled: what a request carries (parameters, path, headers, cookies, body, uploaded files and " +
 		"their names); message and socket payloads; stored data that any user can write, the attacker's own records " +
-		"included; in browser code the page URL with its fragment, `window.name` and `postMessage` data; in a build " +
-		"or CI pipeline the text of a pull request, issue or comment, a branch name and a commit message. Not " +
-		"attacker-controlled: environment variables, values read from configuration files and deployment settings, " +
-		"constants and literals in the code, values the server itself generates. "
+		"included; content fetched from outside the application's own systems (another service's response, a web " +
+		"page, a feed, inbound email); in browser code the page URL with its fragment, `document.referrer`, " +
+		"`window.name` and `postMessage` data; in a build or CI pipeline the text of a pull request, issue or " +
+		"comment, a branch name and a commit message. Not attacker-controlled: environment variables the deployment " +
+		"sets, values read from configuration files and deployment settings, constants and literals in the code, " +
+		"values the server itself generates. A variable that carries text from one of the attacker-controlled " +
+		"sources keeps that source. "
 	otherCategories = "The other categories need no such input, only what their definition and the rules of this " +
 		"prompt ask for.\n\n"
 )
@@ -121,18 +124,24 @@ func TestSecurityPromptAdditions(t *testing.T) {
 				"signature, confidential data or a connection (certificate or host name verification). A hash or random " +
 				"number for a cache key, checksum or ETag is not a vulnerability.\n" +
 				"- `unsafe_deserialization`: the bytes must come from an attacker and the format must be able to build " +
-				"types the data names; parsing into a fixed declared type, or behind a type allow-list, is not a " +
-				"vulnerability. XXE is the exception: attacker-supplied XML read by a parser that allows DTDs or external " +
-				"entities is enough, whatever type it is parsed into.\n" +
+				"types the data names. Parsing into a fixed declared type, or behind a type allow-list, is not a " +
+				"vulnerability, unless default or class-based typing is enabled for that type or its fields; a cast after " +
+				"native deserialization (`ObjectInputStream`, pickle) is no protection. XXE is the exception: " +
+				"attacker-supplied XML read by a parser that allows DTDs or external entities is enough, whatever type " +
+				"it is parsed into.\n" +
 				"- `path_traversal`: the input must be able to leave the base directory. It cannot when it only picks among " +
 				"fixed names, is cut to its bare file name, is matched against a pattern without separators and dots, is " +
-				"converted to a number, or is opened through an API confined to a root (`os.Root`, `filepath.IsLocal`, " +
-				"`send_from_directory`). A prefix or `..` check on the raw string before the path is cleaned or resolved " +
-				"is no check.\n" +
+				"converted to a number, is rejected when its decoded value holds `..` or is absolute, or is opened " +
+				"through an API confined to a root (`os.Root`, `send_from_directory`). A check on the path's text alone " +
+				"(`filepath.IsLocal` included) is enough only where the attacker cannot place a symlink under the base " +
+				"directory. A prefix check on the raw string, a single removal of `..`, or a check made before a later " +
+				"decode is no check.\n" +
 				"- `ssrf`: the input must choose the host or the whole URL, or a path on an internal host that reaches what " +
-				"condition 2 names. The host is fixed only when a `/` stands between it and the input. A host compared " +
-				"exactly against a fixed allow-list, with no redirect followed to another host in the shown code, is not " +
-				"a vulnerability.\n" +
+				"condition 2 names. With string concatenation the host is fixed only when a `/` stands between it and the " +
+				"input; with a resolving API (`urljoin`, `new URL(input, base)`, `ResolveReference`) the input chooses " +
+				"the host unless the result's host is checked. A host compared exactly against a fixed allow-list is not " +
+				"a vulnerability only when the shown code also turns redirects off or checks their host: HTTP clients " +
+				"follow redirects by default.\n" +
 				"- `xss`: name the context the value lands in (HTML body, attribute, script, URL) and whether the template " +
 				"engine or framework escapes there by default. A response sent with a JSON content type, or a value " +
 				"escaped for its context, is not a vulnerability; JSON text sent as HTML is.\n" +
@@ -172,8 +181,9 @@ func TestAttackerControlledSection(t *testing.T) {
 			continue
 		}
 		sec, _, _ = strings.Cut(sec, "\n## ")
-		// Second-order, browser and pipeline sources: easily taken for the server's own.
-		for _, s := range []string{"the attacker's own records included", "postMessage", "commit message"} {
+		// Second-order, third-party, browser and pipeline sources: easily taken for the server's own.
+		for _, s := range []string{"the attacker's own records included", "inbound email", "document.referrer",
+			"postMessage", "commit message", "keeps that source"} {
 			if !strings.Contains(sec, s) {
 				t.Errorf("%s: the attacker-controlled section does not name %q", name, s)
 			}

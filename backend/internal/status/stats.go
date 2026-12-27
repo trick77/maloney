@@ -43,6 +43,7 @@ const (
 	dash     = "–"
 	noCall   = "no model call"
 	noPriced = "no priced call"
+	noList   = "repository list not loaded yet"
 )
 
 var (
@@ -113,11 +114,11 @@ type bar struct {
 }
 
 // segment is a part of a whole; Class ties the bar's piece to its row. X is
-// "" for the first piece of the bar.
+// "" for the first piece of the bar. Unpriced is a cost's note, "" for none.
 type segment struct {
-	Class, Label, Title string
-	Value, Share        string
-	X, Width            string
+	Class, Label, Title    string
+	Value, Share, Unpriced string
+	X, Width               string
 }
 
 // split is a whole and its parts: Bar the non-empty ones, Rows all.
@@ -194,9 +195,10 @@ type rateView struct {
 }
 
 type repoCostView struct {
-	Project, Repo string
-	Cost, Last    cell
-	Share, Width  string
+	Project, Repo              string
+	Cost, Last                 cell
+	CostUnpriced, LastUnpriced string
+	Share, Width               string
 }
 
 type operationsStats struct {
@@ -390,7 +392,7 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 		per = per.withheld(noPriced)
 	default:
 		per.Value = usd(c.NanoUSD / int64(critical))
-		per.Note = fmt.Sprintf("%d critical", critical)
+		per.Note = notes(unpricedNote(c.UnpricedCalls), fmt.Sprintf("%d critical", critical))
 	}
 	scans := tile{Label: "Per completed scan", Title: "total / scans completed in the period"}
 	switch {
@@ -400,14 +402,16 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 		scans = scans.withheld(noPriced)
 	default:
 		scans.Value = usd(c.NanoUSD / int64(c.CompletedScans))
-		scans.Note = fmt.Sprintf("%d %s", c.CompletedScans, plural(c.CompletedScans, "scan", "scans"))
+		scans.Note = notes(unpricedNote(c.UnpricedCalls),
+			fmt.Sprintf("%d %s", c.CompletedScans, plural(c.CompletedScans, "scan", "scans")))
 	}
 	v.Cost = append(v.Cost, per, scans)
 
 	v.Kinds = splitOf("Cost by call kind", func(n int64, _ int) string { return usd(n) }, []part{
-		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile]},
-		{label: "scan", n: c.ByKind[store.CallScan]},
-		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge]},
+		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
+			unpriced: c.UnpricedByKind[store.CallProfile]},
+		{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
+		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge], unpriced: c.UnpricedByKind[store.CallJudge]},
 	})
 }
 
@@ -462,7 +466,8 @@ func modelRow(m store.ModelCost, rates func(string) (ListRate, bool)) modelView 
 
 func repoCostRow(r store.RepoCost, total int64) repoCostView {
 	v := repoCostView{Project: r.Project, Repo: r.Repo, Cost: cell{Text: dash, Title: noPriced},
-		Last: cell{Text: dash, Title: "no priced call in its newest scan"}, Share: dash}
+		Last: cell{Text: dash, Title: "no priced call in its newest scan"}, Share: dash,
+		CostUnpriced: unpricedNote(r.UnpricedCalls), LastUnpriced: unpricedNote(r.LastScanUnpricedCalls)}
 	if r.NanoUSD > 0 {
 		v.Cost = cell{Text: usd(r.NanoUSD)}
 	}
@@ -545,13 +550,21 @@ func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (o
 	if err != nil {
 		return operationsStats{}, err
 	}
-	known := map[store.RepoRef]bool{}
+	known := knownRepos{listed: true, through: map[store.RepoRef]bool{}}
 	for _, rs := range scanned {
-		known[repoKey(rs.Project, rs.Repo)] = true
+		st := rs.LastScan.Status
+		known.through[repoKey(rs.Project, rs.Repo)] = st == store.ScanTooLarge || st == store.ScanAbandoned
+	}
+	for _, ref := range c.EverCompleted {
+		known.through[repoKey(ref.Project, ref.Repo)] = true
 	}
 	if d.Repos != nil {
-		for _, ref := range d.Repos(t.Slug) {
-			known[repoKey(ref.Project, ref.Repo)] = true
+		refs := d.Repos(t.Slug)
+		known.listed = refs != nil
+		for _, ref := range refs {
+			if k := repoKey(ref.Project, ref.Repo); !known.through[k] {
+				known.through[k] = false
+			}
 		}
 	}
 	var v operationsStats
@@ -561,29 +574,40 @@ func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (o
 	return v, nil
 }
 
-func (v *operationsStats) coverage(c store.CoverageFigures, known map[store.RepoRef]bool) {
+// knownRepos are a team's repos, scanned or listed. through says that the
+// first round is over for one: it has a completed scan, or its newest scan
+// ended without one (too large, abandoned). listed is false until the team's
+// list is loaded: more repos may exist then.
+type knownRepos struct {
+	listed  bool
+	through map[store.RepoRef]bool
+}
+
+func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 	done := map[store.RepoRef]bool{}
 	for _, ref := range c.Completed {
 		done[repoKey(ref.Project, ref.Repo)] = true
 	}
 	repos := tile{Label: "Repositories scanned", Title: "with a scan completed in the period, of all known"}
-	if len(known) > 0 {
-		repos.Value, repos.Of = strconv.Itoa(len(done)), fmt.Sprintf(" of %d", len(known))
-		repos.Meter = attr(100 * float64(len(done)) / float64(len(known)))
-	} else {
+	switch n := len(known.through); {
+	case !known.listed:
+		repos.Title = "with a scan completed in the period"
+		repos.Value, repos.Note = strconv.Itoa(len(done)), noList
+	case n > 0:
+		repos.Value, repos.Of = strconv.Itoa(len(done)), fmt.Sprintf(" of %d", n)
+		repos.Meter = attr(100 * float64(len(done)) / float64(n))
+	default:
 		repos = repos.withheld("no repository known yet")
 	}
 
 	round := tile{Label: "Days per round", Title: "median time between a repository's two newest completed scans"}
-	ever := map[store.RepoRef]bool{}
-	for _, ref := range c.EverCompleted {
-		ever[repoKey(ref.Project, ref.Repo)] = true
-	}
-	finished := len(known) > 0
-	for ref := range known {
-		finished = finished && ever[ref]
+	finished := len(known.through) > 0
+	for _, through := range known.through {
+		finished = finished && through
 	}
 	switch rounds := medianOf(c.Rounds); {
+	case !known.listed:
+		round = round.withheld(noList)
 	case !finished:
 		round = round.withheld("first round not finished")
 	case rounds == nil:
@@ -681,14 +705,14 @@ func (v *operationsStats) forge(f store.ForgeFigures) {
 		largest = largest.withheld("none measured")
 	}
 	fetches := tile{Label: "Fetches", Title: "clone fetches, failed ones included", Value: strconv.Itoa(f.Fetches)}
-	var notes []string
+	var failed, tooLarge string
 	if f.Failed > 0 {
-		notes = append(notes, fmt.Sprintf("%d failed", f.Failed))
+		failed = fmt.Sprintf("%d failed", f.Failed)
 	}
 	if f.TooLarge > 0 {
-		notes = append(notes, fmt.Sprintf("%d too large", f.TooLarge))
+		tooLarge = fmt.Sprintf("%d too large", f.TooLarge)
 	}
-	fetches.Note = strings.Join(notes, ", ")
+	fetches.Note = notes(failed, tooLarge)
 	v.Forge = []tile{p50, p95, largest, fetches,
 		{Label: "API errors", Title: "failed requests to the forge's API", Value: strconv.Itoa(f.APIErrors)}}
 }
@@ -700,14 +724,17 @@ func (t tile) withheld(reason string) tile {
 	return tile{Label: t.Label, Title: t.Title, Value: dash, Note: reason, NA: true}
 }
 
-// part is a part of a whole before it is laid out.
+// part is a part of a whole before it is laid out; unpriced are the calls a
+// cost lacks.
 type part struct {
 	label, title string
 	n            int64
+	unpriced     int
 }
 
 // splitOf lays the parts out over their sum, a colour each in their order;
-// text prints a part's figure (strconv.FormatInt's signature, base 10).
+// text prints a part's figure (strconv.FormatInt's signature, base 10). A
+// part of unpriced calls alone has a dash.
 func splitOf(what string, text func(int64, int) string, parts []part) split {
 	var total, before int64
 	for _, p := range parts {
@@ -716,14 +743,18 @@ func splitOf(what string, text func(int64, int) string, parts []part) split {
 	var v split
 	said := make([]string, 0, len(parts))
 	for i, p := range parts {
-		s := segment{Class: "k" + strconv.Itoa(i+1), Label: p.label, Title: p.title, Value: text(p.n, 10)}
-		if total > 0 {
+		s := segment{Class: "k" + strconv.Itoa(i+1), Label: p.label, Title: p.title, Value: text(p.n, 10),
+			Unpriced: unpricedNote(p.unpriced)}
+		if p.n == 0 && p.unpriced > 0 {
+			s.Value = dash
+		} else if total > 0 {
 			s.Share = percent(p.n, total)
 		}
 		v.Rows = append(v.Rows, s)
-		said = append(said, p.label+" "+s.Value)
+		figure := strings.TrimSpace(p.label + " " + s.Value + " " + s.Unpriced)
+		said = append(said, figure)
 		if p.n > 0 {
-			s.Title, s.Width = p.label+" "+s.Value+", "+s.Share, width(p.n, total)
+			s.Title, s.Width = figure+", "+s.Share, width(p.n, total)
 			if before > 0 {
 				s.X = width(before, total)
 			}
@@ -770,10 +801,24 @@ func priced(nano int64, calls, unpriced int) (cost, note string) {
 	if calls > unpriced {
 		cost = usd(nano)
 	}
-	if unpriced > 0 {
-		note = fmt.Sprintf("+ %d unpriced", unpriced)
+	return cost, unpricedNote(unpriced)
+}
+
+// unpricedNote marks a cost as a floor: n calls without a price are not in
+// it. "" for none.
+func unpricedNote(n int) string {
+	if n == 0 {
+		return ""
 	}
-	return cost, note
+	return fmt.Sprintf("+ %d unpriced", n)
+}
+
+// notes joins what is there of a and b.
+func notes(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + ", " + b
 }
 
 // effective is the price paid per million tokens: cents, finer under a

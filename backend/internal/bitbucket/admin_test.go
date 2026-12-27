@@ -229,6 +229,25 @@ func TestWithTokenSwapsAuthorization(t *testing.T) {
 	}
 }
 
+// The bot's refused requests are failures, those on a caller's token are not.
+func TestWithTokenRefusalNotReported(t *testing.T) {
+	_, c := newFake(t, jsonReply(403, `{}`))
+	var got []forge.Failure
+	c.OnFailure(func(_ context.Context, f forge.Failure) { got = append(got, f) })
+	if _, err := c.WithToken("admin-token").Hooks(t.Context(), "PROJ", ""); forge.Status(err) != http.StatusForbidden {
+		t.Fatalf("Hooks on the admin's token = %v, want the 403", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("failures = %+v, want none for the caller's token", got)
+	}
+	if err := c.GetProject(t.Context(), "PROJ"); forge.Status(err) != http.StatusForbidden {
+		t.Fatalf("GetProject = %v, want the 403", err)
+	}
+	if len(got) != 1 || got[0].Status != http.StatusForbidden {
+		t.Errorf("failures = %+v, want the bot's 403", got)
+	}
+}
+
 // --- forge.Admin -------------------------------------------------------------
 
 const teamHookURL = "https://maloney.test/webhooks/platform"

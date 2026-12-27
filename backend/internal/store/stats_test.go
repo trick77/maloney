@@ -227,7 +227,8 @@ func TestCostStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := CostFigures{NanoUSD: 111, Calls: 4, UnpricedCalls: 1,
-		ByKind: map[string]int64{CallProfile: 1, CallScan: 110, CallJudge: 0},
+		ByKind:         map[string]int64{CallProfile: 1, CallScan: 110, CallJudge: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 1, CallJudge: 0},
 		Days: []DayCost{{Day: "2026-12-14", NanoUSD: 1011, Calls: 4, UnpricedCalls: 1}, {Day: "2026-12-15"},
 			{Day: "2026-12-16", NanoUSD: 100, Calls: 1}},
 		CompletedScans: 1}
@@ -264,8 +265,9 @@ func TestModelAndRepoCosts(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
 	older := statsScan(t, db, "a", "r", ScanCompleted, "", t0.Add(-48*time.Hour))
-	last := statsScan(t, db, "a", "r", ScanCompleted, "", t0.Add(time.Hour))
-	otherRepo := statsScan(t, db, "a", "r2", ScanCompleted, "", t0.Add(2*time.Hour))
+	// Started at statsBefore, its first call's second.
+	last := statsScan(t, db, "a", "r", ScanCompleted, "", statsBefore.Add(time.Minute))
+	otherRepo := statsScan(t, db, "a", "r2", ScanCompleted, "", t0)
 	call := func(at time.Time, team, repo string, scanID *int64, profile string, tokens int64, cost *int64) {
 		t.Helper()
 		statsCall(t, db, at, Call{TeamSlug: team, Repo: repo, ScanID: scanID, Profile: nonEmpty(profile),
@@ -281,6 +283,9 @@ func TestModelAndRepoCosts(t *testing.T) {
 	call(statsBefore, "a", "r4", nil, "m1", 70, i64(9))
 	// An earlier holder of the scan id, purged since: another repo's call.
 	call(t0, "a", "r5", &last, "m2", 80, i64(500))
+	// The same, of the repo itself: calls from before the scan started.
+	call(statsBefore.Add(-time.Second), "a", "r", &last, "m1", 85, i64(40000))
+	call(statsBefore.Add(-time.Second), "a", "r", &last, "m1", 85, nil)
 	call(t0, "b", "r", &last, "m1", 90, i64(7000))
 
 	models, err := ModelCosts(ctx, db, "a", statsWindow)
@@ -301,10 +306,10 @@ func TestModelAndRepoCosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRepos := []RepoCost{
-		{Project: "P", Repo: "r", NanoUSD: 500, LastScanNanoUSD: 1400},
+		{Project: "P", Repo: "r", NanoUSD: 500, UnpricedCalls: 1, LastScanNanoUSD: 1400, LastScanUnpricedCalls: 1},
 		{Project: "P", Repo: "r5", NanoUSD: 500},
 		{Project: "P", Repo: "r2", NanoUSD: 5, LastScanNanoUSD: 5},
-		{Project: "P", Repo: "r3"},
+		{Project: "P", Repo: "r3", UnpricedCalls: 1},
 	}
 	if !slices.Equal(repos, wantRepos) {
 		t.Errorf("repos = %+v, want %+v", repos, wantRepos)
@@ -459,7 +464,8 @@ func TestStatsOfAnEmptyTeam(t *testing.T) {
 	prs, err := PRStats(ctx, db, "a", statsWindow, t0)
 	check("prs", prs, PRFigures{}, err)
 	cost, err := CostStats(ctx, db, "a", statsWindow)
-	check("cost", cost, CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0}}, err)
+	check("cost", cost, CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0}}, err)
 	tokens, err := TokenStats(ctx, db, "a", statsWindow)
 	check("tokens", tokens, TokenFigures{}, err)
 	models, err := ModelCosts(ctx, db, "a", statsWindow)

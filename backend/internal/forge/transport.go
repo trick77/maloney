@@ -61,6 +61,20 @@ func (t *Transport) OnFailure(fn FailureFunc) {
 
 // RoundTrip hands base's answer through untouched, its body unread.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.roundTrip(req, false)
+}
+
+// ForCaller is t for requests on a caller's own token (Admin). Their 401 and
+// 403 are no Failure: they answer what that caller may do.
+func (t *Transport) ForCaller() http.RoundTripper { return callerTransport{t} }
+
+type callerTransport struct{ t *Transport }
+
+func (c callerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return c.t.roundTrip(req, true)
+}
+
+func (t *Transport) roundTrip(req *http.Request, caller bool) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
 	fn := t.onFailure.Load()
 	if fn == nil {
@@ -71,7 +85,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
 	case err == nil:
 		status = resp.StatusCode
-		if !failed(status) {
+		if !failed(status) || caller && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
 			return resp, nil
 		}
 	case errors.Is(ctx.Err(), context.Canceled):

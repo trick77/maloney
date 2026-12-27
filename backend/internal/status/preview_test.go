@@ -37,11 +37,14 @@ func TestPreview(t *testing.T) {
 			{Slug: "mobile", Model: "gpt-5.5", Language: config.EN, Forge: config.Forge{BaseURL: "https://bitbucket.example.com"}},
 		},
 		Repos: func(team string) []store.RepoRef {
-			if team != "search" {
-				return nil
+			switch team {
+			case "payments":
+				return []store.RepoRef{{Project: "PAY", Repo: "payment-api"}, {Project: "DATA", Repo: "warehouse-monorepo"}}
+			case "search":
+				return []store.RepoRef{{Project: "SRCH", Repo: "indexer"}, {Project: "SRCH", Repo: "query-api"},
+					{Project: "SRCH", Repo: "synonyms"}}
 			}
-			return []store.RepoRef{{Project: "SRCH", Repo: "indexer"}, {Project: "SRCH", Repo: "query-api"},
-				{Project: "SRCH", Repo: "synonyms"}}
+			return nil
 		},
 		Disabled: map[string]string{
 			"platform": "bitbucket.token_env: environment variable PLATFORM_BITBUCKET_TOKEN is not set; " +
@@ -163,10 +166,18 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	web := s.running(team, "PAY", "checkout-web", "e7d6c5b4a3928170", 214, 61, 9, dayStart(0), now.Add(-12*time.Minute))
 	s.findings(web, team, "PAY", "checkout-web", store.FindingUnjudged, 3)
 	s.findings(web, team, "PAY", "checkout-web", store.FindingCritical, 1)
-	for repo, id := range map[string]int64{"payment-api": api, "card-gateway": gw, "fraud-rules": cut, "checkout-web": web} {
-		s.callAt(dayStart(1), callSpec{team: team, project: "PAY", repo: repo, day: label(1), scan: id, kind: store.CallScan,
-			profile: "gpt-5.5", nano: nano(0.02 * float64(id%7+1)), tokens: [5]int64{12_000, 8_000, 0, 2_000, 0}, took: 14 * time.Second})
+	lastScan := func(repo string, id int64, back int, cost *int64) {
+		s.callAt(dayStart(back), callSpec{team: team, project: "PAY", repo: repo, day: label(back), scan: id, kind: store.CallScan,
+			profile: "gpt-5.5", nano: cost, tokens: [5]int64{12_000, 8_000, 0, 2_000, 0}, took: 14 * time.Second})
 	}
+	lastScan("payment-api", api, 1, nano(0.08))
+	lastScan("card-gateway", gw, 5, nano(0.12))
+	lastScan("card-gateway", gw, 5, nil)
+	lastScan("fraud-rules", cut, 2, nano(0.02))
+	lastScan("checkout-web", web, 0, nano(0.06))
+	// Its only call has no price: a dash beside the note.
+	s.callAt(dayStart(2), callSpec{team: team, project: "DATA", repo: "warehouse-monorepo", day: label(2), kind: store.CallProfile,
+		profile: "gpt-5.5", tokens: [5]int64{9_000, 0, 0, 1_000, 0}, took: 8 * time.Second})
 }
 
 // seedThin is search, onboarded three days ago: every threshold unmet.

@@ -245,6 +245,29 @@ func TestFetchRecorded(t *testing.T) {
 	}
 }
 
+// A shutdown in the middle of a fetch leaves no row: nothing failed.
+func TestFetchCutByShutdown(t *testing.T) {
+	e := newEnv(t, 10)
+	rem := gittest.Serve(t, gittest.Options{Token: "bot-token", Hold: true})
+	rem.Stage("a.go", []byte("package a\n"))
+	e.bb.add(&fakeRepo{project: "PRJ", slug: "a", remote: rem, head: rem.Commit()})
+	r, tm := e.runner(), team("t1", whole("PRJ"))
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	defer cancel()
+
+	ended := make(chan error, 1)
+	go func() { ended <- r.RunDay(ctx, tm, day1) }()
+	waittest.Recv(t, "fetch request at the server", rem.Arrived)
+	cancel()
+
+	if err := waittest.Recv(t, "the day's end", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("RunDay = %v, want context.Canceled", err)
+	}
+	if got := e.fetches("t1", "PRJ", "a"); len(got) != 0 {
+		t.Errorf("fetches = %+v, want none", got)
+	}
+}
+
 // A running scan whose file order hashes differently at the same commit
 // restarts from index 0; the findings found again repeat the stored ones.
 func TestOrderHashChanged(t *testing.T) {

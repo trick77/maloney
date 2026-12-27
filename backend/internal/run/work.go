@@ -917,8 +917,13 @@ func (w *dayWork) fetch(ctx context.Context, repo gitrepo.Repo, cloneURL, branch
 
 // recordFetch stores one fetch's row, err what the fetch returned, scanID nil
 // when it led to no scan row. A branch not found leaves none: nothing was
-// fetched. A row that cannot be written is logged and fails nothing.
+// fetched. Nor does a fetch cut by a shutdown: the forge did not fail
+// (forge.Transport counts requests the same way). A row that cannot be
+// written is logged and fails nothing.
 func (w *dayWork) recordFetch(ctx context.Context, repo gitrepo.Repo, scanID *int64, st gitrepo.FetchStat, err error) {
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
 	outcome := store.FetchFailed
 	switch {
 	case errors.Is(err, gitrepo.ErrBranchNotFound):

@@ -7,7 +7,10 @@
     <div class="split">
       <div>
         <p class="cap">By call kind</p>
-        {{template "split" .Kinds}}
+        {{template "bar" .Kinds}}
+        <ul class="kv">
+{{range .Kinds.Rows}}          <li{{with .Title}} title="{{.}}"{{end}}><span class="l sw {{.Class}}">{{.Label}}</span><b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</b></li>
+{{end}}        </ul>
       </div>
       <div>
 {{with .Chart}}        <p class="cap">Per scan day</p>
@@ -82,8 +85,8 @@
     <tbody>
 {{range .Repos}}    <tr>
       <td class="repo"><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span></td>
-      <td class="num" data-label="Cost"{{with .Cost.Title}} title="{{.}}"{{end}}>{{.Cost.Text}}</td>
-      <td class="num" data-label="Last scan"{{with .Last.Title}} title="{{.}}"{{end}}>{{.Last.Text}}</td>
+      <td class="num" data-label="Cost"{{with .Cost.Title}} title="{{.}}"{{end}}><span>{{.Cost.Text}}{{with .CostUnpriced}}<span class="un">{{.}}</span>{{end}}</span></td>
+      <td class="num" data-label="Last scan"{{with .Last.Title}} title="{{.}}"{{end}}><span>{{.Last.Text}}{{with .LastUnpriced}}<span class="un">{{.}}</span>{{end}}</span></td>
       <td data-label="Share"><span class="shr"><b>{{.Share}}</b><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/>{{with .Width}}<rect class="fill" width="{{.}}" height="8"/>{{end}}</svg></span></td>
     </tr>
 {{end}}    </tbody>

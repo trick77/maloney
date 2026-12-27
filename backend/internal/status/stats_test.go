@@ -173,9 +173,12 @@ func TestCostTab(t *testing.T) {
 	body := page(t, d, "/cost")
 	wantAll(t, body,
 		tileOf("Total", "$3.00")+`<dd class="n">&#43; 1 unpriced</dd>`,
-		tileOf("Per critical finding", "$0.25"), tileOf("Per completed scan", "$3.00"),
-		`profile</span><b>$0.60<span class="of">20 %</span>`, `scan</span><b>$1.80<span class="of">60 %</span>`,
-		`judge</span><b>$0.60<span class="of">20 %</span>`,
+		tileOf("Per critical finding", "$0.25")+`<dd class="n">&#43; 1 unpriced, 12 critical</dd>`,
+		tileOf("Per completed scan", "$3.00")+`<dd class="n">&#43; 1 unpriced, 1 scan</dd>`,
+		`aria-label="Cost by call kind: profile $0.60, scan $1.80 &#43; 1 unpriced, judge $0.60"`,
+		`profile</span><b>$0.60<span class="of">20 %</span></b>`,
+		`scan</span><b>$1.80<span class="of">60 %</span><span class="un">&#43; 1 unpriced</span></b>`,
+		`judge</span><b>$0.60<span class="of">20 %</span></b>`,
 		// the chart: the day of the peak, of an empty slot, the limit's line and label
 		`<title>12-13 $0.90 &#43; 1 unpriced</title>`, `<title>12-01 no scan day</title>`,
 		`<line class="ref" x1="0" x2="100%" y1="16.67%" y2="16.67%"/>`, `>limit $2.50</text>`,
@@ -191,8 +194,9 @@ func TestCostTab(t *testing.T) {
 		`<span class="code">unlisted</span></td>`, `data-label="cost"><span>$0.60</span>`, `data-label="effective $/1M">$3.00</td>`,
 		`<span class="code">unknown</span></td>`, `data-label="cost"><span>–<span class="un">&#43; 1 unpriced</span></span>`,
 		// repositories
-		`<span class="name">api</span>`, `data-label="Cost">$1.80</td>`, `<b>60 %</b>`,
-		`<span class="name">web</span>`, `data-label="Cost">$1.20</td>`, `data-label="Last scan">$0.60</td>`,
+		`<span class="name">api</span>`, `data-label="Cost"><span>$1.80</span></td>`, `<b>60 %</b>`,
+		`<span class="name">web</span>`, `data-label="Cost"><span>$1.20<span class="un">&#43; 1 unpriced</span></span></td>`,
+		`data-label="Last scan"><span>$0.60</span></td>`,
 		`<b>40 %</b><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/><rect class="fill" width="40.00%" height="8"/></svg>`)
 	// Four lanes each for the unlisted model and the calls without one.
 	if n := strings.Count(body, `title="no list rate known for this model">–</td>`); n != 8 {
@@ -204,6 +208,31 @@ func TestCostTab(t *testing.T) {
 	if strings.Contains(body, "No chart before") {
 		t.Error("a chart and the reason for none")
 	}
+}
+
+// A repository's newest scan with an unpriced call is a floor; without a
+// priced one its figures, and those of a call kind, are a dash beside the
+// note.
+func TestUnpricedRepositories(t *testing.T) {
+	d, s := statsDeps(t)
+	for repo, costs := range map[string][]*int64{"mixed": {nano(0.5), nil, nil}, "none": {nil}} {
+		id := s.completed("alpha", "PAY", repo, "", 10, 0, t0)
+		for _, c := range costs {
+			kind := store.CallScan
+			if repo == "none" {
+				kind = store.CallProfile
+			}
+			s.callAt(t0, callSpec{team: "alpha", project: "PAY", repo: repo, day: "2026-12-14", scan: id, kind: kind,
+				profile: "listed", nano: c})
+		}
+	}
+	wantAll(t, page(t, d, "/cost"),
+		`data-label="Cost"><span>$0.50<span class="un">&#43; 2 unpriced</span></span></td>`,
+		`data-label="Last scan"><span>$0.50<span class="un">&#43; 2 unpriced</span></span></td>`,
+		`data-label="Cost" title="no priced call"><span>–<span class="un">&#43; 1 unpriced</span></span></td>`,
+		`data-label="Last scan" title="no priced call in its newest scan"><span>–<span class="un">&#43; 1 unpriced</span></span></td>`,
+		`profile</span><b>–<span class="un">&#43; 1 unpriced</span></b>`,
+		`judge</span><b>$0.00<span class="of">0 %</span></b>`)
 }
 
 // The model rows and the repository rows each sum to the total.
@@ -293,9 +322,40 @@ func TestOperationsTab(t *testing.T) {
 		tileOf("Fetch p50", "1.0s"), tileOf("Fetch p95", "41s"), tileOf("Largest clone", "1.5 GiB"),
 		tileOf("Fetches", "20")+`<dd class="n">1 failed, 1 too large</dd>`, tileOf("API errors", "3"))
 
-	// A repo without a completed scan: the first round goes on.
+	// Repos that will not complete: counted as known, the round is over
+	// without them.
 	s.tooLarge("alpha", "OPS", "monorepo", t0.Add(-time.Hour))
-	wantAll(t, page(t, d, "/operations"), naTile("Days per round", "first round not finished"), `too large</span><b>1</b>`)
+	s.ended("alpha", "OPS", "broken", "c", store.ScanAbandoned, store.EndTooManyFailures, t0.Add(-2*time.Hour), t0.Add(-time.Hour))
+	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `2<span class="of"> of 5</span>`),
+		tileOf("Days per round", "1.5"), `too large</span><b>1</b>`, `abandoned</span><b>1</b>`)
+
+	// A repo in its first scan: the first round goes on.
+	s.running("alpha", "OPS", "new", "c", 10, 1, 0, t0.Add(-time.Hour), t0)
+	wantAll(t, page(t, d, "/operations"), naTile("Days per round", "first round not finished"))
+}
+
+// Until the runner has listed the team's repos only the count is known.
+func TestRepositoryListNotLoaded(t *testing.T) {
+	d, s := statsDeps(t)
+	s.completed("alpha", "PAY", "api", "", 10, 0, t0.AddDate(0, 0, -3))
+	s.completed("alpha", "PAY", "api", "", 10, 0, t0.AddDate(0, 0, -1))
+	var listed []store.RepoRef
+	d.Repos = func(string) []store.RepoRef { return listed }
+
+	body := page(t, d, "/operations")
+	wantAll(t, body, tileOf("Repositories scanned", "1")+`<dd class="n">repository list not loaded yet</dd>`,
+		naTile("Days per round", "repository list not loaded yet"))
+	if strings.Contains(body, `class="meter"`) {
+		t.Error("a meter without a whole")
+	}
+
+	// Listed, and none held any more: the scanned one is all there is.
+	listed = []store.RepoRef{}
+	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
+		tileOf("Days per round", "2.0"))
+	d.Repos = nil
+	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
+		tileOf("Days per round", "2.0"))
 }
 
 // Three days in: figures that need no volume show, the others give their

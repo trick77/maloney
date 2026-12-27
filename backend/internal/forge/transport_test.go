@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func recorded() (*Transport, *[]Failure) {
 
 // roundTrip sends one request through tr and returns the status, 0 for none,
 // and the body.
-func roundTrip(ctx context.Context, t *testing.T, tr *Transport, method, url string) (int, string, error) {
+func roundTrip(ctx context.Context, t *testing.T, tr http.RoundTripper, method, url string) (int, string, error) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
@@ -78,6 +79,35 @@ func TestTransportStatuses(t *testing.T) {
 		if len(*got) != 1 || (*got)[0] != (Failure{Team: "red", Method: http.MethodPost, Status: status}) {
 			t.Errorf("%d: failures = %+v, want the one", status, *got)
 		}
+	}
+}
+
+// On a caller's own token a refusal is an answer; the forge's own failures
+// count as ever, and so do the refusals of the account beside it.
+func TestTransportForCaller(t *testing.T) {
+	srv := statusServer(t)
+	tr, got := recorded()
+	ctx := waittest.Context(t)
+	for _, status := range []int{401, 403, 429, 500} {
+		code, body, err := roundTrip(ctx, t, tr.ForCaller(), http.MethodGet, srv.URL+"/"+strconv.Itoa(status))
+		if err != nil || code != status || body != "answer" {
+			t.Errorf("%d: answer = %d %q, %v; want it untouched", status, code, body, err)
+		}
+	}
+	if _, _, err := roundTrip(ctx, t, tr, http.MethodGet, srv.URL+"/403"); err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	if _, _, err := roundTrip(ctx, t, tr.ForCaller(), http.MethodGet, srv.URL+"/200"); err == nil {
+		t.Fatal("a closed server answered")
+	}
+
+	statuses := make([]int, 0, len(*got))
+	for _, f := range *got {
+		statuses = append(statuses, f.Status)
+	}
+	if !slices.Equal(statuses, []int{429, 500, 403, 0}) {
+		t.Errorf("reported %v, want the caller's 429 and 500, the account's 403, the lost connection", statuses)
 	}
 }
 

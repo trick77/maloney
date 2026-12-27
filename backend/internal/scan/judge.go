@@ -283,10 +283,7 @@ func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index) []Judg
 // proofShown reports whether any non-blank proof line is a line of a shown
 // file, by the matcher evidence is checked with.
 func proofShown(proof []string, idx Index) bool {
-	for _, p := range proof {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
+	for _, p := range splitQuotes(proof) {
 		for _, fa := range idx {
 			if _, _, found := matchEvidence(p, fa); found {
 				return true

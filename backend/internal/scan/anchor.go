@@ -168,15 +168,27 @@ type quotedLine struct {
 // quotes no code.
 func quotedLines(evidence []string, fa FileIndex) []quotedLine {
 	var out []quotedLine
-	for _, e := range evidence {
-		if strings.TrimSpace(e) == "" {
-			continue
-		}
+	for _, e := range splitQuotes(evidence) {
 		form, h, found := matchEvidence(e, fa)
 		if !found && (isAnnotation(e) || markerOnly(e)) {
 			continue
 		}
 		out = append(out, quotedLine{text: e, form: form, hash: h, found: found})
+	}
+	return out
+}
+
+// splitQuotes is the non-blank lines of a quote list. An entry can hold
+// several: a statement that runs over two lines comes back as one entry with
+// a newline in it.
+func splitQuotes(quotes []string) []string {
+	var out []string
+	for _, q := range quotes {
+		for l := range strings.SplitSeq(q, "\n") {
+			if strings.TrimSpace(l) != "" {
+				out = append(out, l)
+			}
+		}
 	}
 	return out
 }
@@ -226,10 +238,17 @@ func evidenceForms(quote string) []string {
 	return candidates
 }
 
-// strippedForms is a quote as written, then with a copied gutter or diff
-// marker taken off.
+// escapedIndentRE is an indentation whose tabs were escaped twice: a
+// backslash and a `t` where the file has a tab.
+var escapedIndentRE = regexp.MustCompile(`^\s*(?:\\t\s*)+`)
+
+// strippedForms is a quote as written, then with an escaped indentation, a
+// copied gutter or a diff marker taken off.
 func strippedForms(quote string) []string {
 	candidates := []string{quote}
+	if loc := escapedIndentRE.FindStringIndex(quote); loc != nil {
+		candidates = append(candidates, quote[loc[1]:])
+	}
 	if loc := gutterRE.FindStringIndex(quote); loc != nil {
 		candidates = append(candidates, quote[loc[1]:])
 	}

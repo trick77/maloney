@@ -1,8 +1,10 @@
 package scan
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +15,7 @@ import (
 const (
 	// DropUnknownFile: the finding names a file the prompt did not show.
 	DropUnknownFile = "unknown_file"
-	// DropNoEvidence: no non-blank evidence line, only notes, or more than
-	// MaxEvidence lines.
+	// DropNoEvidence: no non-blank evidence line, or only notes.
 	DropNoEvidence = "no_evidence"
 	// DropEvidenceNotFound: a quoted line is not in the finding's file. A
 	// line of another shown file does not count: the scan has no cross-file
@@ -31,8 +32,8 @@ const (
 	DropUnknownCategory = "unknown_category"
 )
 
-// MaxEvidence is the most evidence lines a finding may quote, as the prompt
-// and schema say.
+// MaxEvidence is the most evidence lines a finding keeps. The prompt and
+// schema ask for no more, but a model does not always hold to it.
 const MaxEvidence = 5
 
 // MaxSpan is the most lines a finding's span may reach past its line: a
@@ -60,10 +61,10 @@ type Validation struct {
 //   - the file must be a shown path (an a/ or b/ prefix resolved);
 //   - the category must be one of Categories;
 //   - headline, explanation and attack carry no secret-like token;
-//   - 1 to MaxEvidence non-blank evidence lines, each one a line of that
-//     file (a gutter copied with it, a lost comment marker or a
-//     string-literal wrapping forgiven; a note that matches nothing left
-//     out);
+//   - at least one non-blank evidence line, every one a line of that file (a
+//     gutter copied with it, an escaped indentation, a lost comment marker
+//     or a string-literal wrapping forgiven; a note that matches nothing
+//     left out); of more than MaxEvidence the ones nearest the line stay;
 //   - `line` must sit within anchorSlack of an evidence line, else the
 //     finding moves to the first evidence line when that is unique in the
 //     file, else it is dropped. A moved finding keeps its span: EndLine
@@ -99,27 +100,16 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	if AnySecretLike(f.Headline, f.Explanation, f.Attack) {
 		return f, DropSecretInText
 	}
-	nonBlank := 0
-	for _, e := range f.Evidence {
-		if strings.TrimSpace(e) != "" {
-			nonBlank++
-		}
-	}
-	if nonBlank == 0 || nonBlank > MaxEvidence {
-		return f, DropNoEvidence
-	}
 	quoted := quotedLines(f.Evidence, fa)
 	if len(quoted) == 0 {
 		return f, DropNoEvidence
 	}
 	anchors := make([]uint64, 0, len(quoted))
-	evidence := make([]string, 0, len(quoted))
 	for _, q := range quoted {
 		if !q.found {
 			return f, DropEvidenceNotFound
 		}
 		anchors = append(anchors, q.hash)
-		evidence = append(evidence, q.form)
 	}
 	line, ok := reanchor(f.Line, anchors, fa)
 	if !ok {
@@ -127,8 +117,37 @@ func validateOne(f Finding, idx Index) (Finding, string) {
 	}
 	span := min(max(f.EndLine-f.Line, 0), MaxSpan)
 	f.Line, f.EndLine = line, min(line+span, max(lastShown(fa), line))
-	f.Evidence = evidence
+	f.Evidence = nil
+	for _, q := range closestQuotes(quoted, line, fa) {
+		f.Evidence = append(f.Evidence, q.form)
+	}
 	return f, ""
+}
+
+// closestQuotes is the MaxEvidence matched quotes nearest line, in quoted
+// order; all of them when there are no more. A model that quotes a whole
+// struct has proven more than asked, not less, but its first lines are
+// seldom the ones that show the flaw.
+func closestQuotes(quoted []quotedLine, line int, fa FileIndex) []quotedLine {
+	if len(quoted) <= MaxEvidence {
+		return quoted
+	}
+	type ranked struct{ at, dist int }
+	rank := make([]ranked, len(quoted))
+	for i, q := range quoted {
+		rank[i] = ranked{i, math.MaxInt}
+		for _, n := range linesWithHash(q.hash, fa.Shown) {
+			rank[i].dist = min(rank[i].dist, max(n-line, line-n))
+		}
+	}
+	slices.SortStableFunc(rank, func(a, b ranked) int { return cmp.Compare(a.dist, b.dist) })
+	rank = rank[:MaxEvidence]
+	slices.SortFunc(rank, func(a, b ranked) int { return cmp.Compare(a.at, b.at) })
+	out := make([]quotedLine, len(rank))
+	for i, r := range rank {
+		out[i] = quoted[r.at]
+	}
+	return out
 }
 
 // lastShown is the file's last shown line, 0 when none is.

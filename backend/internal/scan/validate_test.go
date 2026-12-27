@@ -66,8 +66,11 @@ func TestValidateScanFindingsDrops(t *testing.T) {
 		"secret in text":     {secret, DropSecretInText},
 		"no evidence":        {injection(5, " ", ""), DropNoEvidence},
 		"only notes":         {injection(5, "// the bug is here", "..."), DropNoEvidence},
-		"over five lines":    {injection(5, sqlLine, "}", "package app", "}", "}", "}"), DropNoEvidence},
 		"evidence not found": {injection(5, sqlLine, "os.Exit(1)"), DropEvidenceNotFound},
+		// Forgiving more than five lines or two lines in one entry excuses
+		// none of them.
+		"one invented of six":        {injection(5, sqlLine, "}", "package app", "}", "}", "os.Exit(1)"), DropEvidenceNotFound},
+		"invented line in one entry": {injection(5, sqlLine+"\nos.Exit(1)"), DropEvidenceNotFound},
 		// A bare diff marker or gutter quotes no code, though stripped it
 		// would hash like the blank lines 2 and 7.
 		"only a minus":  {injection(5, "-"), DropNoEvidence},
@@ -149,6 +152,30 @@ func TestValidateScanFindingsKeeps(t *testing.T) {
 		}
 	})
 
+	t.Run("two lines in one entry", func(t *testing.T) {
+		v := ValidateScanFindings([]Finding{injection(5, sqlLine+"\n\n}")}, scanIdx())
+		if len(v.Kept) != 1 || !slices.Equal(v.Kept[0].Evidence, []string{sqlLine, "}"}) {
+			t.Fatalf("got %+v", v)
+		}
+	})
+
+	t.Run("escaped indentation", func(t *testing.T) {
+		v := ValidateScanFindings([]Finding{injection(5, `\t`+sqlLine)}, scanIdx())
+		if len(v.Kept) != 1 || !slices.Equal(v.Kept[0].Evidence, []string{sqlLine}) {
+			t.Fatalf("got %+v", v)
+		}
+	})
+
+	// The whole struct quoted, the flaw in its last fields: those stay.
+	t.Run("over five lines keeps the nearest", func(t *testing.T) {
+		fields := []string{"type User struct {", "ID int64", "Name string", "Email string", "Phone string", "Hash string", "IBAN string"}
+		idx := IndexFiles([]chunk.File{{Path: "app.go", Content: strings.Join(fields, "\n")}})
+		v := ValidateScanFindings([]Finding{injection(6, fields...)}, idx)
+		if len(v.Kept) != 1 || v.Kept[0].Line != 6 || !slices.Equal(v.Kept[0].Evidence, fields[2:]) {
+			t.Fatalf("got %+v", v)
+		}
+	})
+
 	t.Run("end past the file is clamped to its last shown line", func(t *testing.T) {
 		f := injection(5, sqlLine)
 		f.EndLine = 999_999
@@ -207,6 +234,9 @@ func TestMatcherForms(t *testing.T) {
 		`"\texec(cmd)"`:                 true,
 		"+\texec(cmd)":                  true,
 		"    3  \texec(cmd)":            true,
+		`\texec(cmd)`:                   true,
+		`\t\texec(cmd)`:                 true,
+		`exec(\tcmd)`:                   false, // only an indentation is unescaped
 		`x := "retry"`:                  true,
 		`"retry"`:                       false, // no marker put back on an unwrapped literal
 		"exec(other)":                   false,
@@ -231,7 +261,7 @@ func TestMatcherForms(t *testing.T) {
 	}
 	// Blank once stripped: no match, though the file has blank lines.
 	blanks := scanIdx()["app.go"]
-	for _, quote := range []string{"-", "+", " + ", "    2  ", "   7 +", `"-"`} {
+	for _, quote := range []string{"-", "+", " + ", "    2  ", "   7 +", `"-"`, `\t`} {
 		if _, _, found := matchEvidence(quote, blanks); found {
 			t.Errorf("%q matched a blank line", quote)
 		}
@@ -317,8 +347,11 @@ func TestSecretLike(t *testing.T) {
 		`password = "admin123"`:                 true,
 		"db.password=admin123":                  true,
 		"token: ${TOKEN}":                       false,
-		"AKIAEXAMPLEEXAMPLEXXX":                 true, // fake: one character too long for the gate's own scan
-		"aB3dE5gH7jK9mN1pQ3sT5vW7":              true, // shifts class at almost every character
+		"AKIAEXAMPLEEXAMPLEXXX":                 true,  // fake: one character too long for the gate's own scan
+		"aB3dE5gH7jK9mN1pQ3sT5vW7":              true,  // shifts class at almost every character
+		"new ByteArrayInputStream(raw)":         false, // short words shift as often as a key
+		"Base64InputStreamReader":               false,
+		"ByteArrayInputStream7aQ9zK2xW4":        true, // words do not excuse the rest of the run
 		"handleConnectionRecoveryTimeout":       false,
 		"base64.RawURLEncoding.EncodeToString":  false,
 		"-----BEGIN RSA PRIVATE KEY-----":       true,

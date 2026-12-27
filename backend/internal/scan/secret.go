@@ -32,9 +32,18 @@ const (
 	minSecretShifts = 0.3
 )
 
+// wordsRE is a run made of whole words: camel case or separated, a word at
+// least two lower-case letters, up to three digits after it. Short words
+// shift as often as a key does ("ByteArrayInputStream": 7 in 20), and that
+// class name in an explanation once dropped a critical finding. Measured on
+// random base62: 0.44% of 20-character keys pass as words or by few shifts,
+// 0.24% without this; no difference from 32 characters on.
+var wordsRE = regexp.MustCompile(`^(?:[A-Z]*[a-z]{2,}[0-9]{0,3}|[_/-])+$`)
+
 // SecretLike reports a secret-like token in model text: a known credential
 // shape, a literal given to a secret-named key, or a long run that shifts
-// character class as random text does. Blunt, like every validation rule: a
+// character class as random text does and is not made of words (wordsRE).
+// Blunt, like every validation rule: a
 // commit hash or a UUID counts too, and a short or unusually regular key
 // outside a secret-named assignment passes.
 func SecretLike(s string) bool {
@@ -61,7 +70,7 @@ func SecretLike(s string) bool {
 			}
 			prev = c
 		}
-		if alnum >= minSecretAlnum && float64(shifts) >= minSecretShifts*float64(alnum) {
+		if alnum >= minSecretAlnum && float64(shifts) >= minSecretShifts*float64(alnum) && !wordsRE.MatchString(run) {
 			return true
 		}
 	}

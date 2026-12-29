@@ -86,7 +86,7 @@ func TestRepoStatuses(t *testing.T) {
 	if err := SetVerdicts(ctx, db, []Verdict{{FindingID: ids.Kept[0], Status: FindingCritical, Reason: "critical"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := InsertMute(ctx, db, ids.Kept[0], 17, 1, "x", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, ids.Kept[0], 17, 1, "x", "", t0); err != nil {
 		t.Fatal(err)
 	}
 	row, err := InsertPR(ctx, db, newPR("a"), t0)

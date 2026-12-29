@@ -10,3 +10,7 @@ ALTER TABLE findings ADD COLUMN resolved_scan_id INTEGER;
 -- A judged row's repeats: what is reported, listed and muted is the flaw, the
 -- row with the repeats naming it.
 CREATE INDEX findings_repeat_idx ON findings (repeat_of) WHERE repeat_of IS NOT NULL;
+
+-- Why the reviewer muted it, when the reply said so (`<phrase>: <reason>`):
+-- free text without control characters, at most 500 characters.
+ALTER TABLE mutes ADD COLUMN reason TEXT;

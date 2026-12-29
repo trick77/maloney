@@ -83,7 +83,7 @@ func statsFinding(t *testing.T, db *sql.DB, team, category, status string, at ti
 	switch status {
 	case FindingUnjudged:
 	case FindingMuted:
-		if _, _, err := InsertMute(t.Context(), db, id, 17, id, "x", at); err != nil {
+		if _, _, err := InsertMute(t.Context(), db, id, 17, id, "x", "", at); err != nil {
 			t.Fatal(err)
 		}
 	default:

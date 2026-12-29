@@ -1,27 +1,6 @@
 package webhook
 
-import (
-	"strings"
-
-	"github.com/trick77/maloney/internal/config"
-)
-
-// The mute phrases DefaultIsMute accepts, either one whatever the team's
-// language: a reviewer may answer in the other one.
-const (
-	mutePhraseDE = "Fehlalarm"
-	mutePhraseEN = "false positive"
-)
-
-// DefaultIsMute reports whether a reply's whole text is a mute phrase: case
-// ignored, surrounding whitespace trimmed, one trailing period allowed. A
-// phrase inside a longer reply is no mute: a sentence discussing the finding
-// must not silence it.
-func DefaultIsMute(text string) bool {
-	t := strings.TrimSpace(text)
-	t = strings.TrimSpace(strings.TrimSuffix(t, "."))
-	return strings.EqualFold(t, mutePhraseDE) || strings.EqualFold(t, mutePhraseEN)
-}
+import "github.com/trick77/maloney/internal/config"
 
 // confirmation is the bot's one answer in a muted finding's thread, in the
 // team's language. Fixed text, never a model call.

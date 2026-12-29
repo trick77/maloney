@@ -331,7 +331,7 @@ func ScanFindings(ctx context.Context, q Querier, scanID int64, statuses ...stri
 // muteSelect is the SELECT queryMutes scans; callers add WHERE/ORDER.
 const muteSelect = `
 	SELECT id, team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id, comment_id,
-	       muted_by, created_at
+	       muted_by, reason, created_at
 	FROM mutes`
 
 // FileMutes lists the mutes of one file of a team's repo, oldest first.
@@ -359,7 +359,7 @@ func queryMutes(ctx context.Context, q Querier, query string, args ...any) ([]Mu
 		var m Mute
 		var hashes, created string
 		if err := rows.Scan(&m.ID, &m.TeamSlug, &m.Project, &m.Repo, &m.File, &hashes, &m.FindingID, &m.PRID,
-			&m.CommentID, &m.MutedBy, &created); err != nil {
+			&m.CommentID, &m.MutedBy, &m.Reason, &created); err != nil {
 			return nil, fmt.Errorf("scan mute: %w", err)
 		}
 		if m.EvidenceHashes, err = parseList("evidence_hashes", hashes); err != nil {

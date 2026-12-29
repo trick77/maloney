@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/github"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -519,7 +520,7 @@ func TestMute(t *testing.T) {
 	if err != nil || len(ms) != 1 {
 		t.Fatalf("mutes = %+v, %v", ms, err)
 	}
-	if m := ms[0]; m.FindingID != h.finding || m.PRID != testPRID || m.CommentID != 7 || m.MutedBy != "bob" ||
+	if m := ms[0]; m.FindingID != h.finding || m.PRID != testPRID || m.CommentID != 7 || m.MutedBy != "bob" || m.Reason != nil ||
 		!m.CreatedAt.Equal(h.now) {
 		t.Errorf("mute = %+v", m)
 	}
@@ -709,7 +710,7 @@ func TestMuteInResolvedThread(t *testing.T) {
 }
 
 // The forge delivers the bot's confirmation as a comment event of its own.
-// IsMute says yes to everything here, so only the author check stops it.
+// MuteReply says yes to everything here, so only the author check stops it.
 func TestConfirmationDeliveredBackTriggersNothing(t *testing.T) {
 	h := newHarness(t, nil)
 	h.h = Handler(Deps{
@@ -717,7 +718,7 @@ func TestConfirmationDeliveredBackTriggersNothing(t *testing.T) {
 		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
-		IsMute: func(string) bool { return true },
+		MuteReply: func(string) (string, bool) { return "", true },
 	})
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
 	replies := h.bb.got()
@@ -857,41 +858,42 @@ func TestNoForgeClientIs500(t *testing.T) {
 	}
 }
 
-func TestDefaultIsMute(t *testing.T) {
-	for text, want := range map[string]bool{
-		"false positive":       true,
-		"False Positive":       true,
-		"  false positive.\n":  true,
-		"false positive .":     true,
-		"FEHLALARM":            true,
-		"Fehlalarm":            true,
-		"fehlalarm.":           true,
-		"false   positive":     false,
-		"false-positive":       false,
-		"false positive..":     false,
-		"false positive!":      false,
-		"not a false positive": false,
-		"false":                false,
-		"":                     false,
-		// The confirmations themselves never read as a mute.
-		confirmation(config.DE): false,
-		confirmation(config.EN): false,
-	} {
-		if got := DefaultIsMute(text); got != want {
-			t.Errorf("DefaultIsMute(%q) = %v, want %v", text, got, want)
+// The confirmations themselves never read as a mute.
+func TestConfirmationIsNoMute(t *testing.T) {
+	for _, lang := range []config.Lang{config.DE, config.EN} {
+		if reason, mute := report.MuteReply(confirmation(lang)); mute {
+			t.Errorf("MuteReply(%q) = %q, true", confirmation(lang), reason)
 		}
 	}
 }
 
-// Deps.IsMute replaces the default phrases.
-func TestCustomIsMute(t *testing.T) {
+// A reply giving a reason mutes with it stored, and the reason is in no log;
+// one that only discusses the finding mutes nothing.
+func TestMuteWithReason(t *testing.T) {
+	h := newHarness(t, nil)
+	wantBody(t, h.signed(t, muteReply("I think this is a false positive: the proxy checks it")), 200, ignore("not a mute reply"))
+	if h.muted(t) {
+		t.Fatal("muted by a reply that discusses the finding")
+	}
+	wantBody(t, h.signed(t, muteReply("False positive: the proxy checks the role ")), 200, ok("muted"))
+	ms, err := store.RepoMutes(t.Context(), h.db, testSlug, "PLAT", "svc")
+	if err != nil || len(ms) != 1 || ms[0].Reason == nil || *ms[0].Reason != "the proxy checks the role" {
+		t.Errorf("mutes = %+v, %v; want one with the reason", ms, err)
+	}
+	if logs := h.logs.String(); !strings.Contains(logs, "finding_muted") || strings.Contains(logs, "the proxy") {
+		t.Errorf("logs = %s, want the mute without its reason", logs)
+	}
+}
+
+// Deps.MuteReply replaces the default phrases.
+func TestCustomMuteReply(t *testing.T) {
 	h := newHarness(t, nil)
 	h.h = Handler(Deps{
 		Teams: []*config.Team{h.team}, DB: h.db, Claims: store.NewClaims(h.db),
 		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
-		IsMute: func(s string) bool { return s == "/mute" },
+		MuteReply: func(s string) (string, bool) { return "", s == "/mute" },
 	})
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ignore("not a mute reply"))
 	wantBody(t, h.signed(t, muteReply("/mute")), 200, ok("muted"))

@@ -267,12 +267,13 @@ func FindingsByComment(ctx context.Context, q Querier, team, project, repo strin
 // comment stands for, each with a mute on its own evidence hashes. Returns
 // the findings newly muted, in findingIDs' order; a redelivery returns none.
 // ErrNotFound, and nothing written, when one is missing.
-func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, forgePRID int, replyID int64, mutedBy string, now time.Time) ([]int64, error) {
+func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, forgePRID int, replyID int64, mutedBy, reason string,
+	now time.Time) ([]int64, error) {
 	created := []int64{}
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
 		created = created[:0]
 		for _, id := range findingIDs {
-			ok, err := insertMute(ctx, tx, id, forgePRID, replyID, mutedBy, now)
+			ok, err := insertMute(ctx, tx, id, forgePRID, replyID, mutedBy, reason, now)
 			if err != nil {
 				return err
 			}
@@ -290,13 +291,14 @@ func InsertMutes(ctx context.Context, db *sql.DB, findingIDs []int64, forgePRID 
 
 // insertMute writes the finding's mutes row and sets it muted, true when it
 // was not muted before. ErrNotFound for a missing finding.
-func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, forgePRID int, replyID int64, mutedBy string, now time.Time) (bool, error) {
+func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, forgePRID int, replyID int64, mutedBy, reason string,
+	now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
-		       comment_id, muted_by, created_at)
-		SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?
+		       comment_id, muted_by, reason, created_at)
+		SELECT team_slug, project_key, repo_slug, file, evidence_hashes, id, ?, ?, ?, ?, ?
 		FROM findings WHERE id = ?
-		ON CONFLICT (finding_id) DO NOTHING`, forgePRID, replyID, mutedBy, formatTime(now), findingID)
+		ON CONFLICT (finding_id) DO NOTHING`, forgePRID, replyID, mutedBy, nonEmpty(reason), formatTime(now), findingID)
 	if err != nil {
 		return false, fmt.Errorf("insert mute: %w", err)
 	}
@@ -323,14 +325,16 @@ func insertMute(ctx context.Context, tx *sql.Tx, findingID int64, forgePRID int,
 // InsertMute mutes the finding, in one transaction: a mutes row carrying
 // the finding's repo, file and evidence hashes (what later findings are
 // matched on), and the finding's status set to muted. forgePRID is the
-// PR, replyID the reply that muted it, mutedBy the replier's user slug.
-// Idempotent for a redelivered webhook: a finding muted already returns its
-// first mute and created false. ErrNotFound for a missing finding.
-func InsertMute(ctx context.Context, db *sql.DB, findingID int64, forgePRID int, replyID int64, mutedBy string, now time.Time) (Mute, bool, error) {
+// PR, replyID the reply that muted it, mutedBy the replier's user slug,
+// reason what the reply gave as one, "" for none. Idempotent for a
+// redelivered webhook: a finding muted already returns its first mute and
+// created false. ErrNotFound for a missing finding.
+func InsertMute(ctx context.Context, db *sql.DB, findingID int64, forgePRID int, replyID int64, mutedBy, reason string,
+	now time.Time) (Mute, bool, error) {
 	var created bool
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
 		var err error
-		created, err = insertMute(ctx, tx, findingID, forgePRID, replyID, mutedBy, now)
+		created, err = insertMute(ctx, tx, findingID, forgePRID, replyID, mutedBy, reason, now)
 		return err
 	})
 	if err != nil {

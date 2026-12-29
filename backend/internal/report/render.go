@@ -12,7 +12,7 @@ import (
 )
 
 // The reply that mutes a finding: one fixed phrase per team language, as the
-// finding's comment and the PR description spell it. IsMuteReply accepts
+// finding's comment and the PR description spell it. MuteReply accepts
 // either, whatever the team's language: a reviewer may answer in the other
 // one.
 const (
@@ -28,14 +28,34 @@ func MutePhrase(lang config.Lang) string {
 	return MutePhraseDE
 }
 
-// IsMuteReply reports whether a reply's text is a mute phrase: either
-// language's, ignoring case, surrounding whitespace and one trailing period.
-// Nothing fuzzier: a reply that discusses whether the finding is a false
-// positive must not mute it.
-func IsMuteReply(text string) bool {
+// maxMuteReason is the characters of a mute's reason that are kept.
+const maxMuteReason = 500
+
+// MuteReply reports whether a reply's text mutes the finding, and the reason
+// it gives. A mute is either language's phrase alone, ignoring case,
+// surrounding whitespace and one trailing period, or the phrase, a colon and
+// the reason, which is the rest of the reply: cleaned (clean), trimmed, cut
+// at maxMuteReason. Nothing fuzzier: a reply that discusses whether the
+// finding is a false positive must not mute it, and a colon with nothing
+// after it is a reply not finished.
+func MuteReply(text string) (reason string, mute bool) {
 	t := strings.TrimSpace(text)
-	t = strings.TrimSpace(strings.TrimSuffix(t, "."))
-	return strings.EqualFold(t, MutePhraseDE) || strings.EqualFold(t, MutePhraseEN)
+	if isMutePhrase(strings.TrimSpace(strings.TrimSuffix(t, "."))) {
+		return "", true
+	}
+	phrase, rest, _ := strings.Cut(t, ":")
+	if !isMutePhrase(phrase) {
+		return "", false
+	}
+	reason = strings.TrimSpace(clean(rest))
+	if r := []rune(reason); len(r) > maxMuteReason {
+		reason = strings.TrimSpace(string(r[:maxMuteReason]))
+	}
+	return reason, reason != ""
+}
+
+func isMutePhrase(s string) bool {
+	return strings.EqualFold(s, MutePhraseDE) || strings.EqualFold(s, MutePhraseEN)
 }
 
 // texts is one language's fixed wording of the PR and its comments.
@@ -63,7 +83,8 @@ func textsOf(lang config.Lang) texts {
 			evidence: "Evidence:",
 			proof:    "The judge confirmed the finding with these lines:",
 			masked:   "Lines that may hold a secret are masked.",
-			mute:     "False positive? Reply to this comment with exactly `%s` to mute the finding.",
+			mute: "False positive? Reply to this comment with exactly `%s` to mute the finding. " +
+				"A reason may follow after a colon.",
 			intro: "maloney's daily security scan found %d critical %s in this repository " +
 				"(scanned commit `%s`). Each finding is a comment on this pull request.",
 			capped: "This pull request holds %d of these %d findings. The rest follows in a further pull request " +
@@ -72,7 +93,7 @@ func textsOf(lang config.Lang) texts {
 			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
 				"files, the rest was not scanned.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
-				"and not reported again.\n\n" +
+				"and not reported again. A reason may follow after a colon.\n\n" +
 				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
 				"it has no other effect on the code, and declining mutes nothing. Decline it once the " +
 				"findings are handled.",
@@ -93,7 +114,8 @@ func textsOf(lang config.Lang) texts {
 		evidence: "Fundstelle:",
 		proof:    "Der Judge hat den Befund anhand dieser Zeilen bestätigt:",
 		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
-		mute:     "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet.",
+		mute: "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet. " +
+			"Nach einem Doppelpunkt kann eine Begründung folgen.",
 		intro: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
 			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.",
 		capped: "Dieser Pull Request enthält %d dieser %d Befunde. Der Rest folgt in einem weiteren Pull Request, " +
@@ -102,7 +124,7 @@ func textsOf(lang config.Lang) texts {
 		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
 			"Dateien erreicht, der Rest wurde nicht gescannt.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
-			"stummgeschaltet und nicht mehr gemeldet.\n\n" +
+			"stummgeschaltet und nicht mehr gemeldet. Nach einem Doppelpunkt kann eine Begründung folgen.\n\n" +
 			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
 			"oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. " +
 			"Den Pull Request ablehnen, sobald die Befunde erledigt sind.",

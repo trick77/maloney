@@ -99,7 +99,7 @@ func TestScanResolvesFindings(t *testing.T) {
 	ctx := t.Context()
 	_, ids := judged(t, db, "c1", t0, map[string]string{"crit": FindingCritical, "minor": FindingNotCritical,
 		"open": FindingCritical, "none": FindingJudgedDropped, "muted": FindingCritical, "new": FindingUnjudged})
-	if _, _, err := InsertMute(ctx, db, ids["muted"], 1, 1, "alice", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, ids["muted"], 1, 1, "alice", "", t0); err != nil {
 		t.Fatal(err)
 	}
 	open, err := OpenFindings(ctx, db, "a", "P", "r")

@@ -211,7 +211,10 @@ type Mute struct {
 	PRID           int
 	CommentID      int64
 	MutedBy        string
-	CreatedAt      time.Time
+	// Reason is what the muting reply gave as one, free text of a reviewer:
+	// escape it wherever it is shown, never log it. nil when it gave none.
+	Reason    *string
+	CreatedAt time.Time
 }
 
 // Notice is the one answer the bot gives in a comment thread of a report PR.

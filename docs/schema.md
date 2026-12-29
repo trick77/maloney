@@ -233,6 +233,7 @@ Go types:
 | `comment_id` | INTEGER | no |  |  |
 | `muted_by` | TEXT | no |  |  |
 | `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
+| `reason` | TEXT | yes |  |  |
 
 Indexes:
 
@@ -485,6 +486,7 @@ erDiagram
         INTEGER comment_id
         TEXT muted_by
         TEXT created_at
+        TEXT reason
     }
     notices {
         TEXT team_slug PK

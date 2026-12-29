@@ -171,6 +171,16 @@ type operationsStats struct {
 	Outcomes []bar
 	AllOK    bool
 	Forge    []tile
+	// Project is the one project all Files are in, as costStats has it.
+	Project, Noun string
+	Files         []repoFilesView
+}
+
+type repoFilesView struct {
+	Project, Repo   string
+	Read, Unchanged string
+	Left            cell
+	Of              string
 }
 
 // --- findings -----------------------------------------------------------------
@@ -589,16 +599,37 @@ func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (o
 	for _, ref := range c.EverCompleted {
 		known.through[repoKey(ref.Project, ref.Repo)] = true
 	}
-	var v operationsStats
+	files, err := store.FileCoverages(ctx, d.DB, t.Slug)
+	if err != nil {
+		return operationsStats{}, nil, err
+	}
+	v := operationsStats{Noun: t.Forge.ProjectNoun()}
 	v.coverage(c, known)
 	v.model(calls)
 	v.forge(forge)
+	projects := map[string]bool{}
+	for _, f := range files {
+		v.Files = append(v.Files, repoFilesRow(f))
+		projects[repoKey(f.Project, "").Project] = true
+	}
+	if len(projects) == 1 {
+		v.Project = files[0].Project
+	}
 	lede := []span{plain("No model call in %s.", periodText(now))}
 	if calls.Calls > 0 {
 		lede = []span{strong("%s of %s", thousands(calls.ByOutcome[llm.OutcomeOK.String()]), thousands(calls.Calls)),
 			plain(" model calls came back ok in %s.", periodText(now))}
 	}
 	return v, lede, nil
+}
+
+func repoFilesRow(f store.FileCoverage) repoFilesView {
+	v := repoFilesView{Project: f.Project, Repo: f.Repo, Read: thousands(f.Read), Unchanged: thousands(f.Unchanged),
+		Left: cell{Text: dash, Title: "not known until the next scan"}}
+	if f.Left != nil {
+		v.Left, v.Of = cell{Text: thousands(*f.Left)}, " of "+thousands(f.Total)
+	}
+	return v
 }
 
 // knownRepos are a team's repos, scanned or listed. through says that the
@@ -643,7 +674,7 @@ func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 		round.Value = decimal(rounds.Hours() / 24)
 	}
 
-	skipped := tile{Label: "Files skipped", Title: "of the files of the scans ended in the period"}
+	skipped := tile{Label: "Files skipped", Title: "too large, binary or no text a chunk can show, of the files of the scans ended in the period"}
 	if c.FilesTotal > 0 {
 		skipped.Value = percent(c.FilesSkipped, c.FilesTotal)
 		skipped.Note = fmt.Sprintf("%s of %s files", thousands(int(c.FilesSkipped)), thousands(int(c.FilesTotal)))
@@ -654,7 +685,7 @@ func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 	v.Ended = []bar{
 		{Label: "Too large", Title: "over the clone size limit", Value: strconv.Itoa(c.TooLarge)},
 		{Label: "Abandoned", Title: "given up: head moved, too many failures, repository or branch gone", Value: strconv.Itoa(c.Abandoned)},
-		{Label: "Chunk limit", Title: "completed at the chunk limit, files left unread", Value: strconv.Itoa(c.ChunkLimit)},
+		{Label: "Chunk limit", Title: "completed at the chunk limit, the next scan goes on with the files left", Value: strconv.Itoa(c.ChunkLimit)},
 	}
 }
 

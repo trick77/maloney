@@ -197,9 +197,10 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 
 // --- coverage -----------------------------------------------------------------
 
-// reading is how much of a repository its newest scan has read: Done of Total
-// files, those skipped as unreadable among them. Total is 0 while the size is
-// not known: never scanned, or too large to clone.
+// reading is how much of a repository has been read as of its newest scan: Done
+// of Total files, those skipped as unreadable and those left out as read before
+// among them. Total is 0 while the size is not known: never scanned, or too
+// large to clone.
 type reading struct {
 	Done, Total int
 	// Empty: scanned to the end without a file to read.
@@ -211,8 +212,9 @@ func readingOf(r teamRepo) reading {
 		return reading{}
 	}
 	s := r.Status.LastScan
-	return reading{Done: s.FilesScanned + s.FilesSkipped, Total: s.FilesTotal,
-		Empty: s.FilesTotal == 0 && s.Status == store.ScanCompleted, Running: s.Status == store.ScanRunning}
+	total := s.FilesUnchanged + s.FilesTotal
+	return reading{Done: s.FilesUnchanged + s.FilesScanned + s.FilesSkipped, Total: total,
+		Empty: total == 0 && s.Status == store.ScanCompleted, Running: s.Status == store.ScanRunning}
 }
 
 func (r reading) full() bool { return r.Empty || r.Total > 0 && r.Done >= r.Total }
@@ -466,7 +468,11 @@ func repoState(r teamRepo, scanning, live bool) (state cell, next string) {
 		if reason == store.EndChunkLimit {
 			unread := max(0, s.FilesTotal-s.FilesScanned-s.FilesSkipped)
 			state = cell{Text: "Chunk limit", Class: "warn", Title: "completed at the most chunks one scan reads"}
-			why, then = fmt.Sprintf("completed early, %s %s unread", thousands(unread), plural(unread, "file stays", "files stay")), ""
+			why = fmt.Sprintf("completed early, %s %s still unread", thousands(unread), plural(unread, "file", "files"))
+			then = "the next scan goes on with them"
+			if r.Status.LivePR != nil {
+				then += ", once the report PR is closed"
+			}
 		}
 	case store.ScanAbandoned:
 		state = cell{Text: "Abandoned", Class: "bad"}

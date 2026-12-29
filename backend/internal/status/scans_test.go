@@ -121,6 +121,12 @@ func TestReading(t *testing.T) {
 		return teamRepo{Status: &store.RepoStatus{LastScan: store.ScanSummary{Status: status, FilesScanned: scanned,
 			FilesSkipped: skipped, FilesTotal: total}}}
 	}
+	// Files read before and not changed since count as read.
+	again := func(status string, unchanged, scanned, total int) teamRepo {
+		r := scan(status, scanned, 0, total)
+		r.Status.LastScan.FilesUnchanged = unchanged
+		return r
+	}
 	for name, c := range map[string]struct {
 		repo         teamRepo
 		files, class string
@@ -136,6 +142,9 @@ func TestReading(t *testing.T) {
 		"all":        {scan(store.ScanCompleted, 300, 18, 318), "All 318 files", "full", "100%"},
 		"one file":   {scan(store.ScanCompleted, 1, 0, 1), "All 1 file", "full", "100%"},
 		"no file":    {scan(store.ScanCompleted, 0, 0, 0), "No file to read", "full", "100%"},
+		"some again": {again(store.ScanRunning, 30, 5, 10), "35 of 40 files, 87%", "run", "87.50%"},
+		"all again":  {again(store.ScanCompleted, 30, 10, 10), "All 40 files", "full", "100%"},
+		"none again": {again(store.ScanCompleted, 40, 0, 0), "All 40 files", "full", "100%"},
 	} {
 		r := readingOf(c.repo)
 		if got := r.files(); got != c.files {
@@ -303,7 +312,9 @@ func TestRepoState(t *testing.T) {
 			next: "Scanned again after a new commit, once the report PR is closed"},
 		{scan: scan(store.ScanCompleted, nil), off: true, text: "Completed", class: "on"},
 		{scan: scan(store.ScanCompleted, nil), gone: true, text: "Completed", class: "on", next: "Not in the team's latest repository list"},
-		{scan: scan(store.ScanCompleted, &cut), text: "Chunk limit", class: "warn", next: "Completed early, 1,205 files stay unread"},
+		{scan: scan(store.ScanCompleted, &cut), text: "Chunk limit", class: "warn", next: "Completed early, 1,205 files still unread; the next scan goes on with them"},
+		{scan: scan(store.ScanCompleted, &cut), pr: pr, text: "Chunk limit", class: "warn",
+			next: "Completed early, 1,205 files still unread; the next scan goes on with them, once the report PR is closed"},
 		{scan: scan(store.ScanAbandoned, &moved), text: "Abandoned", class: "bad", next: "Its commit is gone, a scan of the newer one took over"},
 		{scan: scan(store.ScanAbandoned, &failures), text: "Abandoned", class: "bad",
 			next: "Too many failures in a row; starts over when its turn comes"},

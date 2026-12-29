@@ -353,7 +353,8 @@ type CoverageFigures struct {
 	// scans, at any time; a repo with fewer has no entry.
 	Rounds map[RepoRef]time.Duration
 	// FilesTotal and FilesSkipped sum the files of the scans ended in the
-	// window, whatever their status.
+	// window, whatever their status; those left out as unchanged count in
+	// the total.
 	FilesTotal   int64
 	FilesSkipped int64
 	// TooLarge, Abandoned and ChunkLimit are the scans ended in the window
@@ -403,7 +404,7 @@ func CoverageStats(ctx context.Context, q Querier, team string, w StatsWindow) (
 	var total, skipped int64
 	var tooLarge, abandoned, chunkLimit int
 	if err := q.QueryRowContext(ctx, `
-		SELECT coalesce(sum(files_total), 0), coalesce(sum(files_skipped), 0),
+		SELECT coalesce(sum(files_total + files_unchanged), 0), coalesce(sum(files_skipped), 0),
 		       count(*) FILTER (WHERE status = ?), count(*) FILTER (WHERE status = ?),
 		       count(*) FILTER (WHERE status = ? AND end_reason = ?)
 		FROM scans WHERE team_slug = ? AND finished_at >= ?`,

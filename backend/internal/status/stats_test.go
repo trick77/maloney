@@ -360,6 +360,45 @@ func TestOperationsTab(t *testing.T) {
 	wantAll(t, page(t, d, "/operations?team=alpha"), naTile("Days per round", "First round not finished"))
 }
 
+// Per repo what its newest scan read and left out, and what no scan has read;
+// a repo of before scanned_files says that it does not know.
+func TestFilesByRepository(t *testing.T) {
+	d, s := statsDeps(t)
+	const path = "/operations?team=alpha"
+	wantAll(t, page(t, d, path), `<p class="empty">No repository scanned yet.</p>`)
+
+	s.completed("alpha", "PAY", "legacy", "", 40, 2, t0.Add(-time.Hour))
+	ctx := t.Context()
+	first, err := store.InsertScan(ctx, s.db, newScan("alpha", "PAY", "api", "c1", 5), t0)
+	s.must(err)
+	s.must(store.AdvanceCursor(ctx, s.db, first, store.Advance{Scanned: 3,
+		Read: []store.ReadFile{{Path: "a.go", OID: "1"}, {Path: "b.go", OID: "1"}, {Path: "c.go", OID: "1"}}}, t0))
+	s.must(store.EndScan(ctx, s.db, first, store.ScanCompleted, store.EndChunkLimit, t0))
+	next := newScan("alpha", "PAY", "api", "c2", 3)
+	next.FilesUnchanged, next.Forget = 2, []string{"a.go"}
+	second, err := store.InsertScan(ctx, s.db, next, t0)
+	s.must(err)
+	s.must(store.AdvanceCursor(ctx, s.db, second, store.Advance{Scanned: 1, Read: []store.ReadFile{{Path: "a.go", OID: "2"}}}, t0))
+	// Found too large since: it says nothing about the files.
+	s.tooLarge("alpha", "PAY", "api", t0)
+
+	row := func(repo, read, unchanged, left string) string {
+		return `<span class="name">` + repo + `</span></th>
+      <td class="num" data-label="Read">` + read + `</td>
+      <td class="num" data-label="Unchanged">` + unchanged + `</td>
+      <td class="num" data-label="Not read yet"` + left + `</td>`
+	}
+	wantAll(t, page(t, d, path), `<p>All in Bitbucket project <span class="code">PAY</span>.</p>`,
+		row("api", "1", "2", `>2<span class="of"> of 5</span>`),
+		row("legacy", "38", "0", ` title="Not known until the next scan">–`))
+
+	// Two projects: each row names its own.
+	s.must(store.EndScan(ctx, s.db, second, store.ScanCompleted, "", t0))
+	s.completed("alpha", "OPS", "tools", "", 3, 0, t0)
+	wantAll(t, page(t, d, path), `<span class="name">api</span><span class="l2 code">PAY</span></th>`,
+		`<span class="name">tools</span><span class="l2 code">OPS</span></th>`)
+}
+
 // Until the runner has listed the team's repos only the count is known.
 func TestRepositoryListNotLoaded(t *testing.T) {
 	d, s := statsDeps(t)

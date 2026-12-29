@@ -115,7 +115,8 @@ var JudgeReasons = []string{
 // ReasonTeamNotes is the judge's reason for a candidate only a fact in the
 // team notes keeps from critical, so that a reader sees what the verdict rests
 // on. Offered and accepted only when the prompt has notes, and only with
-// verdict not_critical: notes never drop a finding.
+// verdict not_critical, never dropped. The verdict outlives the notes: a judged
+// finding is not judged again when they change.
 const ReasonTeamNotes = "team_notes"
 
 // judgeReasons are the reasons a judge call may give.

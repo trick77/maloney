@@ -308,6 +308,54 @@ func TestRepositoriesNoLongerHeld(t *testing.T) {
 	wantAll(t, page(t, d, "/"), repositories+`0</td>`)
 }
 
+// A project the forge failed to list keeps its repositories in every figure, as
+// if it had been listed; one missing in a project that was listed is given up.
+// The next good listing decides again.
+func TestRepositoriesOfAnUnlistedProject(t *testing.T) {
+	d, s := statsDeps(t)
+	for _, r := range [][2]string{{"PAY", "api"}, {"PAY", "deleted"}, {"OPS", "infra"}} {
+		s.completed("alpha", r[0], r[1], "", 100, 0, t0.Add(-3*time.Hour))
+	}
+	s.reported("alpha", "PAY", "deleted", "xss", store.FindingCritical, 2, t0, time.Time{})
+	s.reported("alpha", "OPS", "infra", "xss", store.FindingCritical, 1, t0, time.Time{})
+	s.prRun("alpha", "OPS", "infra", 7, t0.Add(-48*time.Hour))
+	refs, unlisted := []store.RepoRef{{Project: "PAY", Repo: "api"}}, []string{"ops"}
+	d.Repos = func(string) []store.RepoRef { return refs }
+	d.Unlisted = func(string) []string { return unlisted }
+
+	const repositories, scanned = `<td class="num" data-label="Repositories">`, "Repositories scanned"
+	const gone, note = "ot in the team&#39;s latest repository list", "Repository not in the team&#39;s latest list"
+	held := func() {
+		t.Helper()
+		body := page(t, d, "/?team=alpha")
+		wantAll(t, body, "<b>All 2</b> repositories are read in full.", `<span class="bad">1 critical finding</span> is open`,
+			`<span class="nm">infra</span><span class="pc">All read</span>`, "<b>200 of 200</b> files read",
+			`<b>OPS</b> 1 repository</th><td>All 100 files</td><td></td><td></td><td><span class="cnt"><span class="crit" title="Judged critical"><b>1</b>`,
+			`<b>PAY</b> 1 repository, 1 not in the latest list</th>`)
+		if n := strings.Count(body, gone); n != 1 || strings.Contains(body, `<span class="nm">deleted</span>`) {
+			t.Errorf("%d repositories said to be given up, want the deleted one alone", n)
+		}
+		wantAll(t, page(t, d, "/"), repositories+`2</td>`, "<b>1</b>in no report PR")
+		body = page(t, d, "/findings?team=alpha")
+		wantAll(t, body, tileOf("Critical", "1"), tileOf("Oldest open", "2d"))
+		if n := strings.Count(body, note); n != 2 {
+			t.Errorf("%d findings of repositories given up, want the deleted one's 2", n)
+		}
+		wantAll(t, page(t, d, "/operations?team=alpha"), tileOf(scanned, `2<span class="of"> of 2</span>`))
+	}
+	held()
+	// Listed again, it is all the same.
+	refs, unlisted = append(refs, store.RepoRef{Project: "OPS", Repo: "infra"}), nil
+	held()
+
+	// Listed again without the repository: now it is known to be gone.
+	refs = refs[:1]
+	wantAll(t, page(t, d, "/?team=alpha"), "<b>All 1</b> repository is read in full.", "No critical finding is open.",
+		`<b>OPS</b> 0 repositories, 1 not in the latest list</th>`)
+	wantAll(t, page(t, d, "/"), repositories+`1</td>`)
+	wantAll(t, page(t, d, "/operations?team=alpha"), tileOf(scanned, `1<span class="of"> of 1</span>`))
+}
+
 // Every state of a repository says what happens next, as the runner does it.
 func TestRepoState(t *testing.T) {
 	pr := &store.PR{}

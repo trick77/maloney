@@ -44,6 +44,12 @@ services:
       BACKEND_SCAN_MAX_COMMENTS_PER_PR: "${BACKEND_SCAN_MAX_COMMENTS_PER_PR:-}"
       BACKEND_SCAN_CHUNK_TOKENS: "${BACKEND_SCAN_CHUNK_TOKENS:-}"
       BACKEND_CLONE_MAX_BYTES: "${BACKEND_CLONE_MAX_BYTES:-}"
+      # A scan reads only the files that are new or changed since they were
+      # last read, with the files that import a changed one. After this many
+      # days (default 90, at least 1) an unchanged file is read again and the
+      # repository described anew: prompts change and a model's answers vary.
+      # Lower finds more and costs more.
+      BACKEND_SCAN_RESCAN_AFTER_DAYS: "${BACKEND_SCAN_RESCAN_AFTER_DAYS:-}"
       # The host name the forge (Bitbucket or GitHub) reaches this instance on
       # (maloney.example.com, no scheme, no port), from PUBLIC_FQDN in .env:
       # webhooks go to https://<it>/webhooks/<team>. Empty leaves onboarding

@@ -88,8 +88,7 @@ type dayView struct {
 }
 
 // teamRepo is a repository of a team: scanned (Status), or known from the
-// team's list alone. Held: the team's latest list has it, or there is none to
-// ask.
+// team's list alone. Held: repoList.holds it.
 type teamRepo struct {
 	Project, Repo string
 	Status        *store.RepoStatus
@@ -104,6 +103,8 @@ type repoList struct {
 	refs   []store.RepoRef
 	// held is refs by repoKey, nil without a list.
 	held map[store.RepoRef]bool
+	// unlisted are the projects refs is missing, by the key of repoKey.
+	unlisted map[string]bool
 }
 
 func (d Deps) repoList(t *config.Team) repoList {
@@ -114,17 +115,25 @@ func (d Deps) repoList(t *config.Team) repoList {
 	if refs == nil {
 		return repoList{}
 	}
-	l := repoList{loaded: true, refs: refs, held: map[store.RepoRef]bool{}}
+	l := repoList{loaded: true, refs: refs, held: map[store.RepoRef]bool{}, unlisted: map[string]bool{}}
 	for _, ref := range refs {
 		l.held[repoKey(ref.Project, ref.Repo)] = true
+	}
+	if d.Unlisted != nil {
+		for _, project := range d.Unlisted(t.Slug) {
+			l.unlisted[repoKey(project, "").Project] = true
+		}
 	}
 	return l
 }
 
 // holds is the store.RepoFilter of the figures: the repositories the team has
-// now. Without a list nobody knows which it gave up, and all count.
+// now. Where nobody knows which it gave up, without a list or in a project the
+// list is missing, all count: an open critical finding must not vanish because
+// the forge failed.
 func (l repoList) holds(project, repo string) bool {
-	return l.held == nil || l.held[repoKey(project, repo)]
+	k := repoKey(project, repo)
+	return l.held == nil || l.held[k] || l.unlisted[k.Project]
 }
 
 // repos are the team's repositories, scanned or on the list, by project key,

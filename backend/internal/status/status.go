@@ -62,6 +62,10 @@ type Deps struct {
 	// latest scan day made); one without a scan shows as not scanned yet.
 	// Nil shows the scanned repos only.
 	Repos func(team string) []store.RepoRef
+	// Unlisted are the keys of the projects that list is missing because the
+	// forge failed (run.Runner.Unlisted): their scanned repos count as the
+	// team's still. Nil is none.
+	Unlisted func(team string) []string
 	// User is the logged-in user's name for the request, shown beside the
 	// logout button. Nil: the tabs were mounted without a login, and each
 	// answers with a notice in place of the teams.

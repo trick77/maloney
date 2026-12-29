@@ -208,7 +208,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	}))
 	pageDeps := status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
-		Now: now, Repos: runner.Repos,
+		Now: now, Repos: runner.Repos, Unlisted: runner.Unlisted,
 		BrowseURL: func(t *config.Team, project, repo, path, commit string, line int) string {
 			// The page lists findings without links rather than not at all.
 			client, err := forges.get(t)

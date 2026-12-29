@@ -32,15 +32,15 @@ type choice struct {
 // The filters' values, the default first.
 var (
 	stateChoices = []choice{
-		{"open", "open", []string{store.StateOpen}},
-		{"resolved", "resolved", []string{store.StateResolved}},
-		{"muted", "muted", []string{store.StateMuted}},
-		{"all", "all", nil},
+		{"open", "Open", []string{store.StateOpen}},
+		{"resolved", "Resolved", []string{store.StateResolved}},
+		{"muted", "Muted", []string{store.StateMuted}},
+		{"all", "All", nil},
 	}
 	verdictChoices = []choice{
-		{"all", "all", nil},
-		{"critical", "critical", []string{store.FindingCritical}},
-		{"not_critical", "not critical", []string{store.FindingNotCritical}},
+		{"all", "All", nil},
+		{"critical", "Critical", []string{store.FindingCritical}},
+		{"not_critical", "Not critical", []string{store.FindingNotCritical}},
 	}
 )
 
@@ -63,17 +63,17 @@ func filterOf(q url.Values) listFilter {
 	return listFilter{state: pick(stateChoices, q.Get("state")), verdict: pick(verdictChoices, q.Get("verdict"))}
 }
 
-// href is the Findings tab under f, relative as the tabs' links are, at the
-// team's list. Defaults are left out.
+// href is the team's Findings tab under f, relative as the tabs' links are,
+// at the list. Defaults are left out.
 func (f listFilter) href(team string) string {
-	q := url.Values{}
+	q := url.Values{"team": {team}}
 	if f.state.value != stateChoices[0].value {
 		q.Set("state", f.state.value)
 	}
 	if f.verdict.value != verdictChoices[0].value {
 		q.Set("verdict", f.verdict.value)
 	}
-	u := url.URL{Path: "findings", RawQuery: q.Encode(), Fragment: "findings-" + team}
+	u := url.URL{Path: "findings", RawQuery: q.Encode(), Fragment: "judged"}
 	return u.String()
 }
 
@@ -150,13 +150,13 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	v.Evidence, v.Proof = strings.Join(evidence, "\n"), strings.Join(proof, "\n")
 	v.Masked = hidEvidence || hidProof
 
-	v.Verdict = cell{Text: "not critical"}
+	v.Verdict = cell{Text: "Not critical"}
 	if l.Verdict == store.FindingCritical {
-		v.Verdict = cell{Text: "critical", Class: "bad"}
+		v.Verdict = cell{Text: "Critical", Class: "bad"}
 	}
 	// A critical verdict's reason is always "critical".
 	if f.JudgeReason != nil && *f.JudgeReason != scan.VerdictCritical {
-		v.Reason = strings.ReplaceAll(oneLine(*f.JudgeReason), "_", " ")
+		v.Reason = capital(strings.ReplaceAll(oneLine(*f.JudgeReason), "_", " "))
 	}
 
 	v.Place = oneLine(f.File) + ":" + strconv.Itoa(l.Seen.Line)
@@ -169,28 +169,28 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 
 	switch {
 	case l.State == store.StateMuted:
-		v.State = cell{Text: "muted", Class: "off", Title: "marked a false positive in a report PR"}
+		v.State = cell{Text: "Muted", Class: "off", Title: "marked a false positive in a report PR"}
 		if m := l.Mute; m != nil {
-			v.Notes = append(v.Notes, "by "+oneLine(m.MutedBy)+", "+ago(m.CreatedAt, now))
+			v.Notes = append(v.Notes, "By "+oneLine(m.MutedBy)+", "+ago(m.CreatedAt, now))
 			if m.Reason != nil {
 				v.Notes = append(v.Notes, strings.TrimSpace(report.Clean(*m.Reason)))
 			}
 		}
 	case l.State == store.StateResolved:
-		v.State = cell{Text: "resolved", Class: "on", Title: "a later scan found its file or its lines gone"}
-		how := "lines gone"
+		v.State = cell{Text: "Resolved", Class: "on", Title: "a later scan found its file or its lines gone"}
+		how := "Lines gone"
 		if r := f.ResolvedReason; r != nil && *r == store.ResolvedNotFoundAgain {
-			how, v.State.Title = "not found again", "its file changed, and the scan that read it did not find it again"
+			how, v.State.Title = "Not found again", "its file changed, and the scan that read it did not find it again"
 		}
-		v.Notes = append(v.Notes, how)
 		if f.ResolvedAt != nil {
-			v.Notes = append(v.Notes, ago(*f.ResolvedAt, now))
+			how += ", " + ago(*f.ResolvedAt, now)
 			v.State.Title += ", " + at(*f.ResolvedAt)
 		}
+		v.Notes = append(v.Notes, how)
 	case l.Report != nil:
-		v.State = cell{Text: "reported", Class: "run"}
+		v.State = cell{Text: "Reported", Class: "run"}
 	default:
-		v.State = cell{Text: "not reported", Class: "off"}
+		v.State = cell{Text: "Not reported", Class: "off"}
 		if l.Verdict != store.FindingCritical {
 			v.State.Title = "only critical findings are reported"
 		}

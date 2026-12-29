@@ -210,7 +210,7 @@ func wantSession(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
 	return session
 }
 
-var tabPaths = []string{"/", "/findings", "/cost", "/operations"}
+var tabPaths = []string{"/", "/?team=good", "/findings?team=good", "/cost?team=good", "/operations?team=good"}
 
 func call(h http.Handler, method, path string) int {
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
@@ -304,7 +304,7 @@ func TestTabsNeedASession(t *testing.T) {
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != auth.PathLogin {
 				t.Errorf("%s: GET %s = %d to %q, want 303 to the login", name, path, w.Code, w.Header().Get("Location"))
 			}
-			for _, part := range []string{"maloney", "wordmark", `class="tabs"`, "<main"} {
+			for _, part := range []string{"Maloney", "wordmark", "<nav", "<main"} {
 				if strings.Contains(w.Body.String(), part) {
 					t.Errorf("%s: GET %s shows %q: %s", name, path, part, w.Body)
 				}
@@ -351,7 +351,7 @@ func TestLoginOpensTheTabs(t *testing.T) {
 			if got := w.Header().Get("Content-Security-Policy"); got != status.CSPForm {
 				t.Errorf("GET %s: CSP = %q, want status.CSPForm", path, got)
 			}
-			for _, part := range []string{"<b>" + user + "</b>", `action="` + auth.PathLogout + `"`, ">Logout<"} {
+			for _, part := range []string{">" + user + "</span>", `action="` + auth.PathLogout + `"`, ">Log out<"} {
 				if !strings.Contains(w.Body.String(), part) {
 					t.Errorf("GET %s does not show %q", path, part)
 				}

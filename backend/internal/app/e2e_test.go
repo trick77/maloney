@@ -250,19 +250,19 @@ func TestEndToEnd(t *testing.T) {
 
 	// 6. The status page: the team, its repos and counters, none of the
 	// finding texts or secrets.
-	html := statusPage(t, a, "/")
+	html := statusPage(t, a, "/?team=e2e")
 	// Day one's budget: a profile and a scan call for each of the two
 	// scanned repos; the judge is not counted.
 	budget, err := store.BudgetCallsUsed(ctx, a.DB, "e2e", day1)
 	if err != nil || budget != 4 {
 		t.Errorf("day 1 budget = %d, %v; want 4", budget, err)
 	}
-	for _, want := range []string{"<h2>e2e</h2>", fakes.SeedVulnerable, fakes.SeedClean, fakes.SeedLarge,
-		"over the clone size limit",
+	for _, want := range []string{"<h1>e2e</h1>", fakes.SeedVulnerable, fakes.SeedClean, fakes.SeedLarge,
+		"Over the clone size limit",
 		// Both of shop-api's findings (day one's, day two's) muted, none
 		// left critical.
 		"<b>2</b>muted",
-		fmt.Sprintf(`<td class="num">%d<span class="of"> / 10</span>`, budget)} {
+		fmt.Sprintf(`<td class="num budget">%d <span class="of">of 10</span>`, budget)} {
 		if !strings.Contains(html, want) {
 			t.Errorf("status page lacks %q", want)
 		}
@@ -362,7 +362,7 @@ func TestFindingLifecycle(t *testing.T) {
 		t.Errorf("day 3's comment = %s\nwant line 4 linked at %s", text, head)
 	}
 	// The status page lists it, linked to its line at the commit last scanned.
-	if html := statusPage(t, e.a, "/findings"); !strings.Contains(html, fmt.Sprintf(`href="%s/projects/%s/repos/%s/browse/%s?at=%s#4"`,
+	if html := statusPage(t, e.a, "/findings?team=e2e"); !strings.Contains(html, fmt.Sprintf(`href="%s/projects/%s/repos/%s/browse/%s?at=%s#4"`,
 		e.forge.URL, fakes.SeedProject, fakes.SeedVulnerable, fakes.FlawFile, head)) ||
 		!strings.Contains(html, fmt.Sprintf(">PR #%d</a>", prs[1].ID)) {
 		t.Errorf("the findings tab lacks the finding's links: %s", html)
@@ -454,7 +454,7 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 	if f.State != store.StateResolved || f.Finding.ResolvedReason == nil || *f.Finding.ResolvedReason != store.ResolvedNotFoundAgain {
 		t.Errorf("day 3: finding = %+v, want resolved, not found again", f)
 	}
-	if html := statusPage(t, e.a, "/findings?state=resolved"); !strings.Contains(html, "not found again") {
+	if html := statusPage(t, e.a, "/findings?team=e2e&state=resolved"); !strings.Contains(html, "Not found again") {
 		t.Error("the findings tab does not say how it was resolved")
 	}
 
@@ -580,7 +580,7 @@ func TestEndToEndGitHub(t *testing.T) {
 	if muteID == 0 {
 		t.Fatalf("no comment names %s: %+v", fakes.FlawFile, comments)
 	}
-	if html := statusPage(t, e.a, "/"); !strings.Contains(html, fmt.Sprintf(`href="%s/SHOP/shop-api/pull/%d"`, e.forge.URL, pr)) {
+	if html := statusPage(t, e.a, "/?team=e2e"); !strings.Contains(html, fmt.Sprintf(`href="%s/SHOP/shop-api/pull/%d"`, e.forge.URL, pr)) {
 		t.Error("status page lacks the link to the PR")
 	}
 

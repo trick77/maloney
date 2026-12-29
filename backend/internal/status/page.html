@@ -10,22 +10,19 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
-  <div class="meta">
-    <span>version <b>{{.Version}}</b></span>
-    <span>next scan day <b title="{{.NextDay.Title}}">{{.NextDay.Text}}</b></span>
-    <span>{{.MaxCalls}} budget calls, {{.MaxRepos}} {{if eq .MaxRepos 1}}repository{{else}}repositories{{end}} and {{.MaxUSD}} per team and day</span>
-{{- with .Account}}{{with .User}}
-    <span><b>{{.}}</b></span>{{end}}
-    <form class="logout" method="post" action="{{.LogoutPath}}"><button>Logout</button></form>{{end}}
-  </div>
-</header>
-<main>
-<nav class="tabs" aria-label="Views">
-{{range .Tabs}}  <a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
-{{end}}</nav>{{end}}
+  <a class="wordmark" href="./">Maloney</a>
+{{if .Tabs}}  <nav class="nav" aria-label="Views">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>
+{{end}}{{with .Account}}  <div class="user">{{with .User}}<span class="user-name" title="{{.}}">{{.}}</span>{{end}}<form method="post" action="{{.LogoutPath}}"><button class="signout">Log out</button></form></div>
+{{end}}</header>
+<main class="page">
+<section class="now">
+{{if .Crumb}}  <a class="crumb" href="./">All teams</a>
+{{end}}  <div class="hd"><h1>{{.Headline}}</h1>{{if or .Pill.Text .Next.Text}}<div class="facts">{{if .Pill.Text}}{{template "pill" .Pill}}{{end}}{{with .Next}}{{if .Text}}<span title="{{cap .Title}}">Next run <b>{{.Text}}</b></span>{{end}}{{end}}</div>{{end}}</div>
+{{with .Lede}}  <p>{{template "spans" .}}</p>
+{{end}}</section>
+{{end}}
 
-{{- define "foot"}}<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}.</div>
+{{- define "foot"}}<p class="note">{{.Note}}</p>
 </main>
 </body>
 </html>{{end}}
@@ -36,15 +33,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>{{.Title}}&ensp;·&ensp;maloney</title>
+<title>{{.Title}}&ensp;·&ensp;Maloney</title>
 <link rel="icon" type="image/svg+xml" href="{{.Up}}icon.svg?v={{.IconVersion}}">
 <style>{{.CSS}}</style>
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="{{.Up}}icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
+  <a class="wordmark" href="{{or .Up "./"}}">Maloney</a>
 </header>
-<main class="notice">
+<main class="page msg">
 <h1>{{.Title}}</h1>
 {{end}}
 
@@ -53,7 +50,8 @@
 </body>
 </html>{{end}}
 
-{{- define "login"}}{{template "barehead" .}}{{with .Error}}<p class="error" role="alert">{{.}}</p>
+{{- define "login"}}{{template "barehead" .}}<div class="panel pad login">
+{{with .Error}}<p class="error" role="alert">{{.}}</p>
 {{end}}{{if .OIDCPath}}<p><a class="btn primary" href="{{.OIDCPath}}">Log in</a></p>
 <details{{if .TokenError}} open{{end}}>
 <summary>Use the admin token instead</summary>
@@ -64,69 +62,35 @@
   <p class="hint"><code>BACKEND_ADMIN_TOKEN</code> from the server's environment.</p>
 </form>
 {{if .OIDCPath}}</details>
-{{end}}</main>
+{{end}}</div>
+</main>
 </body>
 </html>{{end}}
 
-{{- define "team"}}  <div class="th"><h2>{{.Slug}}</h2>{{if .Disabled}}<span class="pill bad">disabled</span>{{else}}<span class="facts"><span class="code">{{.Model}}</span>&ensp;·&ensp;{{.Language}}</span>{{if .Scanning}}<span class="pill on">scanning on</span>{{else}}<span class="pill off">scanning off</span>{{end}}{{end}}</div>
-{{end}}
+{{- define "spans"}}{{range .}}{{if eq .Class "b"}}<b>{{.Text}}</b>{{else if .Class}}<span class="{{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
-{{- define "period"}}<p class="period" title="{{.Period.Title}}">{{.Period.Text}}</p>
-{{if not .Teams}}<section class="team"><div class="panel"><p class="empty">No team is enabled.</p></div></section>{{end}}{{end}}
+{{- define "pill"}}<span class="pill {{.Class}}"{{with .Title}} title="{{cap .}}"{{end}}>{{.Text}}</span>{{end}}
+
+{{- define "cov"}}<svg class="cov {{.Class}}" aria-hidden="true" focusable="false">{{with .Width}}<rect width="{{.}}" height="100%"/>{{end}}</svg>{{end}}
+
+{{- define "counts"}}{{if .}}<span class="cnt">{{range .}}<span class="{{.Class}}" title="{{cap .Title}}"><b>{{.N}}</b>{{.Label}}</span>{{end}}</span>{{else}}<span class="na">None</span>{{end}}{{end}}
 
 {{- define "tiles"}}<dl class="tiles">
-{{range .}}          <div class="tile{{if .NA}} na{{end}}"{{with .Title}} title="{{.}}"{{end}}><dt>{{.Label}}</dt><dd class="v">{{.Value}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</dd>{{with .Meter}}<dd class="m"><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/><rect class="fill" width="{{.}}" height="8"/></svg></dd>{{end}}{{with .Note}}<dd class="n">{{.}}</dd>{{end}}</div>
+{{range .}}          <div class="tile{{if .NA}} off{{end}}"{{with .Title}} title="{{cap .}}"{{end}}><dt>{{.Label}}</dt><dd class="v">{{.Value}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</dd>{{with .Meter}}<dd class="m">{{template "meter" .}}</dd>{{end}}{{with .Note}}<dd class="n">{{.}}</dd>{{end}}</div>
 {{end}}        </dl>{{end}}
 
+{{- define "meter"}}<svg class="meter" aria-hidden="true" focusable="false">{{with .}}<rect width="{{.}}" height="100%"/>{{end}}</svg>{{end}}
+
 {{- define "rank"}}<ul class="rank">
-{{range .}}          <li{{if not .Width}} class="zero"{{end}}{{with .Title}} title="{{.}}"{{end}}><span class="l{{if .Code}} code{{end}}">{{.Label}}</span><svg class="hb" aria-hidden="true" focusable="false">{{with .Width}}<rect width="{{.}}" height="12" rx="4"/><rect width="4" height="12"/>{{end}}</svg><b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>
+{{range .}}          <li{{if not .Width}} class="zero"{{end}}{{with .Title}} title="{{cap .}}"{{end}}><span class="l{{if .Code}} code{{end}}">{{.Label}}</span>{{template "meter" .Width}}<b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>
 {{end}}        </ul>{{end}}
 
 {{- define "bar"}}{{if .Bar}}<svg class="seg" role="img" aria-label="{{.Aria}}" focusable="false">
-{{range .Bar}}              <rect class="{{.Class}}" x="{{or .X "0"}}" width="{{.Width}}" height="8"><title>{{.Title}}</title></rect>
-{{end}}{{range .Bar}}{{with .X}}              <line x1="{{.}}" x2="{{.}}" y1="0" y2="8"/>
+{{range .Bar}}              <rect class="{{.Class}}" x="{{or .X "0"}}" width="{{.Width}}" height="100%"><title>{{.Title}}</title></rect>
+{{end}}{{range .Bar}}{{with .X}}              <line x1="{{.}}" x2="{{.}}" y1="0" y2="100%"/>
 {{end}}{{end}}            </svg>{{end}}{{end}}
-
-{{- define "row"}}<li{{with .Title}} title="{{.}}"{{end}}><span class="l sw {{.Class}}">{{.Label}}</span><b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>{{end}}
 
 {{- define "split"}}{{template "bar" .}}
             <ul class="kv">
-{{range .Rows}}              {{template "row" .}}
+{{range .Rows}}              <li{{with .Title}} title="{{cap .}}"{{end}}><span class="l sw {{.Class}}">{{.Label}}</span><b>{{.Value}}<span class="of">{{.Share}}</span>{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</b></li>
 {{end}}            </ul>{{end}}
-
-{{- template "head" .}}
-{{if not .Teams}}<section class="team"><div class="panel"><p class="empty">No teams are configured. Add one to teams.yaml and restart.</p></div></section>{{end}}
-{{range .Teams}}<section class="team" id="team-{{.Slug}}">
-{{template "team" .}}{{if .Disabled}}  <div class="panel"><p class="reason"><span class="k">Why</span><code>{{.Reason}}</code></p></div>
-{{else}}
-  <div class="h3"><h3>Scan days</h3><p>Last {{$.DayLimit}}, newest first.</p></div>
-  <div class="panel scroll">
-{{if .Days}}  <table class="t days">
-    <thead><tr><th>Day</th><th>Outcome</th><th class="num" title="calls counted against the day's budget (profile, scan)">Budget</th><th class="num" title="every call, judge rounds included">Calls</th><th class="num">Cost</th></tr></thead>
-    <tbody>
-{{range .Days}}    <tr><td title="{{.Claimed}}">{{with .Year}}<span class="yr">{{.}}-</span>{{end}}{{.MonthDay}}</td><td><span class="pill {{.Outcome.Class}}"{{if .Outcome.Title}} title="{{.Outcome.Title}}"{{end}}>{{.Outcome.Text}}</span></td><td class="num">{{.Budget}}<span class="of"> / {{$.MaxCalls}}</span></td><td class="num">{{.Calls}}</td><td class="num">{{.Cost}}{{if .Unpriced}}<div class="sub">{{.Unpriced}}</div>{{end}}</td></tr>
-{{end}}    </tbody>
-  </table>
-{{else}}  <p class="empty">No scan day yet.</p>
-{{end}}  </div>
-
-  <div class="h3"><h3>Repositories</h3><p>Newest scan of each, findings counted over all scans.</p></div>
-  <div class="panel">
-{{if .Repos}}  <table class="t repos">
-    <thead><tr><th>Repository</th><th>Last scan</th><th>Head</th><th>When</th><th>Findings</th><th>Report</th></tr></thead>
-    <tbody>
-{{range .Repos}}    <tr>
-      <td class="repo"><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span></td>
-      <td data-label="Scan"><div class="state"><span class="pill {{.State.Class}}">{{.State.Text}}</span>{{if .Progress}}<progress value="{{.Done}}" max="{{.Total}}" aria-label="files done">{{.Done}} of {{.Total}}</progress><span class="why">{{.Progress}}</span>{{end}}{{if .State.Title}}<span class="why">{{.State.Title}}</span>{{end}}</div></td>
-      <td data-label="Head"><span class="code" title="{{.Branch}}">{{.Commit}}</span></td>
-      <td data-label="When"><span title="{{.When.Title}}">{{.When.Text}}</span></td>
-      <td data-label="Findings">{{if .Counts}}<span class="counts">{{range .Counts}}<span class="c {{.Class}}" title="{{.Title}}"><b>{{.N}}</b>{{.Label}}</span>{{end}}</span>{{else}}<span class="none">none</span>{{end}}</td>
-      <td data-label="Report">{{if .PR.URL}}<a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a>{{else if .PR.Text}}<span class="sub">{{.PR.Text}}</span>{{else}}<span class="none">none</span>{{end}}</td>
-    </tr>
-{{end}}    </tbody>
-  </table>
-{{else}}  <p class="empty">No repository scanned yet.</p>
-{{end}}  </div>
-{{end}}</section>
-{{end}}
-{{template "foot" .}}

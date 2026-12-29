@@ -70,10 +70,10 @@ func listDeps(t *testing.T) (Deps, seeder) {
 	return d, s
 }
 
-// cutAt splits a findings tab into its figures and its (first) list.
+// cutAt splits a findings tab into its figures and its list.
 func cutAt(t *testing.T, body string) (figures, list string) {
 	t.Helper()
-	figures, list, ok := strings.Cut(body, `id="findings-`)
+	figures, list, ok := strings.Cut(body, `id="judged"`)
 	if !ok {
 		t.Fatalf("no findings list: %s", body)
 	}
@@ -85,18 +85,18 @@ func TestFindingsList(t *testing.T) {
 	const reported, minor, muted, fixed = "Reported flaw", "Minor flaw", "Muted flaw", "Fixed flaw"
 	for query, want := range map[string][]string{
 		"":                                     {minor, reported},
-		"?state=open&verdict=critical":         {reported},
-		"?verdict=not_critical":                {minor},
-		"?state=muted":                         {muted},
-		"?state=resolved":                      {fixed},
-		"?state=all":                           {fixed, muted, minor, reported},
-		"?state=all&verdict=critical":          {fixed, muted, reported},
-		"?state=resolved&verdict=not_critical": nil,
+		"&state=open&verdict=critical":         {reported},
+		"&verdict=not_critical":                {minor},
+		"&state=muted":                         {muted},
+		"&state=resolved":                      {fixed},
+		"&state=all":                           {fixed, muted, minor, reported},
+		"&state=all&verdict=critical":          {fixed, muted, reported},
+		"&state=resolved&verdict=not_critical": nil,
 		// None of the choices: the default.
-		"?state=LEAK%22%3E%3Cb%3E&verdict=LEAK": {minor, reported},
+		"&state=LEAK%22%3E%3Cb%3E&verdict=LEAK": {minor, reported},
 	} {
 		t.Run(query, func(t *testing.T) {
-			body := page(t, d, "/findings"+query)
+			body := page(t, d, "/findings?team=alpha"+query)
 			_, list := cutAt(t, body)
 			var got []string
 			for _, m := range regexp.MustCompile(`<summary>([^<]*)</summary>`).FindAllStringSubmatch(list, -1) {
@@ -117,23 +117,24 @@ func TestFindingsList(t *testing.T) {
 		})
 	}
 
-	_, list := cutAt(t, page(t, d, "/findings?state=all"))
+	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=all"))
 	wantAll(t, list,
-		`<span class="pill bad">critical</span><span class="code">injection</span>`,
-		`<span class="pill ">not critical</span><span class="why">limited impact</span>`,
+		`<span class="pill bad">Critical</span><span class="l2 code">injection</span>`,
+		`<span class="pill ">Not critical</span><span class="l2">Limited impact</span>`,
 		`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/browse/src/pay.go?at=`+listCommit+
-			`#42" class="code" rel="noopener noreferrer" title="at commit a1b2c3d4e5">src/pay.go:42-44</a>`,
-		`<span title="first found 2026-12-05 10:00 UTC">9d</span>`,
+			`#42" class="code" rel="noopener noreferrer" title="At commit a1b2c3d4e5">src/pay.go:42-44</a>`,
+		`<span title="First found 2026-12-05 10:00 UTC">9d</span>`,
 		"<p>Why it is one.</p>", "<p>How to use it.</p>", "<pre>db.Query(q)</pre>", "<pre>q := r.Form(x)</pre>",
-		`<span class="pill run">reported</span><span class="why" title="reported 2026-12-08 10:00 UTC, pull request open">in `+
+		`<span class="pill run">Reported</span><span class="l2" title="Reported 2026-12-08 10:00 UTC, pull request open">In `+
 			`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a></span>`,
-		`<span class="pill off" title="only critical findings are reported">not reported</span>`,
-		`muted</span><span class="why">by alice, 3d ago</span><span class="why">the proxy checks the role</span>`,
-		`<span class="pill on" title="a later scan found its file or its lines gone, 2026-12-12 10:00 UTC">resolved</span>`+
-			`<span class="why">lines gone</span><span class="why">2d ago</span>`,
-		// The filters keep each other's value and lead back to the list.
-		`<a href="findings#findings-alpha">open</a>`, `<a href="findings?state=all#findings-alpha" aria-current="true">all</a>`,
-		`<a href="findings?state=all&amp;verdict=critical#findings-alpha">critical</a>`)
+		`<span class="pill off" title="Only critical findings are reported">Not reported</span>`,
+		// A reviewer's own words stay as written.
+		`Muted</span><span class="l2">By alice, 3d ago</span><span class="l2">the proxy checks the role</span>`,
+		`<span class="pill on" title="A later scan found its file or its lines gone, 2026-12-12 10:00 UTC">Resolved</span>`+
+			`<span class="l2">Lines gone, 2d ago</span>`,
+		// The filters keep the team and each other's value, and lead back to the list.
+		`<a href="findings?team=alpha#judged">Open</a>`, `<a href="findings?state=all&amp;team=alpha#judged" aria-current="true">All</a>`,
+		`<a href="findings?state=all&amp;team=alpha&amp;verdict=critical#judged">Critical</a>`)
 	if strings.Contains(list, "masked") {
 		t.Error("masking said without a secret")
 	}
@@ -146,9 +147,9 @@ func TestFindingsListNotFoundAgain(t *testing.T) {
 	scan, err := store.InsertScan(t.Context(), s.db, newScan("alpha", "PAY", "api", listCommit, 30), t0.Add(-time.Hour))
 	s.must(err)
 	s.must(store.CompleteScan(t.Context(), s.db, scan, "", []int64{id}, t0.Add(-time.Hour)))
-	_, list := cutAt(t, page(t, d, "/findings?state=resolved"))
-	wantAll(t, list, `<span class="pill on" title="its file changed, and the scan that read it did not find it again, 2026-12-14 09:00 UTC">`+
-		`resolved</span><span class="why">not found again</span><span class="why">1h ago</span>`)
+	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=resolved"))
+	wantAll(t, list, `<span class="pill on" title="Its file changed, and the scan that read it did not find it again, 2026-12-14 09:00 UTC">`+
+		`Resolved</span><span class="l2">Not found again, 1h ago</span>`)
 }
 
 // The lifecycle figures: what is open by age, whenever it was found, and what
@@ -156,24 +157,23 @@ func TestFindingsListNotFoundAgain(t *testing.T) {
 func TestLifecycleFigures(t *testing.T) {
 	d, s := listDeps(t)
 	s.flaw(1, store.FindingNotCritical, "limited_impact", t0.AddDate(0, 0, -100), store.Finding{Headline: "Old flaw"})
-	figures, _ := cutAt(t, page(t, d, "/findings"))
+	figures, _ := cutAt(t, page(t, d, "/findings?team=alpha"))
 	bar := func(label, width, value string) string {
-		return `<span class="l">` + label + `</span><svg class="hb" aria-hidden="true" focusable="false"><rect width="` + width +
-			`" height="12" rx="4"/><rect width="4" height="12"/></svg><b>` + value + `</b>`
+		return `<span class="l">` + label + `</span>` + meterOf(width) + `<b>` + value + `</b>`
 	}
 	wantAll(t, figures,
 		tileOf("Critical", "1"), tileOf("Not critical", "2"),
-		bar("under 7 days", "100.00%", `1<span class="of">0 critical</span>`), bar("7 to 30 days", "100.00%", `1<span class="of">1 critical</span>`),
-		`<span class="l">30 to 90 days</span><svg class="hb" aria-hidden="true" focusable="false"></svg><b>0<span class="of">0 critical</span></b>`,
+		bar("Under 7 days", "100.00%", `1<span class="of">0 critical</span>`), bar("7 to 30 days", "100.00%", `1<span class="of">1 critical</span>`),
+		bar("30 to 90 days", "", `0<span class="of">0 critical</span>`),
 		bar("90 days and more", "100.00%", `1<span class="of">0 critical</span>`),
 		// Found seven days ago, fixed two days ago.
 		tileOf("Fixed, critical", "1"), tileOf("Median time to fix, critical", "5d"),
-		tileOf("Fixed, not critical", "0"), naTile("Median time to fix, not critical", "none fixed"))
+		tileOf("Fixed, not critical", "0"), naTile("Median time to fix, not critical", "None fixed"))
 
 	// Fixed before the period: no figure.
 	d.Now = func() time.Time { return t0.AddDate(0, 0, 60) }
-	figures, _ = cutAt(t, page(t, d, "/findings"))
-	wantAll(t, figures, tileOf("Fixed, critical", "0"), naTile("Median time to fix, critical", "none fixed"))
+	figures, _ = cutAt(t, page(t, d, "/findings?team=alpha"))
+	wantAll(t, figures, tileOf("Fixed, critical", "0"), naTile("Median time to fix, critical", "None fixed"))
 }
 
 // Without a link's parts the place stands as text.
@@ -184,7 +184,7 @@ func TestFindingsListWithoutLink(t *testing.T) {
 		"no page": func(*config.Team, string, string, string, string, int) string { return "" },
 	} {
 		d.BrowseURL = browse
-		if _, list := cutAt(t, page(t, d, "/findings")); !strings.Contains(list, `<span class="code">src/pay.go:42-44</span>`) {
+		if _, list := cutAt(t, page(t, d, "/findings?team=alpha")); !strings.Contains(list, `<span class="code">src/pay.go:42-44</span>`) {
 			t.Errorf("%s: the place is missing or linked", name)
 		}
 	}
@@ -199,11 +199,11 @@ func TestFindingsListIsCut(t *testing.T) {
 	}
 	const cut = "Only the newest 200 are shown."
 	add(ListLimit)
-	if body := page(t, d, "/findings"); strings.Count(body, "<summary>") != ListLimit || strings.Contains(body, cut) {
+	if body := page(t, d, "/findings?team=alpha"); strings.Count(body, "<summary>") != ListLimit || strings.Contains(body, cut) {
 		t.Errorf("%d findings at the limit, cut said = %v", strings.Count(body, "<summary>"), strings.Contains(body, cut))
 	}
 	add(1)
-	body := page(t, d, "/findings")
+	body := page(t, d, "/findings?team=alpha")
 	if n := strings.Count(body, "<summary>"); n != ListLimit || !strings.Contains(body, cut) || !strings.Contains(body, "flaw 0 of 1<") {
 		t.Errorf("%d findings over the limit, want the newest %d and a line saying so", n, ListLimit)
 	}
@@ -224,7 +224,7 @@ func TestFindingsListIsInert(t *testing.T) {
 	_, _, err := store.InsertMute(t.Context(), s.db, id, 42, 9, evil("MUTER"), evil("WHY"), t0)
 	s.must(err)
 
-	res, body := get(t, Routes(d), "/findings?state=muted")
+	res, body := get(t, Routes(d), "/findings?team=alpha&state=muted")
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", res.StatusCode)
 	}
@@ -260,7 +260,7 @@ func TestFindingsListMasksSecrets(t *testing.T) {
 		Evidence: []string{"flagged evidence line"}, Proof: []string{"flagged proof line"}})
 	s.flaw(1, store.FindingCritical, "critical", t0, store.Finding{Headline: "two lines",
 		Evidence: []string{"call()"}, Proof: []string{"static final String DB_PASSWORD =", `    "correcthorse";`}})
-	_, list := cutAt(t, page(t, d, "/findings"))
+	_, list := cutAt(t, page(t, d, "/findings?team=alpha"))
 	for _, secret := range []string{"hunter2pass", "flagged", "correcthorse"} {
 		if strings.Contains(list, secret) {
 			t.Errorf("the page shows %q", secret)

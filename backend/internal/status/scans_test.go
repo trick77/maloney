@@ -1,0 +1,331 @@
+package status
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/store"
+)
+
+func TestScansPage(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, nil)
+	seedAlpha(t, &d)
+	body := page(t, d, "/?team=alpha")
+	wantAll(t, body,
+		// title area
+		`<a class="crumb" href="./">All teams</a>`, `<h1>alpha</h1>`, `<span class="pill on">Scanning on</span>`,
+		`<span title="In 16h, 2026-12-15 02:00 UTC">Next run <b>tomorrow, 02:00</b></span>`,
+		`<p><b>1 of 4</b> repositories is read in full, 1 in part, 2 not at all. <span class="bad">2 critical findings</span> are open, in no open report PR.</p>`,
+		// coverage
+		`<li><svg class="cov full" aria-hidden="true" focusable="false"><rect width="100%" height="100%"/></svg><span class="nm">api</span><span class="pc">All read</span></li>`,
+		`<svg class="cov run" aria-hidden="true" focusable="false"><rect width="30.00%" height="100%"/></svg><span class="nm">web</span><span class="pc">30%, reading now</span>`,
+		`<svg class="cov " aria-hidden="true" focusable="false"></svg><span class="nm">monorepo</span><span class="pc">Not read</span>`,
+		`<b>42 of 100</b> files read in the three repositories scanned so far. The size of the other one is not known yet.`,
+		// two projects: a row each
+		"By Bitbucket project. Newest scan of each",
+		`<tr class="grp"><th scope="rowgroup"><b>OPS</b> 1 repository</th><td>Nothing read yet</td><td></td><td></td><td><span class="na">None</span></td><td></td></tr>`,
+		`<b>PAY</b> 3 repositories</th><td>42 of 100 files, 42%</td><td></td><td></td><td><span class="cnt"><span class="crit" title="Judged critical"><b>2</b>critical</span>`,
+		// repositories: every state
+		`<span class="pill on">Completed</span><span class="l2">Scanned again after a new commit, once the report PR is closed</span>`,
+		`<span class="pill bad">Abandoned</span>`, `<span class="pill warn">Too large</span>`,
+		`<span class="l2">12 of 40 files, 30%</span>`, `<span class="l2">All 30 files</span>`,
+		`<span class="pill run">Running</span><span class="l2">Being read now, stays on this commit</span>`,
+		`<span title="2026-12-14 09:35 UTC">25 min ago</span><span class="l2 code" title="main">deadbeefca</span>`,
+		`<span title="2026-12-14 07:00 UTC">Today, 07:00</span>`, `<span title="2026-12-12 09:00 UTC">Dec 12</span>`,
+		`<span class="" title="Judged real but not critical"><b>4</b>not critical</span>`, `<b>3</b>invalid`,
+		`<span class="mute" title="Marked a false positive in a report PR"><b>1</b>muted</span>`,
+		`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a>`,
+		`<td class="pr"><span class="opening">Opening</span></td>`,
+		// daily runs
+		"stops at the first limit it reaches: 3 budget calls, 1 repository or $2.50.",
+		// today: the running scan's one unpriced call, no cost to show
+		`<tr><th scope="row" title="Started 2026-12-14 02:00 UTC">Today</th><td class="end"><span class="pill run">In progress</span><span class="ex">Scanning now</span></td>`+
+			`<td class="num budget">1 <span class="of">of 3</span></td><td class="num calls">1</td><td class="num cost">–<span class="un">&#43; 1 unpriced</span></td></tr>`,
+		`<th scope="row" title="Started 2026-12-13 02:00 UTC, finished 2026-12-13 04:00 UTC">Dec 13</th><td class="end"><span class="pill ">Budget spent</span>`,
+		`<td class="num budget">2 <span class="of">of 3</span></td><td class="num calls">3</td><td class="num cost">$1.75<span class="un">&#43; 1 unpriced</span></td>`,
+		`<span class="pill bad">Failed</span><span class="ex">An error ended the run; the log says which</span>`,
+		"Rendered Dec 14, 10:00, times in UTC. Counts only: finding texts are on a team&#39;s Findings page. Version 1.2.3.")
+	// The limits stand beside the daily runs, not at the foot too.
+	if strings.Contains(body, "Per team and day") || strings.Contains(body, `class="older"`) {
+		t.Error("limits said twice, or days folded that are not there")
+	}
+	// By project, then name.
+	_, table, _ := strings.Cut(body, `class="t repos"`)
+	order := []string{">monorepo<", ">api<", ">legacy<", ">web<"}
+	for i := 1; i < len(order); i++ {
+		if strings.Index(table, order[i-1]) > strings.Index(table, order[i]) {
+			t.Errorf("%s after %s", order[i-1], order[i])
+		}
+	}
+}
+
+// One project needs no row of its own: the hint names it.
+func TestOneProjectIsFlat(t *testing.T) {
+	d, s := statsDeps(t)
+	s.completed("alpha", "PAY", "api", "", 10, 0, t0.Add(-time.Hour))
+	// The forge compares keys without case: no second project.
+	d.Repos = func(string) []store.RepoRef {
+		return []store.RepoRef{{Project: "PAY", Repo: "api"}, {Project: "pay", Repo: "web"}}
+	}
+	body := page(t, d, "/?team=alpha")
+	wantAll(t, body, `All in Bitbucket project <span class="code">PAY</span>. Newest scan`, `<span class="name">web</span>`)
+	if strings.Contains(body, `class="grp"`) {
+		t.Error("a group row for the only project")
+	}
+	d.Teams[0].Forge.Kind = config.KindGitHub
+	wantAll(t, page(t, d, "/?team=alpha"), `All in GitHub owner <span class="code">PAY</span>.`)
+	d.Repos = func(string) []store.RepoRef {
+		return []store.RepoRef{{Project: "PAY", Repo: "api"}, {Project: "octo", Repo: "web"}}
+	}
+	body = page(t, d, "/?team=alpha")
+	wantAll(t, body, "By GitHub owner.", `<b>octo</b> 1 repository</th>`, `<b>PAY</b> 1 repository</th><td>All 10 files</td>`)
+	if n := strings.Count(body, `class="grp"`); n != 2 {
+		t.Errorf("%d group rows, want 2", n)
+	}
+}
+
+// Up to 30 repositories have a coverage cell each, more are three counts.
+func TestCoverageOfManyRepositories(t *testing.T) {
+	d, s := statsDeps(t)
+	var refs []store.RepoRef
+	for i := range maxCoverCells {
+		refs = append(refs, store.RepoRef{Project: "PAY", Repo: fmt.Sprintf("repo-%02d", i)})
+	}
+	d.Repos = func(string) []store.RepoRef { return refs }
+	s.completed("alpha", "PAY", "repo-00", "", 1300, 0, t0.Add(-time.Hour))
+	s.completed("alpha", "PAY", "repo-01", "", 1200, 0, t0.Add(-time.Hour))
+	s.running("alpha", "PAY", "repo-02", "c", 1000, 100, 0, t0.Add(-time.Hour), t0)
+	body := page(t, d, "/?team=alpha")
+	if n := strings.Count(body, `<span class="nm">`); n != maxCoverCells {
+		t.Errorf("%d cells, want one per repository", n)
+	}
+	wantAll(t, body, "<b>2,600 of 3,500</b> files read in the three repositories scanned so far. The size of the other 27 is not known yet.",
+		`<span class="pc">10%</span>`)
+
+	refs = append(refs, store.RepoRef{Project: "PAY", Repo: "one-more"})
+	body = page(t, d, "/?team=alpha")
+	if n := strings.Count(body, `<span class="nm">`); n != 3 {
+		t.Errorf("%d cells, want 3", n)
+	}
+	wantAll(t, body, `<rect width="6.45%" height="100%"/></svg><span class="nm">2 repositories</span><span class="pc">Read in full</span>`,
+		`<span class="nm">1 repository</span><span class="pc">Read in part</span>`,
+		`<span class="nm">28 repositories</span><span class="pc">Not read</span>`,
+		"<b>2 of 31</b> repositories are read in full, 1 in part, 28 not at all.", `<span class="name">one-more</span>`)
+}
+
+func TestReading(t *testing.T) {
+	scan := func(status string, scanned, skipped, total int) teamRepo {
+		return teamRepo{Status: &store.RepoStatus{LastScan: store.ScanSummary{Status: status, FilesScanned: scanned,
+			FilesSkipped: skipped, FilesTotal: total}}}
+	}
+	for name, c := range map[string]struct {
+		repo         teamRepo
+		files, class string
+		width        string
+	}{
+		"never scanned": {teamRepo{}, "Nothing read yet", "", ""},
+		"too large":     {scan(store.ScanTooLarge, 0, 0, 0), "Nothing read yet", "", ""},
+		"running":       {scan(store.ScanRunning, 200, 12, 640), "212 of 640 files, 33%", "run", "33.12%"},
+		"just started":  {scan(store.ScanRunning, 0, 0, 640), "Nothing read yet", "run", ""},
+		// Neither rounds to an end it has not reached.
+		"almost all": {scan(store.ScanAbandoned, 1999, 0, 2000), "1,999 of 2,000 files, 99%", "", "99.95%"},
+		"hardly any": {scan(store.ScanAbandoned, 1, 0, 2000), "1 of 2,000 files, 1%", "", "0.05%"},
+		"all":        {scan(store.ScanCompleted, 300, 18, 318), "All 318 files", "full", "100%"},
+		"one file":   {scan(store.ScanCompleted, 1, 0, 1), "All 1 file", "full", "100%"},
+		"no file":    {scan(store.ScanCompleted, 0, 0, 0), "No file to read", "full", "100%"},
+	} {
+		r := readingOf(c.repo)
+		if got := r.files(); got != c.files {
+			t.Errorf("%s: %q, want %q", name, got, c.files)
+		}
+		if b := r.bar(); b.Class != c.class || b.Width != c.width {
+			t.Errorf("%s: bar %q %q, want %q %q", name, b.Class, b.Width, c.class, c.width)
+		}
+	}
+	if got := sumOf([]reading{{Done: 5, Total: 5}, {}}); got != "5 of 5 known files" {
+		t.Errorf("a project with an unscanned repository = %q", got)
+	}
+}
+
+func TestCoverLede(t *testing.T) {
+	full, part, none := reading{Done: 1, Total: 1}, reading{Done: 1, Total: 2}, reading{}
+	for want, reads := range map[string][]reading{
+		"": nil,
+		"1 of 3 repositories is read in full, 1 in part, 1 not at all. ": {full, part, none},
+		"2 of 3 repositories are read in full, 1 in part. ":              {full, full, part},
+		"0 of 1 repository are read in full, 1 not at all. ":             {none},
+		"All 2 repositories are read in full. ":                          {full, full},
+		"All 1 repository is read in full. ":                             {full},
+	} {
+		got := ""
+		for _, s := range coverLede(reads) {
+			got += s.Text
+		}
+		if got != want {
+			t.Errorf("%v: %q, want %q", reads, got, want)
+		}
+	}
+}
+
+// The newest 7 days show, up to 7 older ones are folded away without a script.
+func TestDailyRunsFold(t *testing.T) {
+	d, s := statsDeps(t)
+	add := func(from, to int) {
+		for i := from; i < to; i++ {
+			at := t0.AddDate(0, 0, -i)
+			s.day("alpha", at.Format(time.DateOnly), at, store.DayBudgetSpent, at)
+		}
+	}
+	split := func() (shown, folded string) {
+		t.Helper()
+		_, days, _ := strings.Cut(page(t, d, "/?team=alpha"), `class="t days"`)
+		shown, folded, _ = strings.Cut(days, "<details")
+		return shown, folded
+	}
+	const row = "Budget spent"
+	add(0, dayFold)
+	if shown, folded := split(); strings.Count(shown, row) != dayFold || folded != "" {
+		t.Errorf("%d days: %d shown, %q folded", dayFold, strings.Count(shown, row), folded)
+	}
+	add(dayFold, dayFold+1)
+	if _, folded := split(); !strings.Contains(folded, "<summary>Show 1 older day</summary>") {
+		t.Errorf("one more: %s", folded)
+	}
+	add(dayFold+1, DayLimit+3)
+	shown, folded := split()
+	if strings.Count(shown, row) != dayFold || strings.Count(folded, row) != DayLimit-dayFold ||
+		!strings.Contains(folded, "<summary>Show 7 older days</summary>") {
+		t.Errorf("%d shown, %d folded", strings.Count(shown, row), strings.Count(folded, row))
+	}
+	if !strings.Contains(shown, ">Today<") || !strings.Contains(shown, ">Dec 8<") || !strings.Contains(folded, ">Dec 7<") {
+		t.Error("not the newest days first")
+	}
+}
+
+// A repo the team holds but never scanned shows as such, once; a scanned
+// one keeps its scan row whatever the spelling Repos gives.
+func TestNotScannedYet(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, nil)
+	s := seeder{t: t, db: d.DB}
+	s.ended("alpha", "PAY", "api", "a1b2c3d4e5f60718", store.ScanCompleted, "", t0.Add(-31*time.Hour), t0.Add(-3*time.Hour))
+	s.ended("alpha", "OPS", "gone", "0123456789", store.ScanAbandoned, store.EndTooManyFailures, t0.Add(-4*time.Hour), t0.Add(-4*time.Hour))
+	var refs []store.RepoRef
+	d.Repos = func(string) []store.RepoRef { return refs }
+	const notListed = "ones never scanned may be missing here"
+	if body := page(t, d, "/?team=alpha"); !strings.Contains(body, notListed) || strings.Contains(body, "Not scanned yet") {
+		t.Error("before a run listed the repositories the page does not say that some may be missing")
+	}
+	refs = []store.RepoRef{{Project: "pay", Repo: "API"}, {Project: "PAY", Repo: "fresh"}, {Project: "PAY", Repo: "fresh"}}
+	body := page(t, d, "/?team=alpha")
+	if n := strings.Count(body, "Not scanned yet"); n != 1 {
+		t.Errorf("not scanned yet shown %d times, want once (PAY/fresh)", n)
+	}
+	wantAll(t, body, `<span class="name">fresh</span>`, "Waiting for its turn", `<td class="when"><span class="na">None</span></td>`,
+		"Too many failures in a row; not in the team&#39;s latest repository list")
+	if strings.Count(body, `<span class="name">api</span>`) != 1 || strings.Contains(body, `<span class="name">API</span>`) {
+		t.Error("PAY/api listed again under Repos' spelling")
+	}
+	if strings.Contains(body, notListed) {
+		t.Error("listed, and said to be missing")
+	}
+}
+
+// Every state of a repository says what happens next, as the runner does it.
+func TestRepoState(t *testing.T) {
+	pr := &store.PR{}
+	cut, moved, failures, gone, branch := store.EndChunkLimit, store.EndHeadMoved, store.EndTooManyFailures, store.EndRepoGone,
+		store.EndBranchGone
+	scan := func(status string, reason *string) store.ScanSummary {
+		return store.ScanSummary{Status: status, EndReason: reason, FilesScanned: 4, FilesSkipped: 1, FilesTotal: 1210}
+	}
+	failing := scan(store.ScanRunning, nil)
+	failing.FailedAttempts = 2
+	for _, c := range []struct {
+		scan        store.ScanSummary
+		pr          *store.PR
+		off, live   bool
+		gone        bool
+		text, class string
+		next        string
+	}{
+		{scan: scan(store.ScanRunning, nil), live: true, text: "Running", class: "run", next: "Being read now, stays on this commit"},
+		{scan: scan(store.ScanRunning, nil), text: "Running", class: "run", next: "Continues with the next run, on this commit"},
+		{scan: scan(store.ScanRunning, nil), off: true, text: "Running", class: "run", next: "On hold while scanning is off"},
+		{scan: failing, text: "Running", class: "run", next: "Continues with the next run, on this commit; the last 2 attempts failed"},
+		{scan: scan(store.ScanCompleted, nil), text: "Completed", class: "on", next: "Scanned again after a new commit"},
+		{scan: scan(store.ScanCompleted, nil), pr: pr, text: "Completed", class: "on",
+			next: "Scanned again after a new commit, once the report PR is closed"},
+		{scan: scan(store.ScanCompleted, nil), off: true, text: "Completed", class: "on"},
+		{scan: scan(store.ScanCompleted, nil), gone: true, text: "Completed", class: "on", next: "Not in the team's latest repository list"},
+		{scan: scan(store.ScanCompleted, &cut), text: "Chunk limit", class: "warn", next: "Completed early, 1,205 files stay unread"},
+		{scan: scan(store.ScanAbandoned, &moved), text: "Abandoned", class: "bad", next: "Its commit is gone, a scan of the newer one took over"},
+		{scan: scan(store.ScanAbandoned, &failures), text: "Abandoned", class: "bad",
+			next: "Too many failures in a row; starts over when its turn comes"},
+		{scan: scan(store.ScanAbandoned, &failures), off: true, text: "Abandoned", class: "bad", next: "Too many failures in a row"},
+		{scan: scan(store.ScanAbandoned, &gone), gone: true, text: "Abandoned", class: "bad",
+			next: "Repository gone, archived or no longer the team's"},
+		{scan: scan(store.ScanAbandoned, &branch), text: "Abandoned", class: "bad",
+			next: "The scanned branch is gone; starts over on the default branch"},
+		{scan: scan(store.ScanTooLarge, nil), text: "Too large", class: "warn",
+			next: "Over the clone size limit; tried again after a new commit"},
+	} {
+		r := teamRepo{Status: &store.RepoStatus{LastScan: c.scan, LivePR: c.pr}, Held: !c.gone}
+		state, next := repoState(r, !c.off, c.live)
+		if state.Text != c.text || state.Class != c.class || next != c.next {
+			t.Errorf("%+v: %q %q %q, want %q %q %q", c.scan, state.Text, state.Class, next, c.text, c.class, c.next)
+		}
+	}
+	if state, next := repoState(teamRepo{Held: true}, false, false); state.Text != "Not scanned yet" || next != "Waits until scanning is on" {
+		t.Errorf("not scanned, scanning off: %q %q", state.Text, next)
+	}
+}
+
+// Every outcome the runner writes has a label and a sentence of its own: a raw
+// constant on the page would mean one was added without its wording.
+func TestOutcomeLabels(t *testing.T) {
+	for name, want := range map[string]cell{
+		store.DayBudgetSpent:   {Text: "Budget spent"},
+		store.DayRepoLimit:     {Text: "Repo limit"},
+		store.DayCostLimit:     {Text: "Cost limit"},
+		store.DayNothingToScan: {Text: "Nothing to scan"},
+		store.DayFailed:        {Text: "Failed", Class: "bad"},
+		store.DayModelFailed:   {Text: "Model failed", Class: "bad"},
+		store.DayForgeFailed:   {Text: "Forge failed", Class: "bad"},
+		store.DayInterrupted:   {Text: "Interrupted", Class: "warn"},
+	} {
+		got, why := outcome(store.DayStatus{Outcome: &name}, false)
+		if got != want {
+			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+		if why == "" {
+			t.Errorf("%s: no explanation", name)
+		}
+	}
+}
+
+// Only the current scan day of a team that scans is a run going on: a day left
+// open otherwise is what a shutdown cut off.
+func TestOpenDay(t *testing.T) {
+	d, s := statsDeps(t)
+	s.day("alpha", "2026-12-13", t0.Add(-32*time.Hour), "", time.Time{})
+	s.running("alpha", "PAY", "web", "c", 40, 10, 0, t0.Add(-32*time.Hour), t0.Add(-31*time.Hour))
+	const live, cut, reading = `>In progress<`, `<span class="pill warn">Interrupted</span><span class="ex">Cut off by a shutdown</span>`, "reading now"
+	body := page(t, d, "/?team=alpha")
+	wantAll(t, body, cut, "Continues with the next run")
+	if strings.Contains(body, live) || strings.Contains(body, reading) {
+		t.Error("yesterday's day is shown as running")
+	}
+	// Before today's start it is still the current one.
+	d.Now = func() time.Time { return t0.Add(-9 * time.Hour) }
+	wantAll(t, page(t, d, "/?team=alpha"), live, reading, "Next run <b>today, 02:00</b>")
+	wantAll(t, page(t, d, "/"), `<td data-label="Today's run"><span class="pill run">In progress</span></td>`)
+	d.Teams[0].SecurityScan = false
+	body = page(t, d, "/?team=alpha")
+	wantAll(t, body, cut, "On hold while scanning is off", `<span class="pill off">Scanning off</span>`, "Scanning is off for this team")
+	if strings.Contains(body, live) || strings.Contains(body, "Next run") {
+		t.Error("a team switched off is shown as running, or with a next run")
+	}
+}

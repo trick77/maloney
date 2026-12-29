@@ -13,13 +13,9 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// statsDeps is alpha alone, with one model that has a list rate.
+// statsDeps is alpha alone, beside a disabled team.
 func statsDeps(t *testing.T) (Deps, seeder) {
 	d := deps(t, []*config.Team{alpha()}, map[string]string{"off": "model: unknown"})
-	d.Rates = func(profile string) (ListRate, bool) {
-		return ListRate{Input: 3_000_000_000, CacheRead: 300_000_000, CacheWrite: 3_750_000_000, Output: 15_000_000_000},
-			profile == "listed" || profile == ""
-	}
 	return d, seeder{t: t, db: d.DB}
 }
 
@@ -52,6 +48,14 @@ func naTile(label, reason string) string {
 	return tileOf(label, "–") + `<dd class="n">` + reason + `</dd>`
 }
 
+// meterOf is a bar's markup, "" for an empty one.
+func meterOf(width string) string {
+	if width != "" {
+		width = `<rect width="` + width + `" height="100%"/>`
+	}
+	return `<svg class="meter" aria-hidden="true" focusable="false">` + width + `</svg>`
+}
+
 func TestPeriod(t *testing.T) {
 	zurich, err := time.LoadLocation("Europe/Zurich")
 	if err != nil {
@@ -68,30 +72,35 @@ func TestTabs(t *testing.T) {
 	d, _ := statsDeps(t)
 	seedAlpha(t, &d)
 	for _, tab := range []struct{ path, link string }{
-		{"/", `<a href="./" aria-current="page">Status</a>`},
-		{"/findings", `<a href="findings" aria-current="page">Findings</a>`},
-		{"/cost", `<a href="cost" aria-current="page">Cost</a>`},
-		{"/operations", `<a href="operations" aria-current="page">Operations</a>`},
+		{"/", `<a href="./?team=alpha" aria-current="page">Scans</a>`},
+		{"/findings", `<a href="findings?team=alpha" aria-current="page">Findings</a>`},
+		{"/operations", `<a href="operations?team=alpha" aria-current="page">Operations</a>`},
+		{"/cost", `<a href="cost?team=alpha" aria-current="page">Cost</a>`},
 	} {
-		body := page(t, d, tab.path)
-		wantAll(t, body, `<nav class="tabs" aria-label="Views">`, tab.link, "<h2>alpha</h2>")
+		body := page(t, d, tab.path+"?team=alpha")
+		wantAll(t, body, `<nav class="nav" aria-label="Views">`, tab.link, "<h1>alpha</h1>")
 		if n := strings.Count(body, `" aria-current="page">`); n != 1 {
 			t.Errorf("%s: %d current tabs, want 1", tab.path, n)
 		}
-		for _, href := range []string{"./", "findings", "cost", "operations"} {
-			if !strings.Contains(body, `<a href="`+href+`"`) {
-				t.Errorf("%s: no link to %s", tab.path, href)
+		at := -1
+		for _, href := range []string{"./", "findings", "operations", "cost"} {
+			i := strings.Index(body, `<a href="`+href+`?team=alpha"`)
+			if i <= at {
+				t.Errorf("%s: no link to %s, or out of order", tab.path, href)
 			}
+			at = i
 		}
-		statusTab := tab.path == "/"
-		if strings.Contains(body, "<h2>off</h2>") != statusTab {
-			t.Errorf("%s: disabled team shown = %v", tab.path, !statusTab)
+		scans := tab.path == "/"
+		if strings.Contains(body, "<h2>Daily runs</h2>") != scans || strings.Contains(body, "<h2>Repositories</h2>") != scans {
+			t.Errorf("%s: daily runs and repositories belong on Scans only", tab.path)
 		}
-		if strings.Contains(body, "<h3>Scan days</h3>") != statusTab || strings.Contains(body, "<h3>Repositories</h3>") != statusTab {
-			t.Errorf("%s: scan days and repositories belong on / only", tab.path)
-		}
-		if n := strings.Count(body, "Last 30 days."); (n == 1) == statusTab {
+		if n := strings.Count(body, "the last 30 days, Nov 15 to Dec 14"); (n == 1) == scans {
 			t.Errorf("%s: period said %d times", tab.path, n)
+		}
+		// Said where it is true: the Findings tab shows the texts, Operations
+		// has nothing to do with them.
+		if counts := strings.Contains(body, "Counts only"); counts != (scans || tab.path == "/cost") {
+			t.Errorf("%s: counts only = %v", tab.path, counts)
 		}
 	}
 }
@@ -119,33 +128,33 @@ func TestFindingsTab(t *testing.T) {
 	s.prRun("alpha", "P", "r4", 4, t0.Add(-12*day))
 	s.prRun("alpha", "P", "r5", 5, before, prStep{store.PRMerged, before.Add(day)})
 
-	body := page(t, d, "/findings")
+	body := page(t, d, "/findings?team=alpha")
 	wantAll(t, body,
 		tileOf("Findings created", "34"),
 		// 3 of 30: 27 critical and 3 muted ones reported in the period
-		tileOf("Muted", "10 %")+`<dd class="n">3 of 30 reported</dd>`,
-		`<span class="l">critical</span><svg class="hb" aria-hidden="true" focusable="false"><rect width="100.00%" height="12" rx="4"/><rect width="4" height="12"/></svg><b>28</b>`,
-		`<rect width="14.29%" height="12" rx="4"/><rect width="4" height="12"/></svg><b>4</b>`,
-		`<span class="l">unjudged</span><svg class="hb" aria-hidden="true" focusable="false"></svg><b>0</b>`,
+		tileOf("Muted", "10%")+`<dd class="n">3 of 30 reported</dd>`,
+		`<span class="l">Critical</span>`+meterOf("100.00%")+`<b>28</b>`,
+		meterOf("14.29%")+`<b>4</b>`,
+		`<span class="l">Unjudged</span>`+meterOf("")+`<b>0</b>`,
 		tileOf("Critical", "28"), tileOf("Categories", "7"),
 		`<span class="l code">injection</span>`, `<span class="l code">path_traversal</span>`, "3 more in 2 other categories.",
 		tileOf("Median time to close", "2d"), tileOf("Oldest open", "12d"), tileOf("Reopens", "1"),
 		`aria-label="Report PRs by state: merged 2, declined 1, open now 1"`,
-		`merged</span><b>2<span class="of">50 %</span></b>`, `<rect class="k2" x="50.00%" width="25.00%" height="8">`)
+		`Merged</span><b>2<span class="of">50%</span></b>`, `<rect class="k2" x="50.00%" width="25.00%" height="100%">`)
 	if figures, _ := cutAt(t, body); strings.Contains(figures, "crypto_misuse") {
 		t.Error("a sixth category is named")
 	}
 	order := []int{}
 	for _, c := range statusCounts {
-		order = append(order, strings.Index(body, `<span class="l">`+c.label+`</span>`))
+		order = append(order, strings.Index(body, `<span class="l">`+capital(c.label)+`</span><svg class="meter" aria-hidden="true" focusable="false">`))
 	}
 	if order[0] < 0 || !slices.IsSorted(order) {
 		t.Errorf("statuses out of order: %v", order)
 	}
 }
 
-// seedCosts spends $3 over eight scan days: $2.40 on the listed model, $0.60
-// on another, one call that never answered.
+// seedCosts spends $3 over eight scan days, $0.60 of it on a second model, and
+// makes one call that never answered.
 func seedCosts(s seeder, team string) {
 	for i := range 8 {
 		at := t0.AddDate(0, 0, -i)
@@ -170,45 +179,62 @@ func TestCostTab(t *testing.T) {
 	d, s := statsDeps(t)
 	seedCosts(s, "alpha")
 	s.reported("alpha", "PAY", "api", "xss", store.FindingCritical, 12, t0, t0)
-	body := page(t, d, "/cost")
+	body := page(t, d, "/cost?team=alpha")
 	wantAll(t, body,
+		`<p>At least <b>$3.00</b> in the last 30 days, Nov 15 to Dec 14: <b>$0.38</b> on an average day.</p>`,
 		tileOf("Total", "$3.00")+`<dd class="n">&#43; 1 unpriced</dd>`,
 		tileOf("Per critical finding", "$0.25")+`<dd class="n">&#43; 1 unpriced, 12 critical</dd>`,
 		tileOf("Per completed scan", "$3.00")+`<dd class="n">&#43; 1 unpriced, 1 scan</dd>`,
-		tileOf("Average day", "$0.38")+`<dd class="n">&#43; 1 unpriced, 8 scan days</dd>`,
-		tileOf("Highest day", "$0.90")+`<dd class="n">on 12-13</dd>`,
-		`aria-label="Cost by call kind: profile $0.60, scan $1.80 &#43; 1 unpriced, judge $0.60"`,
-		`profile</span><b>$0.60<span class="of">20 %</span></b>`,
-		`scan</span><b>$1.80<span class="of">60 %</span><span class="un">&#43; 1 unpriced</span></b>`,
-		`judge</span><b>$0.60<span class="of">20 %</span></b>`,
+		tileOf("Average day", "$0.38")+`<dd class="n">&#43; 1 unpriced, 8 daily runs</dd>`,
+		tileOf("Highest day", "$0.90")+`<dd class="n">On Dec 13</dd>`,
+		`aria-label="Cost by call kind: scan $1.80 &#43; 1 unpriced, judge $0.60, profile $0.60"`,
+		`Profile</span><b>$0.60<span class="of">20%</span></b>`,
+		`Scan</span><b>$1.80<span class="of">60%</span><span class="un">&#43; 1 unpriced</span></b>`,
+		`Judge</span><b>$0.60<span class="of">20%</span></b>`,
 		// the chart: the day of the peak, of an empty slot, the limit's line and label
-		`<title>12-13 $0.90 &#43; 1 unpriced</title>`, `<title>12-01 no scan day</title>`,
-		`<line class="ref" x1="0" x2="100%" y1="16.67%" y2="16.67%"/>`, `>limit $2.50</text>`,
-		`x="97.13%" y="90.00%" width="2.40%" height="100%" rx="2"`,
-		`<span class="l">12-14</span><span>$0.30</span>`,
+		`<title>Dec 13 $0.90 &#43; 1 unpriced</title>`, `<title>Dec 1 no run</title>`,
+		`<line class="ref" x1="0" x2="100%" y1="0.00%" y2="0.00%"/>`, `>$2.50 per day</text>`,
+		`x="96.90%" y="88.00%" width="2.87%" height="12.00%" rx="2"`,
+		`<span class="l">Dec 14</span><span>$0.30</span>`,
 		// tokens
-		tileOf("Effective per 1M tokens", "$2.59"), tileOf("Tokens", "1.16M"), tileOf("Cache hit rate", "36 %"),
-		`input, uncached</span><b>500k`, `cache read</span><b>320k`, `cache write</span><b>80.0k`, `output</span><b>260k`,
-		`of which reasoning</span><b>40.0k</b>`,
-		// models: with a list rate, without, never answered
-		`<span class="code">listed</span></td>`, `data-label="cost"><span>$2.40</span>`, `data-label="effective $/1M">$2.50</td>`,
-		`gateway may bill differently">$3.00</td>`, `>$0.30</td>`, `>$3.75</td>`, `>$15.00</td>`,
-		`<span class="code">unlisted</span></td>`, `data-label="cost"><span>$0.60</span>`, `data-label="effective $/1M">$3.00</td>`,
-		`<span class="code">unknown</span></td>`, `data-label="cost"><span>–<span class="un">&#43; 1 unpriced</span></span>`,
-		// repositories
-		`<span class="name">api</span>`, `data-label="Cost"><span>$1.80</span></td>`, `<b>60 %</b>`,
-		`<span class="name">web</span>`, `data-label="Cost"><span>$1.20<span class="un">&#43; 1 unpriced</span></span></td>`,
-		`data-label="Last scan"><span>$0.60</span></td>`,
-		`<b>40 %</b><svg class="meter" aria-hidden="true" focusable="false"><rect class="trk" width="100%" height="8"/><rect class="fill" width="40.00%" height="8"/></svg>`)
-	// Four lanes each for the unlisted model and the calls without one.
-	if n := strings.Count(body, `title="no list rate known for this model">–</td>`); n != 8 {
-		t.Errorf("%d lanes without a list rate, want 8", n)
-	}
+		tileOf("Effective per 1M tokens", "$2.59"), tileOf("Tokens", "1.16M"), tileOf("Cache hit rate", "36%"),
+		`Input, uncached</span><b>500k`, `Cache read</span><b>320k`, `Cache write</span><b>80.0k`, `Output</span><b>260k`,
+		`Of which reasoning</span><b>40.0k</b>`,
+		// repositories, all in one project
+		`<p>All in Bitbucket project <span class="code">PAY</span>.</p>`,
+		`<span class="name">api</span></th>`, `data-label="Cost">$1.80</td>`, `<span>60%</span>`,
+		`<span class="name">web</span></th>`, `data-label="Cost">$1.20<span class="un">&#43; 1 unpriced</span></td>`,
+		`data-label="Last scan">$0.60</td>`, `<span>40%</span>`+meterOf("40.00%"))
 	if n := strings.Count(body, `<rect class="hit"`); n != PeriodDays {
 		t.Errorf("%d slots, want %d", n, PeriodDays)
 	}
 	if strings.Contains(body, "No chart before") {
 		t.Error("a chart and the reason for none")
+	}
+
+	// A second project: each repository names its own.
+	s.callAt(t0, callSpec{team: "alpha", project: "OPS", repo: "infra", day: "2026-12-14", kind: store.CallScan, profile: "m",
+		nano: nano(0.1)})
+	body = page(t, d, "/cost?team=alpha")
+	wantAll(t, body, `<span class="name">infra</span><span class="l2 code">OPS</span>`, `<span class="name">api</span><span class="l2 code">PAY</span>`)
+	if strings.Contains(body, "All in Bitbucket project") {
+		t.Error("two projects called one")
+	}
+}
+
+// The sentence counts the days that reached the limit.
+func TestCostLedeSaysTheLimitReached(t *testing.T) {
+	d, s := statsDeps(t)
+	for i, usd := range []float64{2.5, 2.6, 2.4, 1, 1, 1, 1} {
+		at := t0.AddDate(0, 0, -i)
+		day := at.Format(time.DateOnly)
+		s.day("alpha", day, at, store.DayBudgetSpent, at)
+		s.callAt(at, callSpec{team: "alpha", project: "PAY", repo: "api", day: day, kind: store.CallScan, profile: "m", nano: nano(usd)})
+	}
+	body := page(t, d, "/cost?team=alpha")
+	wantAll(t, body, `<p><b>$11.50</b> in the last 30 days`, "Two days reached the $2.50 limit.")
+	if n := strings.Count(body, `class="bar over"`); n != 2 {
+		t.Errorf("%d bars over the limit, want 2", n)
 	}
 }
 
@@ -228,16 +254,16 @@ func TestUnpricedRepositories(t *testing.T) {
 				profile: "listed", nano: c})
 		}
 	}
-	wantAll(t, page(t, d, "/cost"),
-		`data-label="Cost"><span>$0.50<span class="un">&#43; 2 unpriced</span></span></td>`,
-		`data-label="Last scan"><span>$0.50<span class="un">&#43; 2 unpriced</span></span></td>`,
-		`data-label="Cost" title="no priced call"><span>–<span class="un">&#43; 1 unpriced</span></span></td>`,
-		`data-label="Last scan" title="no priced call in its newest scan"><span>–<span class="un">&#43; 1 unpriced</span></span></td>`,
-		`profile</span><b>–<span class="un">&#43; 1 unpriced</span></b>`,
-		`judge</span><b>$0.00<span class="of">0 %</span></b>`)
+	wantAll(t, page(t, d, "/cost?team=alpha"),
+		`data-label="Cost">$0.50<span class="un">&#43; 2 unpriced</span></td>`,
+		`data-label="Last scan">$0.50<span class="un">&#43; 2 unpriced</span></td>`,
+		`data-label="Cost" title="No priced call">–<span class="un">&#43; 1 unpriced</span></td>`,
+		`data-label="Last scan" title="No priced call in its newest scan">–<span class="un">&#43; 1 unpriced</span></td>`,
+		`Profile</span><b>–<span class="of"></span><span class="un">&#43; 1 unpriced</span></b>`,
+		`Judge</span><b>$0.00<span class="of">0%</span></b>`)
 }
 
-// The model rows and the repository rows each sum to the total.
+// The repository rows sum to the total.
 func TestCostRowsSumToTotal(t *testing.T) {
 	d, s := statsDeps(t)
 	seedCosts(s, "alpha")
@@ -246,7 +272,7 @@ func TestCostRowsSumToTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := costOf(t.Context(), d, d.Teams[0], t0)
+	v, _, err := costOf(t.Context(), d, d.Teams[0], t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,15 +286,12 @@ func TestCostRowsSumToTotal(t *testing.T) {
 		}
 		return usd*100 + c
 	}
-	var models, repos int64
-	for _, m := range v.Models {
-		models += cents(m.Cost)
-	}
+	var repos int64
 	for _, r := range v.Repos {
 		repos += cents(r.Cost.Text)
 	}
-	if want := total.NanoUSD / 10_000_000; models != want || repos != want || want != 300 {
-		t.Errorf("cents: models %d, repos %d, total %d; want 300 each", models, repos, want)
+	if want := total.NanoUSD / 10_000_000; repos != want || want != 300 {
+		t.Errorf("cents: repos %d, total %d; want 300 each", repos, want)
 	}
 }
 
@@ -311,16 +334,17 @@ func TestOperationsTab(t *testing.T) {
 	}
 	s.forgeError("alpha", t0.Add(-31*day))
 
-	body := page(t, d, "/operations")
+	body := page(t, d, "/operations?team=alpha")
 	wantAll(t, body,
-		tileOf("Repositories scanned", `2<span class="of"> of 3</span>`)+`<dd class="m">`, `<rect class="fill" width="66.67%" height="8"/>`,
+		`<p><b>36 of 40</b> model calls came back ok in the last 30 days, Nov 15 to Dec 14.</p>`,
+		tileOf("Repositories scanned", `2<span class="of"> of 3</span>`)+`<dd class="m">`+meterOf("66.67%"),
 		// rounds of 8 and 1.5 days: the lower middle
 		tileOf("Days per round", "1.5"),
-		tileOf("Files skipped", "10 %")+`<dd class="n">30 of 300 files</dd>`,
-		`too large</span><b>0</b>`, `abandoned</span><b>0</b>`, `chunk limit</span><b>2</b>`,
-		tileOf("Calls ok", "90 %")+`<dd class="n">36 of 40 calls</dd>`,
+		tileOf("Files skipped", "10%")+`<dd class="n">30 of 300 files</dd>`,
+		`Too large</span><b>0</b>`, `Abandoned</span><b>0</b>`, `Chunk limit</span><b>2</b>`,
+		tileOf("Calls ok", "90%")+`<dd class="n">36 of 40 calls</dd>`,
 		tileOf("Call duration p50", "40s"), tileOf("Call duration p95", "76s"), tileOf("Judge rounds per chunk", "1.4"),
-		`<span class="l">timed out</span>`, `<b>3<span class="of">7.5 %</span></b>`, `<b>1<span class="of">2.5 %</span></b>`,
+		`<span class="l">Timed out</span>`, `<b>3<span class="of">7.5%</span></b>`, `<b>1<span class="of">2.5%</span></b>`,
 		tileOf("Fetch p50", "1.0s"), tileOf("Fetch p95", "41s"), tileOf("Largest clone", "1.5 GiB"),
 		tileOf("Fetches", "20")+`<dd class="n">1 failed, 1 too large</dd>`, tileOf("API errors", "3"))
 
@@ -328,12 +352,12 @@ func TestOperationsTab(t *testing.T) {
 	// without them.
 	s.tooLarge("alpha", "OPS", "monorepo", t0.Add(-time.Hour))
 	s.ended("alpha", "OPS", "broken", "c", store.ScanAbandoned, store.EndTooManyFailures, t0.Add(-2*time.Hour), t0.Add(-time.Hour))
-	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `2<span class="of"> of 5</span>`),
-		tileOf("Days per round", "1.5"), `too large</span><b>1</b>`, `abandoned</span><b>1</b>`)
+	wantAll(t, page(t, d, "/operations?team=alpha"), tileOf("Repositories scanned", `2<span class="of"> of 5</span>`),
+		tileOf("Days per round", "1.5"), `Too large</span><b>1</b>`, `Abandoned</span><b>1</b>`)
 
 	// A repo in its first scan: the first round goes on.
 	s.running("alpha", "OPS", "new", "c", 10, 1, 0, t0.Add(-time.Hour), t0)
-	wantAll(t, page(t, d, "/operations"), naTile("Days per round", "first round not finished"))
+	wantAll(t, page(t, d, "/operations?team=alpha"), naTile("Days per round", "First round not finished"))
 }
 
 // Until the runner has listed the team's repos only the count is known.
@@ -344,19 +368,20 @@ func TestRepositoryListNotLoaded(t *testing.T) {
 	var listed []store.RepoRef
 	d.Repos = func(string) []store.RepoRef { return listed }
 
-	body := page(t, d, "/operations")
-	wantAll(t, body, tileOf("Repositories scanned", "1")+`<dd class="n">repository list not loaded yet</dd>`,
-		naTile("Days per round", "repository list not loaded yet"))
+	const path = "/operations?team=alpha"
+	body := page(t, d, path)
+	wantAll(t, body, tileOf("Repositories scanned", "1")+`<dd class="n">Repository list not loaded yet</dd>`,
+		naTile("Days per round", "Repository list not loaded yet"))
 	if strings.Contains(body, `class="meter"`) {
 		t.Error("a meter without a whole")
 	}
 
 	// Listed, and none held any more: the scanned one is all there is.
 	listed = []store.RepoRef{}
-	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
+	wantAll(t, page(t, d, path), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
 		tileOf("Days per round", "2.0"))
 	d.Repos = nil
-	wantAll(t, page(t, d, "/operations"), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
+	wantAll(t, page(t, d, path), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
 		tileOf("Days per round", "2.0"))
 }
 
@@ -373,37 +398,40 @@ func TestThinTeam(t *testing.T) {
 	s.fetch("alpha", "api", store.FetchOK, 420*time.Millisecond, nil, t0)
 	s.reported("alpha", "PAY", "api", "ssrf", store.FindingCritical, 9, t0, t0)
 
-	body := page(t, d, "/findings")
-	wantAll(t, body, tileOf("Findings created", "9"), naTile("Muted", "fewer than 10 reported findings"),
-		naTile("Categories", "fewer than 10 reported findings"), naTile("Median time to close", "none closed"),
-		naTile("Oldest open", "none open"))
+	body := page(t, d, "/findings?team=alpha")
+	wantAll(t, body, tileOf("Findings created", "9"), naTile("Muted", "Fewer than 10 reported findings"),
+		naTile("Categories", "Fewer than 10 reported findings"), naTile("Median time to close", "None closed"),
+		naTile("Oldest open", "None open"))
 	if figures, _ := cutAt(t, body); strings.Contains(figures, "ssrf") {
 		t.Error("categories ranked under the threshold")
 	}
-	body = page(t, d, "/cost")
-	wantAll(t, body, tileOf("Total", "$1.50"), naTile("Per critical finding", "fewer than 10 reported findings"),
-		naTile("Per completed scan", "no completed scan"), naTile("Average day", "fewer than 7 scan days"),
-		naTile("Highest day", "fewer than 7 scan days"), "No chart before 7 scan days.",
-		`<span class="l">12-12</span><b>$0.50</b>`)
+	body = page(t, d, "/cost?team=alpha")
+	wantAll(t, body, tileOf("Total", "$1.50"), naTile("Per critical finding", "Fewer than 10 reported findings"),
+		naTile("Per completed scan", "No completed scan"), naTile("Average day", "Fewer than 7 daily runs"),
+		naTile("Highest day", "Fewer than 7 daily runs"), "No chart before 7 daily runs.",
+		`<p><b>$1.50</b> in the last 30 days, Nov 15 to Dec 14.</p>`,
+		`<span class="l">Dec 12</span><b>$0.50</b>`)
 	if strings.Contains(body, `class="chart"`) {
 		t.Error("a chart over 3 days")
 	}
-	wantAll(t, page(t, d, "/operations"), naTile("Call duration p50", "fewer than 20 calls"),
-		naTile("Call duration p95", "fewer than 20 calls"), naTile("Judge rounds per chunk", "no judge call"),
-		tileOf("Fetch p50", "420ms"), naTile("Fetch p95", "fewer than 20 fetches"), naTile("Largest clone", "none measured"),
+	wantAll(t, page(t, d, "/operations?team=alpha"), naTile("Call duration p50", "Fewer than 20 calls"),
+		naTile("Call duration p95", "Fewer than 20 calls"), naTile("Judge rounds per chunk", "No judge call"),
+		tileOf("Fetch p50", "420ms"), naTile("Fetch p95", "Fewer than 20 fetches"), naTile("Largest clone", "None measured"),
 		"Every call came back ok.")
 }
 
 func TestTeamWithoutRows(t *testing.T) {
 	d, _ := statsDeps(t)
-	wantAll(t, page(t, d, "/findings"), tileOf("Findings created", "0"), naTile("Muted", "fewer than 10 reported findings"))
-	wantAll(t, page(t, d, "/cost"), naTile("Total", "no model call"), "No scan day in the period.",
-		naTile("Average day", "fewer than 7 scan days"), naTile("Highest day", "fewer than 7 scan days"),
-		naTile("Effective per 1M tokens", "no priced call"), naTile("Cache hit rate", "no input tokens"),
+	wantAll(t, page(t, d, "/?team=alpha"), "<p>No critical finding is open.</p>", "No repository scanned yet.", "No daily run yet.")
+	wantAll(t, page(t, d, "/findings?team=alpha"), tileOf("Findings created", "0"), naTile("Muted", "Fewer than 10 reported findings"))
+	wantAll(t, page(t, d, "/cost?team=alpha"), "<p>No priced model call in the last 30 days", naTile("Total", "No model call"),
+		"No daily run in the period.", naTile("Average day", "Fewer than 7 daily runs"), naTile("Highest day", "Fewer than 7 daily runs"),
+		naTile("Effective per 1M tokens", "No priced call"), naTile("Cache hit rate", "No input tokens"),
 		`<p class="empty">No model call in the period.</p>`)
-	wantAll(t, page(t, d, "/operations"), naTile("Repositories scanned", "no repository known yet"),
-		naTile("Calls ok", "no model call"), naTile("Fetch p50", "no fetch"), tileOf("Fetches", "0"))
-	for _, path := range []string{"/findings", "/cost", "/operations"} {
+	wantAll(t, page(t, d, "/operations?team=alpha"), "<p>No model call in the last 30 days",
+		naTile("Repositories scanned", "No repository known yet"),
+		naTile("Calls ok", "No model call"), naTile("Fetch p50", "No fetch"), tileOf("Fetches", "0"))
+	for _, path := range tabPaths {
 		if body := page(t, d, path); strings.Contains(body, "NaN") || strings.Contains(body, "Inf") {
 			t.Errorf("%s divides by zero", path)
 		}
@@ -413,29 +441,17 @@ func TestTeamWithoutRows(t *testing.T) {
 func TestStatsStoreErrorIs500(t *testing.T) {
 	d, _ := statsDeps(t)
 	_ = d.DB.Close()
-	for _, path := range []string{"/findings", "/cost", "/operations"} {
+	for _, path := range tabPaths {
 		if res, body := get(t, Routes(d), path); res.StatusCode != http.StatusInternalServerError || strings.Contains(body, "sql") {
 			t.Errorf("GET %s, closed db: %d %s", path, res.StatusCode, body)
 		}
 	}
 }
 
-func TestVendorRates(t *testing.T) {
-	if r, ok := vendorRates("mimo-v2.6-pro"); !ok || r.Input <= 0 || r.CacheRead <= 0 || r.Output <= r.Input {
-		t.Errorf("mimo-v2.6-pro = %+v, %v", r, ok)
-	}
-	// Not in the table; no price in all four lanes.
-	for _, p := range []string{"", "nope", "text-embedding-3-small"} {
-		if r, ok := vendorRates(p); ok {
-			t.Errorf("%q = %+v, want no rate", p, r)
-		}
-	}
-}
-
 func TestFigures(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
-		{percent(0, 7), "0 %"}, {percent(1, 3000), "< 0.1 %"}, {percent(995, 10_000), "10 %"}, {percent(994, 10_000), "9.9 %"},
-		{percent(5, 5), "100 %"},
+		{percent(0, 7), "0%"}, {percent(1, 3000), "< 0.1%"}, {percent(995, 10_000), "10%"}, {percent(994, 10_000), "9.9%"},
+		{percent(5, 5), "100%"},
 		{count(999), "999"}, {count(9_996), "10.0k"}, {count(999_499), "999k"}, {count(999_500), "1.00M"}, {count(31_400_000), "31.4M"},
 		{count(2_000_000_000), "2.00B"},
 		{rate(3_600_000), "$0.0036"}, {rate(435_000_000), "$0.435"}, {rate(15_000_000_000), "$15.00"}, {rate(0), "$0.00"},
@@ -461,31 +477,31 @@ func TestDayTiles(t *testing.T) {
 		return out
 	}
 	average, highest := dayTiles(days(store.DayCost{NanoUSD: 700_000_000, Calls: 1}))
-	if average.Value != "$0.60" || average.Note != "7 scan days" {
+	if average.Value != "$0.60" || average.Note != "7 daily runs" {
 		t.Errorf("average = %+v", average)
 	}
-	if highest.Value != "$0.70" || highest.Note != "on 12-02" {
+	if highest.Value != "$0.70" || highest.Note != "On Dec 2" {
 		t.Errorf("highest of equal days = %+v, want the earliest", highest)
 	}
 	average, highest = dayTiles(days(store.DayCost{Calls: 2, UnpricedCalls: 2}))
 	for _, v := range []tile{average, highest} {
-		if !v.NA || v.Value != dash || v.Note != noPriced {
+		if !v.NA || v.Value != dash || v.Note != capital(noPriced) {
 			t.Errorf("without a priced call = %+v", v)
 		}
 	}
 }
 
-// A day over the limit stays inside the plot, below the label's headroom.
+// A day over the limit stays inside the plot, the limit's line below its top.
 func TestChartOverLimit(t *testing.T) {
 	v := chart([]store.DayCost{{Day: "2026-12-14", NanoUSD: 6_000_000_000, Calls: 1}}, period(t0).Since, 3_000_000_000)
 	last := v.Slots[len(v.Slots)-1]
-	if last.BarY != "16.67%" || v.LimitY != "58.33%" || v.Limit != "limit $3.00" {
-		t.Errorf("bar at %s, limit at %s %q", last.BarY, v.LimitY, v.Limit)
+	if last.BarY != "0.00%" || last.BarH != "100.00%" || !last.Over || v.LimitY != "50.00%" || v.Limit != "$3.00 per day" {
+		t.Errorf("bar %+v, limit at %s %q", last, v.LimitY, v.Limit)
 	}
 	if n := len(v.Ticks); n != 4 || v.Ticks[n-1].Text != "$6" {
 		t.Errorf("ticks = %+v", v.Ticks)
 	}
-	if v.First != "11-15" || v.Last != "12-14" {
+	if v.First != "Nov 15" || v.Last != "Dec 14" {
 		t.Errorf("axis from %s to %s", v.First, v.Last)
 	}
 }

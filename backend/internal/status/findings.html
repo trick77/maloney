@@ -1,65 +1,54 @@
-{{template "head" .}}
-{{template "period" .}}
-{{range .Teams}}<section class="team" id="team-{{.Slug}}">
-{{template "team" .}}{{$slug := .Slug}}{{with .Stats}}  <div class="blocks">
-    <div class="blk">
-      <div class="h3"><h3>Findings by status</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Funnel}}
-        {{template "rank" .Statuses}}
+{{template "head" .}}{{with .Tab}}
+<div class="two blocks">
+  <section>
+    <div class="h2"><h2>Open now</h2><p>By age, whenever they were found.</p></div>
+    <div class="panel">
+      {{template "tiles" .Open}}
+      <div class="pad sep">{{template "rank" .Ages}}</div>
+    </div>
+  </section>
+  <section>
+    <div class="h2"><h2>Critical by category</h2></div>
+    <div class="panel">
+      {{template "tiles" .Critical}}
+{{if .Categories}}      <div class="pad sep">{{template "rank" .Categories}}{{with .CriticalSub}}
+        <p class="thin">{{.}}</p>{{end}}</div>
+{{end}}    </div>
+  </section>
+  <section>
+    <div class="h2"><h2>Findings by status</h2></div>
+    <div class="panel">
+      {{template "tiles" .Funnel}}
+      <div class="pad sep">{{template "rank" .Statuses}}</div>
+    </div>
+  </section>
+  <section>
+    <div class="h2"><h2>Report PRs</h2></div>
+    <div class="panel">
+      {{template "tiles" .PRs}}
+      <div class="pad sep">
+        <p class="cap">By state</p>
+        {{template "split" .PRStates}}
       </div>
     </div>
+  </section>
+</div>
 
-    <div class="blk">
-      <div class="h3"><h3>Critical by category</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Critical}}
-{{if .Categories}}        {{template "rank" .Categories}}
-{{end}}{{with .CriticalSub}}        <p class="thin">{{.}}</p>
-{{end}}      </div>
-    </div>
+<div class="h2"><h2>Fixed</h2></div>
+<div class="panel">
+  {{template "tiles" .Fixed}}
+</div>
 
-    <div class="blk">
-      <div class="h3"><h3>Open now, by age</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Open}}
-        {{template "rank" .Ages}}
-      </div>
-    </div>
-
-    <div class="blk">
-      <div class="h3"><h3>Fixed</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Fixed}}
-      </div>
-    </div>
-
-    <div class="blk full">
-      <div class="h3"><h3>Report PRs</h3></div>
-      <div class="panel stat">
-        <div class="split">
-          <div>
-            {{template "tiles" .PRs}}
-          </div>
-          <div>
-            <p class="cap">By state</p>
-            {{template "split" .PRStates}}
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="h3" id="findings-{{$slug}}"><h3>Judged findings</h3><p>Whenever they were found, newest first.</p></div>
-  <div class="filters">
-{{range .List.Filters}}    <nav class="filter" aria-label="{{.Label}}"><span>{{.Label}}</span>{{range .Choices}}<a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
-{{end}}  </div>
-  <div class="panel">
-{{if .List.Rows}}  <table class="t repos flaws">
-    <thead><tr><th>Finding</th><th>Verdict</th><th>File</th><th title="since it was first found">Age</th><th>State</th></tr></thead>
+<div class="h2" id="judged"><h2>Judged findings</h2><p>Whenever they were found, newest first.</p></div>
+<div class="filters">
+{{range .List.Filters}}  <nav class="filter" aria-label="{{.Label}}"><span>{{.Label}}</span>{{range .Choices}}<a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+{{end}}</div>
+<div class="panel scroll">
+{{if .List.Rows}}  <table class="t cards flaws">
+    <thead><tr><th scope="col">Finding</th><th scope="col">Verdict</th><th scope="col">File</th><th scope="col" title="Since it was first found">Age</th><th scope="col">State</th></tr></thead>
     <tbody>
 {{range .List.Rows}}    <tr>
-      <td class="repo"><details class="flaw">
+      <td class="flaw"><details>
         <summary>{{.Headline}}</summary>
         <div class="more">
 {{with .Explanation}}          <p>{{.}}</p>
@@ -72,15 +61,14 @@
 {{end}}{{if .Masked}}          <p class="thin">Lines that may hold a secret are masked.</p>
 {{end}}        </div>
       </details></td>
-      <td data-label="Verdict"><div class="state"><span class="pill {{.Verdict.Class}}">{{.Verdict.Text}}</span>{{with .Reason}}<span class="why">{{.}}</span>{{end}}<span class="code">{{.Category}}</span></div></td>
-      <td data-label="File"><div class="state"><span><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span></span>{{if .URL}}<a href="{{.URL}}" class="code" rel="noopener noreferrer" title="at commit {{.Commit}}">{{.Place}}</a>{{else}}<span class="code">{{.Place}}</span>{{end}}</div></td>
-      <td data-label="Age"><span title="{{.Age.Title}}">{{.Age.Text}}</span></td>
-      <td data-label="State"><div class="state"><span class="pill {{.State.Class}}"{{with .State.Title}} title="{{.}}"{{end}}>{{.State.Text}}</span>{{range .Notes}}<span class="why">{{.}}</span>{{end}}{{if .PR.URL}}<span class="why" title="{{.Reported}}">in <a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a></span>{{end}}</div></td>
+      <td data-label="Verdict"><div>{{template "pill" .Verdict}}{{with .Reason}}<span class="l2">{{.}}</span>{{end}}<span class="l2 code">{{.Category}}</span></div></td>
+      <td data-label="File"><div><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span><span class="l2">{{if .URL}}<a href="{{.URL}}" class="code" rel="noopener noreferrer" title="At commit {{.Commit}}">{{.Place}}</a>{{else}}<span class="code">{{.Place}}</span>{{end}}</span></div></td>
+      <td data-label="Age"><span title="{{cap .Age.Title}}">{{.Age.Text}}</span></td>
+      <td data-label="State"><div>{{template "pill" .State}}{{range .Notes}}<span class="l2">{{.}}</span>{{end}}{{if .PR.URL}}<span class="l2" title="{{cap .Reported}}">In <a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a></span>{{end}}</div></td>
     </tr>
 {{end}}    </tbody>
   </table>
 {{else}}  <p class="empty">No finding matches these filters.</p>
-{{end}}  </div>
-{{with .List.Cut}}  <p class="thin cut">{{.}}</p>
-{{end}}{{end}}</section>
-{{end}}{{template "foot" .}}
+{{end}}</div>
+{{with .List.Cut}}<p class="thin cut">{{.}}</p>
+{{end}}{{end}}{{template "foot" .}}

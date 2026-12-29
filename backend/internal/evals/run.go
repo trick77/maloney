@@ -125,16 +125,20 @@ type Options struct {
 	// Pad fills a seeded case's chunk up to production size, once per
 	// position; nil scans every case alone.
 	Pad *Pad
-	// Parallel is how many chunks are in flight; a case's judge alone counts
-	// as one.
+	// Samples is how many answers each chunk gets, 0 is one. Each has its own
+	// judge run.
+	Samples int
+	// Parallel is how many chunks are in flight, each with one answer at a
+	// time; a case's judge alone counts as a chunk.
 	Parallel int
-	// Progress gets a line per finished chunk; nil for none.
+	// Progress gets a line per finished answer; nil for none.
 	Progress io.Writer
 }
 
-// Run scores every case: per chunk the scan and the judge on what the scan
-// kept, and once the judge alone on the case's own claims. No repository
-// profile: the prompts read as for a repository whose profile call failed.
+// Run scores every case: per chunk and answer the scan and the judge on what
+// the scan kept, and once the judge alone on the case's own claims. No
+// repository profile: the prompts read as for a repository whose profile call
+// failed.
 //
 // Every chunk is built before the first call: an error costs nothing.
 func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
@@ -154,7 +158,7 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		return Report{}, err
 	}
 
-	out := Report{Pad: opt.Pad, Cases: make([]CaseResult, len(cases))}
+	out := Report{Pad: opt.Pad, Samples: max(1, opt.Samples), Cases: make([]CaseResult, len(cases))}
 	var progress sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, opt.Parallel))
@@ -170,16 +174,23 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		*r = CaseResult{Case: c.Name, Control: c.Control(), Chunks: make([]ChunkResult, len(chunks[i]))}
 		for k, ch := range chunks[i] {
 			inSlot(func() {
-				res := runChunk(ctx, opt, c, ch)
-				r.Chunks[k] = res
-				if opt.Progress == nil {
-					return
+				res := ChunkResult{Position: ch.position, Tokens: ch.tokens, FillerFiles: ch.filler}
+				// One after the other: the provider's prompt cache then holds
+				// the chunk from the second answer on.
+				for n := range out.Samples {
+					s := runSample(ctx, opt, c, ch)
+					res.Samples = append(res.Samples, s)
+					if opt.Progress == nil {
+						continue
+					}
+					progress.Lock()
+					_, _ = fmt.Fprintf(opt.Progress, "%-36s scan %s, caught %d/%d, critical %d/%d, %d false critical\n",
+						out.label(c.Name, ch.position, n), s.Scan.Outcome, len(s.Caught), s.Seeded,
+						len(s.CriticalCaught), s.CriticalExpected, s.CriticalFalse)
+					progress.Unlock()
 				}
-				progress.Lock()
-				defer progress.Unlock()
-				_, _ = fmt.Fprintf(opt.Progress, "%-36s scan %s, caught %d/%d, critical %d/%d, %d false critical\n",
-					label(c.Name, ch.position), res.Scan.Outcome, len(res.Caught), res.Seeded,
-					len(res.CriticalCaught), res.CriticalExpected, res.CriticalFalse)
+				res.Rates = rates(c, res.Samples)
+				r.Chunks[k] = res
 			})
 		}
 		if len(c.Expected)+len(c.JudgeCandidates) > 0 {
@@ -192,16 +203,23 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 	return out, nil
 }
 
-// label names a case's chunk in the output.
-func label(name, position string) string {
-	if position == "" {
+// label names a case's chunk in the output, and one answer on it; 0 for none.
+func label(name, position string, answer int) string {
+	var parts []string
+	if position != "" {
+		parts = append(parts, position)
+	}
+	if answer > 0 {
+		parts = append(parts, fmt.Sprintf("answer %d", answer))
+	}
+	if len(parts) == 0 {
 		return name
 	}
-	return name + " (" + position + ")"
+	return name + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// runChunk is one scan of the chunk and the judge on what it kept.
-func runChunk(ctx context.Context, opt Options, c Case, ch shownChunk) ChunkResult {
+// runSample is one scan of the chunk and the judge on what it kept.
+func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	shown := chunkFiles(ch.files)
 	paths := make([]string, len(shown))
 	for i, f := range shown {
@@ -220,7 +238,7 @@ func runChunk(ctx context.Context, opt Options, c Case, ch shownChunk) ChunkResu
 	judged, judgeStat := judge(ctx, opt, ch, cands)
 	s := score(c, ch.position != "", ans, judged)
 	s.Scan, s.Judge = stat, judgeStat
-	return ChunkResult{Position: ch.position, Tokens: ch.tokens, FillerFiles: ch.filler, Sample: s}
+	return s
 }
 
 // judgeAlone rates the case's own claims in ch, the case unpadded.

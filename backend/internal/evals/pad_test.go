@@ -261,8 +261,8 @@ func TestRun_padded(t *testing.T) {
 		t.Errorf("totals %+v", tt)
 	}
 	for _, ch := range r.Cases[0].Chunks {
-		if len(ch.Dropped) != 1 || !ch.Dropped[0].Filler || ch.Dropped[0].Headline != "" || ch.Dropped[0].Evidence != nil {
-			t.Errorf("%s: dropped %+v, want one in the filler, without its text", ch.Position, ch.Dropped)
+		if d := ch.Samples[0].Dropped; len(d) != 1 || !d[0].Filler || d[0].Headline != "" || d[0].Evidence != nil {
+			t.Errorf("%s: dropped %+v, want one in the filler, without its text", ch.Position, d)
 		}
 	}
 	if ch := r.Cases[1].Chunks; len(ch) != 1 || ch[0].Position != "" || ch[0].FillerFiles != 0 {

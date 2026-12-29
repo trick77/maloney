@@ -295,6 +295,32 @@ func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, 
 	return out, nil
 }
 
+// OpenCriticalFigures is what OpenCritical returns.
+type OpenCriticalFigures struct {
+	// N are the critical findings open now, as LifecycleStats counts them;
+	// InPRs those of them posted in a live report PR, PRs how many such PRs
+	// hold them.
+	N, InPRs, PRs int
+}
+
+// OpenCritical counts the team's open critical findings and the live report
+// PRs they wait in. A finding whose PR was closed without a fix is open and in
+// none.
+func OpenCritical(ctx context.Context, q Querier, team string) (OpenCriticalFigures, error) {
+	var n, in, prs int
+	if err := q.QueryRowContext(ctx, `
+		WITH flaws AS (
+		    SELECT (SELECT p.id FROM findings x JOIN prs p ON p.id = x.scan_pr_id
+		            WHERE `+flawRows+` AND p.state IN (?, ?) ORDER BY p.id DESC LIMIT 1) AS pr
+		    FROM findings o
+		    WHERE o.team_slug = ? AND o.status = ? AND o.resolved_at IS NULL AND NOT EXISTS (`+flawMutes+`))
+		SELECT count(*), count(pr), count(DISTINCT pr) FROM flaws`,
+		PROpening, PROpen, team, FindingCritical).Scan(&n, &in, &prs); err != nil {
+		return OpenCriticalFigures{}, fmt.Errorf("open critical findings: %w", err)
+	}
+	return OpenCriticalFigures{N: n, InPRs: in, PRs: prs}, nil
+}
+
 // resolve marks the findings fixed as of scan scanID, for reason
 // (ResolvedGone, ResolvedNotFoundAgain). One muted or resolved since the
 // caller read it is left as it is.

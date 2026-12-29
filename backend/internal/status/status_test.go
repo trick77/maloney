@@ -26,10 +26,10 @@ func alpha() *config.Team {
 		WebhookSecret: markWebhook, APIKey: markAPIKey}
 }
 
-// deps is the page behind a sign-in, its user without a name.
+// deps is the page behind a login, its user without a name.
 func deps(t *testing.T, teams []*config.Team, disabled map[string]string) Deps {
 	return Deps{DB: openDB(t), Teams: teams, Disabled: disabled, Version: "1.2.3",
-		User: func(*http.Request) string { return "" }, LogoutPath: "/auth/logout",
+		User: func(*http.Request) string { return "" }, LogoutPath: "/logout",
 		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1,
 			MaxNanoUSDPerDay: 2_500_000_000},
 		Now: func() time.Time { return t0 }}
@@ -265,19 +265,19 @@ func TestHeaders(t *testing.T) {
 	for _, path := range tabPaths {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, Routes(d), path)
-			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPSignOut, "'self'")
+			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPForm, "'self'")
 		})
 	}
 }
 
-// Without sign-in a tab says so and nothing else: no team, enabled or
-// disabled, no figure, no setting.
-func TestNoSignInShowsNothing(t *testing.T) {
+// Mounted without a login a tab says so and nothing else: no team, enabled
+// or disabled, no figure, no setting.
+func TestNoLoginShowsNothing(t *testing.T) {
 	d := deps(t, []*config.Team{alpha()}, map[string]string{"gamma": "model: unknown"})
 	seedAlpha(t, &d)
 	for _, path := range tabPaths {
 		if _, body := get(t, Routes(d), path); !strings.Contains(body, "alpha") {
-			t.Fatalf("%s behind the sign-in lacks the team: nothing to hide", path)
+			t.Fatalf("%s behind the login lacks the team: nothing to hide", path)
 		}
 	}
 	d.User = nil
@@ -289,13 +289,13 @@ func TestNoSignInShowsNothing(t *testing.T) {
 				t.Errorf("status %d, want 403", res.StatusCode)
 			}
 			checkHeaders(t, res, body, CSP, "'none'")
-			wantAll(t, body, "<h1>Sign-in required</h1>", "BACKEND_AUTH_MODE=oidc", `href="icon.svg?v=`+iconVersion,
+			wantAll(t, body, "<h1>Login required</h1>", `href="icon.svg?v=`+iconVersion,
 				`src="icon.svg?v=`+iconVersion, `url("fonts/`)
 			_, main, _ := strings.Cut(body, "</style>")
 			if regexp.MustCompile(`>[^<]*\d[^<]*<`).MatchString(main) {
 				t.Errorf("a figure: %s", main)
 			}
-			for _, not := range []string{"alpha", "gamma", "gpt-5.5", "1.2.3", "PAY", "<nav", "<form", "<section", "<table", "<a "} {
+			for _, not := range []string{"alpha", "gamma", "gpt-5.5", "1.2.3", "PAY", "BACKEND_", "<nav", "<form", "<section", "<table", "<a "} {
 				if strings.Contains(main, not) {
 					t.Errorf("the notice carries %q", not)
 				}
@@ -307,11 +307,10 @@ func TestNoSignInShowsNothing(t *testing.T) {
 	}
 }
 
-func TestSignedIn(t *testing.T) {
-	const form = `<form class="signout" method="post" action="/auth/logout"><button>Sign out</button></form>`
+func TestLoggedIn(t *testing.T) {
+	const form = `<form class="logout" method="post" action="/logout"><button>Logout</button></form>`
 	d := deps(t, []*config.Team{alpha()}, nil)
 	seedAlpha(t, &d)
-	d.LogoutPath = "/auth/logout"
 	d.User = func(r *http.Request) string { return r.Header.Get("X-Test-User") }
 	h := Routes(d)
 	for _, path := range tabPaths {
@@ -326,9 +325,9 @@ func TestSignedIn(t *testing.T) {
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
 				body := rec.Body.String()
-				checkHeaders(t, rec.Result(), prLinkRE.ReplaceAllString(body, "<a"), CSPSignOut, "'self'")
+				checkHeaders(t, rec.Result(), prLinkRE.ReplaceAllString(body, "<a"), CSPForm, "'self'")
 				if strings.Count(body, form) != 1 {
-					t.Error("want one sign-out form")
+					t.Error("want one logout form")
 				}
 				if !strings.Contains(body, c.want) {
 					t.Errorf("page lacks %s", c.want)
@@ -341,42 +340,53 @@ func TestSignedIn(t *testing.T) {
 	}
 }
 
-func TestNotice(t *testing.T) {
-	n := NoticePage{Title: "Sign-in <failed>", Text: "Ask <b>your</b> admin.", LinkLabel: "Sign in", LinkHref: "/auth/login"}
-	for _, c := range []struct {
-		method       string
-		status, want int
+// The login page holds the token form always, the provider's button beside
+// it when there is one, and nothing of the tabs.
+func TestLogin(t *testing.T) {
+	const (
+		form   = `<form class="token" method="post" action="/login">`
+		button = `<a class="btn primary" href="/auth/login">Log in</a>`
+		folded = "<details>"
+		open   = "<details open>"
+	)
+	for name, c := range map[string]struct {
+		page      LoginPage
+		want, not []string
 	}{
-		{http.MethodGet, 0, http.StatusOK},
-		{http.MethodPost, 0, http.StatusOK},
-		{http.MethodGet, http.StatusBadRequest, http.StatusBadRequest},
-		{http.MethodPost, http.StatusBadRequest, http.StatusBadRequest},
+		"token only": {LoginPage{Status: http.StatusOK},
+			[]string{form, " autofocus>"}, []string{button, "<details", `role="alert"`}},
+		"with a provider": {LoginPage{Status: http.StatusOK, OIDCPath: "/auth/login"},
+			[]string{form, button, folded}, []string{"autofocus", `role="alert"`}},
+		"wrong token": {LoginPage{Status: http.StatusUnauthorized, Error: "No <b>entry</b>.", TokenError: true, OIDCPath: "/auth/login"},
+			[]string{form, button, open, " autofocus>", `role="alert">No &lt;b&gt;entry&lt;/b&gt;.</p>`}, nil},
+		"failed callback": {LoginPage{Status: http.StatusUnauthorized, Error: "Failed.", OIDCPath: "/auth/login", Nested: true},
+			[]string{form, button, folded, `role="alert">Failed.</p>`}, []string{"autofocus"}},
 	} {
-		n.Status = c.status
-		rec := httptest.NewRecorder()
-		Notice(n).ServeHTTP(rec, httptest.NewRequest(c.method, "/auth/callback", nil))
-		body := rec.Body.String()
-		if rec.Code != c.want {
-			t.Errorf("%s with status %d = %d, want %d", c.method, c.status, rec.Code, c.want)
-		}
-		checkHeaders(t, rec.Result(), body, NoticeCSP, "'none'")
-		for _, want := range []string{
-			"<h1>Sign-in &lt;failed&gt;</h1>", "<p>Ask &lt;b&gt;your&lt;/b&gt; admin.</p>", `<a href="/auth/login">Sign in</a>`,
-			`href="../icon.svg?v=` + iconVersion, `src="../icon.svg?v=` + iconVersion,
-		} {
-			if !strings.Contains(body, want) {
-				t.Errorf("notice lacks %s", want)
+		t.Run(name, func(t *testing.T) {
+			c.page.TokenPath = "/login"
+			rec := httptest.NewRecorder()
+			Login(c.page).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", nil))
+			body := rec.Body.String()
+			if rec.Code != c.page.Status {
+				t.Errorf("status = %d, want %d", rec.Code, c.page.Status)
 			}
-		}
-		fonts := strings.Count(body, `url("../fonts/`)
-		if fonts != len(fontFiles) || strings.Count(body, "url(") != fonts {
-			t.Errorf("%d font URLs under ../fonts/, want all %d", fonts, len(fontFiles))
-		}
-		for _, not := range []string{"<form", "<nav", `class="meta"`} {
-			if strings.Contains(body, not) {
-				t.Errorf("notice carries %s", not)
+			policy, up := CSPForm, ""
+			if c.page.Nested {
+				policy, up = CSPFormNested, "../"
 			}
-		}
+			checkHeaders(t, rec.Result(), body, policy, "'self'")
+			wantAll(t, body, append(c.want, "<h1>Login</h1>", `href="`+up+`icon.svg?v=`+iconVersion,
+				`src="`+up+`icon.svg?v=`+iconVersion)...)
+			fonts := strings.Count(body, `url("`+up+`fonts/`)
+			if fonts != len(fontFiles) || strings.Count(body, "url(") != fonts {
+				t.Errorf("%d font URLs under %sfonts/, want all %d", fonts, up, len(fontFiles))
+			}
+			for _, not := range append(c.not, "<nav", `class="meta"`) {
+				if strings.Contains(body, not) {
+					t.Errorf("the page carries %s", not)
+				}
+			}
+		})
 	}
 }
 

@@ -12,8 +12,16 @@ import (
 	"testing"
 )
 
+// mapLookup is an environment of m, the required admin token beside it unless
+// m names it.
 func mapLookup(m map[string]string) func(string) (string, bool) {
-	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		if !ok && k == EnvAdminToken {
+			return testAdminToken, true
+		}
+		return v, ok
+	}
 }
 
 func TestLoadEnvDefaults(t *testing.T) {
@@ -204,19 +212,17 @@ func TestLoadEnvGitCAFileInvalid(t *testing.T) {
 }
 
 const (
-	testClientSecret  = "client-SECRET-value"
-	testSessionSecret = "session-SECRET-0123456789abcdefg" // 32 bytes
+	testClientSecret = "client-SECRET-value"
+	testAdminToken   = "admin-token-SECRET-0123456789abc" // 32 bytes
 )
 
 // oidcEnv is a valid oidc environment with kv set over it.
 func oidcEnv(kv ...string) map[string]string {
 	env := map[string]string{
-		EnvAuthMode:         "oidc",
 		EnvPublicFQDN:       "maloney.example.com",
 		EnvOIDCIssuer:       "https://idp.example.com/realms/dev/",
 		EnvOIDCClientID:     "maloney",
 		EnvOIDCClientSecret: testClientSecret,
-		EnvSessionSecret:    testSessionSecret,
 	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		env[kv[i]] = kv[i+1]
@@ -224,38 +230,42 @@ func oidcEnv(kv ...string) map[string]string {
 	return env
 }
 
-// Unset, blank and explicit none are the same; blank OIDC variables, an
+// Without OIDC the admin token is the only login; blank OIDC variables, an
 // unfilled .env.example, are no fault.
-func TestLoadEnvAuthNone(t *testing.T) {
-	for name, env := range map[string]map[string]string{
-		"unset":    nil,
-		"blank":    {EnvAuthMode: " "},
-		"explicit": {EnvAuthMode: "none"},
-		"blank variables": {EnvAuthMode: "none", EnvOIDCIssuer: "", EnvOIDCClientID: " ",
-			EnvOIDCClientSecret: "", EnvSessionSecret: " "},
+func TestLoadEnvAdminTokenOnly(t *testing.T) {
+	longest := strings.Repeat("x", MaxAdminTokenBytes)
+	for name, tc := range map[string]struct {
+		env   map[string]string
+		token string
+	}{
+		"unset":   {nil, testAdminToken},
+		"blank":   {map[string]string{EnvOIDCIssuer: "", EnvOIDCClientID: " ", EnvOIDCClientSecret: ""}, testAdminToken},
+		"longest": {map[string]string{EnvAdminToken: longest}, longest},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, err := LoadEnv(mapLookup(env))
+			c, err := LoadEnv(mapLookup(tc.env))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.AuthMode != AuthNone || c.OIDCIssuer != "" || c.OIDCClientID != "" || c.OIDCClientSecret != "" ||
-				len(c.SessionKey) != 0 {
-				t.Errorf("mode = %q, issuer = %q, client = %q", c.AuthMode, c.OIDCIssuer, c.OIDCClientID)
+			if c.OIDCEnabled() || c.OIDCIssuer != "" || c.OIDCClientID != "" || c.OIDCClientSecret != "" {
+				t.Errorf("OIDC on: issuer = %q, client = %q", c.OIDCIssuer, c.OIDCClientID)
+			}
+			if c.AdminToken != tc.token {
+				t.Errorf("admin token of %d bytes, want the %d set", len(c.AdminToken), len(tc.token))
 			}
 		})
 	}
 }
 
-func TestLoadEnvAuthOIDC(t *testing.T) {
+func TestLoadEnvOIDC(t *testing.T) {
 	c, err := LoadEnv(mapLookup(oidcEnv()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.AuthMode != AuthOIDC || c.OIDCIssuer != "https://idp.example.com/realms/dev/" || c.OIDCClientID != "maloney" ||
-		c.OIDCClientSecret != testClientSecret || string(c.SessionKey) != testSessionSecret {
-		t.Errorf("mode = %q, issuer = %q, client = %q, session key of %d bytes",
-			c.AuthMode, c.OIDCIssuer, c.OIDCClientID, len(c.SessionKey))
+	if !c.OIDCEnabled() || c.OIDCIssuer != "https://idp.example.com/realms/dev/" || c.OIDCClientID != "maloney" ||
+		c.OIDCClientSecret != testClientSecret || c.AdminToken != testAdminToken {
+		t.Errorf("OIDC on = %v, issuer = %q, client = %q, admin token of %d bytes",
+			c.OIDCEnabled(), c.OIDCIssuer, c.OIDCClientID, len(c.AdminToken))
 	}
 	if got := c.OIDCRedirectURL(); got != "https://maloney.example.com/auth/callback" {
 		t.Errorf("OIDCRedirectURL = %q", got)
@@ -265,39 +275,37 @@ func TestLoadEnvAuthOIDC(t *testing.T) {
 // Each environment reports exactly its faults, one line each, and never a
 // secret's value.
 func TestLoadEnvAuthInvalid(t *testing.T) {
-	requires := func(name string) string { return "BACKEND_AUTH_MODE=oidc requires " + name }
-	unused := func(name string) string { return name + ": set but BACKEND_AUTH_MODE is not oidc" }
+	missing := func(name string) string { return name + ": required, the other OIDC variables are set" }
 	const badIssuer = EnvOIDCIssuer + ": must be an absolute https URL"
-	const badMode = EnvAuthMode + ": must be none or oidc"
+	const noFQDN = EnvPublicFQDN + ": required by the OIDC login"
+	const noToken = EnvAdminToken + " is required"
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
 		want []string
 	}{
-		{"unknown mode", oidcEnv(EnvAuthMode, "saml"), []string{badMode}},
-		{"mode in upper case", oidcEnv(EnvAuthMode, "OIDC"), []string{badMode}},
-		{"everything missing", map[string]string{EnvAuthMode: "oidc"}, []string{requires(EnvOIDCIssuer),
-			requires(EnvOIDCClientID), requires(EnvOIDCClientSecret), requires(EnvSessionSecret), requires(EnvPublicFQDN)}},
-		{"issuer missing", oidcEnv(EnvOIDCIssuer, ""), []string{requires(EnvOIDCIssuer)}},
-		{"client id missing", oidcEnv(EnvOIDCClientID, " "), []string{requires(EnvOIDCClientID)}},
-		{"client secret missing", oidcEnv(EnvOIDCClientSecret, ""), []string{requires(EnvOIDCClientSecret)}},
-		{"session secret missing", oidcEnv(EnvSessionSecret, ""), []string{requires(EnvSessionSecret)}},
-		{"fqdn missing", oidcEnv(EnvPublicFQDN, ""), []string{requires(EnvPublicFQDN)}},
+		{"admin token missing", map[string]string{EnvAdminToken: ""}, []string{noToken}},
+		{"admin token blank", map[string]string{EnvAdminToken: "  "}, []string{noToken}},
+		{"admin token missing beside OIDC", oidcEnv(EnvAdminToken, ""), []string{noToken}},
+		{"admin token short", map[string]string{EnvAdminToken: testAdminToken[:31]},
+			[]string{EnvAdminToken + ": must be at least 32 bytes"}},
+		{"admin token long", map[string]string{EnvAdminToken: strings.Repeat("SECRET-x", 256) + "x"},
+			[]string{EnvAdminToken + ": must be at most 2048 bytes"}},
+		{"issuer missing", oidcEnv(EnvOIDCIssuer, ""), []string{missing(EnvOIDCIssuer)}},
+		{"client id missing", oidcEnv(EnvOIDCClientID, " "), []string{missing(EnvOIDCClientID)}},
+		{"client secret missing", oidcEnv(EnvOIDCClientSecret, ""), []string{missing(EnvOIDCClientSecret)}},
+		{"fqdn missing", oidcEnv(EnvPublicFQDN, ""), []string{noFQDN}},
 		{"fqdn invalid", oidcEnv(EnvPublicFQDN, "https://x"), []string{EnvPublicFQDN + ": want a bare host name"}},
-		{"session secret short", oidcEnv(EnvSessionSecret, testSessionSecret[:31]),
-			[]string{EnvSessionSecret + ": must be at least 32 bytes"}},
 		{"issuer http", oidcEnv(EnvOIDCIssuer, "http://idp.example.com"), []string{badIssuer}},
 		{"issuer no scheme", oidcEnv(EnvOIDCIssuer, "idp.example.com"), []string{badIssuer}},
 		{"issuer no host", oidcEnv(EnvOIDCIssuer, "https:///realms/dev"), []string{badIssuer}},
 		{"issuer port only", oidcEnv(EnvOIDCIssuer, "https://:443"), []string{badIssuer}},
 		{"issuer slash", oidcEnv(EnvOIDCIssuer, "/"), []string{badIssuer}},
 		{"issuer holds the secret", oidcEnv(EnvOIDCIssuer, testClientSecret), []string{badIssuer}},
-		{"none with issuer", map[string]string{EnvOIDCIssuer: "https://idp.example.com"}, []string{unused(EnvOIDCIssuer)}},
-		{"none with client id", map[string]string{EnvOIDCClientID: "maloney"}, []string{unused(EnvOIDCClientID)}},
-		{"none with client secret", map[string]string{EnvOIDCClientSecret: testClientSecret}, []string{unused(EnvOIDCClientSecret)}},
-		{"none with session secret", map[string]string{EnvSessionSecret: testSessionSecret}, []string{unused(EnvSessionSecret)}},
-		{"explicit none with all", oidcEnv(EnvAuthMode, "none"), []string{unused(EnvOIDCIssuer), unused(EnvOIDCClientID),
-			unused(EnvOIDCClientSecret), unused(EnvSessionSecret)}},
+		{"issuer alone", map[string]string{EnvOIDCIssuer: "https://idp.example.com"},
+			[]string{missing(EnvOIDCClientID), missing(EnvOIDCClientSecret), noFQDN}},
+		{"client secret alone", map[string]string{EnvOIDCClientSecret: testClientSecret},
+			[]string{missing(EnvOIDCIssuer), missing(EnvOIDCClientID), noFQDN}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadEnv(mapLookup(tc.env))

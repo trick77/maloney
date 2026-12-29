@@ -41,11 +41,10 @@ const (
 	EnvCloneMaxBytes       = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile           = "BACKEND_GIT_CA_FILE"
 	EnvPublicFQDN          = "BACKEND_PUBLIC_FQDN"
-	EnvAuthMode            = "BACKEND_AUTH_MODE"
+	EnvAdminToken          = "BACKEND_ADMIN_TOKEN" //nolint:gosec // G101: a variable name, not a credential
 	EnvOIDCIssuer          = "BACKEND_OIDC_ISSUER"
 	EnvOIDCClientID        = "BACKEND_OIDC_CLIENT_ID"
 	EnvOIDCClientSecret    = "BACKEND_OIDC_CLIENT_SECRET" //nolint:gosec // G101: a variable name, not a credential
-	EnvSessionSecret       = "BACKEND_SESSION_SECRET"     //nolint:gosec // G101: a variable name, not a credential
 	DefaultAddr            = ":8080"
 	DefaultDataDir         = "/data"
 	DefaultTeamsConfig     = "teams.yaml"
@@ -62,15 +61,13 @@ const (
 // DBFile is the SQLite file's name inside the data dir.
 const DBFile = "maloney.db"
 
-// The auth modes, BACKEND_AUTH_MODE's values, and what AuthOIDC needs.
 const (
-	// AuthNone shows the status page to nobody: its tabs only say that
-	// sign-in is not set up.
-	AuthNone = "none"
-	// AuthOIDC serves it after a login at the OIDC provider.
-	AuthOIDC = "oidc"
-	// MinSessionSecret is the shortest session secret accepted, in bytes.
-	MinSessionSecret = 32
+	// MinAdminTokenBytes is the shortest admin token accepted: it signs every
+	// session cookie, and one cookie is enough to guess at it offline.
+	MinAdminTokenBytes = 32
+	// MaxAdminTokenBytes is the longest: the login form caps its body at a
+	// multiple of it, so a longer token could never log in.
+	MaxAdminTokenBytes = 2 << 10
 	// OIDCCallbackPath is where the provider sends the browser back to.
 	OIDCCallbackPath = "/auth/callback"
 )
@@ -124,21 +121,18 @@ type Config struct {
 	// base: https://<BACKEND_PUBLIC_FQDN>, no trailing slash. "" (no host
 	// name set) leaves onboarding off.
 	PublicURL string
-	// AuthMode is who may see the status page: AuthNone or AuthOIDC, never
-	// anything else after LoadEnv. The OIDC fields and SessionKey are set
-	// with AuthOIDC only.
-	AuthMode string
-	// OIDCIssuer is the provider's https URL as configured, a trailing slash
+	// AdminToken is the status page's login that always works and the key of
+	// its session cookies; never logged. Required beside OIDC too: it is the
+	// way in while the provider is down.
+	AdminToken string
+	// The OIDC fields are all set or all empty (OIDCEnabled). OIDCIssuer is the provider's https URL as configured, a trailing slash
 	// kept: it must equal the discovery document's issuer exactly, and
 	// Auth0's and Authentik's end in one.
 	OIDCIssuer   string
 	OIDCClientID string
 	// OIDCClientSecret is never logged.
 	OIDCClientSecret string
-	// SessionKey is BACKEND_SESSION_SECRET's bytes, at least
-	// MinSessionSecret; never logged.
-	SessionKey []byte
-	Scan       Scan
+	Scan             Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
 	// with the reason. A slug is in exactly one of the two.
 	Teams    []*Team
@@ -153,6 +147,10 @@ type Config struct {
 
 // DBPath is the SQLite file inside the data dir.
 func (c *Config) DBPath() string { return filepath.Join(c.DataDir, DBFile) }
+
+// OIDCEnabled reports whether the login offers an OIDC provider beside the
+// admin token.
+func (c *Config) OIDCEnabled() bool { return c.OIDCIssuer != "" }
 
 // OIDCRedirectURL is the redirect URL to register at the OIDC provider.
 func (c *Config) OIDCRedirectURL() string { return c.PublicURL + OIDCCallbackPath }
@@ -211,45 +209,38 @@ func setEmpty(lookup func(string) (string, bool), name string) bool {
 	return ok && strings.TrimSpace(v) == ""
 }
 
-// loadAuth reads the auth mode and its variables into c. The OIDC variables
-// set without the mode are a fault: the status page would show nothing while
-// the environment looks set up for it. Only the mode's value is ever quoted: a secret
-// may sit in the wrong variable.
+// loadAuth reads the admin token and the optional OIDC provider into c. Some
+// of the provider's variables without the others are a fault: the login would
+// lack its button while the environment looks set up for one. No value is
+// ever quoted: a secret may sit in the wrong variable.
 func loadAuth(r *kitenv.Reader, c *Config) {
-	c.AuthMode = r.String(EnvAuthMode, AuthNone)
-	vars := []string{EnvOIDCIssuer, EnvOIDCClientID, EnvOIDCClientSecret, EnvSessionSecret}
-	switch c.AuthMode {
-	case AuthNone:
-		for _, name := range vars {
-			if r.String(name, "") != "" {
-				r.Fail("%s: set but %s is not %s", name, EnvAuthMode, AuthOIDC)
-			}
-		}
-		return
-	case AuthOIDC:
-	default:
-		r.Fail("%s: must be %s or %s, got %q", EnvAuthMode, AuthNone, AuthOIDC, c.AuthMode)
+	c.AdminToken = r.Required(EnvAdminToken)
+	if n := len(c.AdminToken); n > 0 && n < MinAdminTokenBytes {
+		r.Fail("%s: must be at least %d bytes", EnvAdminToken, MinAdminTokenBytes)
+	} else if n > MaxAdminTokenBytes {
+		r.Fail("%s: must be at most %d bytes", EnvAdminToken, MaxAdminTokenBytes)
+	}
+
+	c.OIDCIssuer = r.String(EnvOIDCIssuer, "")
+	c.OIDCClientID = r.String(EnvOIDCClientID, "")
+	c.OIDCClientSecret = r.String(EnvOIDCClientSecret, "")
+	if c.OIDCIssuer == "" && c.OIDCClientID == "" && c.OIDCClientSecret == "" {
 		return
 	}
-	for _, name := range vars {
-		if r.String(name, "") == "" {
-			r.Fail("%s=%s requires %s", EnvAuthMode, AuthOIDC, name)
+	for _, v := range []struct{ name, value string }{
+		{EnvOIDCIssuer, c.OIDCIssuer}, {EnvOIDCClientID, c.OIDCClientID}, {EnvOIDCClientSecret, c.OIDCClientSecret},
+	} {
+		if v.value == "" {
+			r.Fail("%s: required, the other OIDC variables are set", v.name)
 		}
 	}
 	if r.String(EnvPublicFQDN, "") == "" {
-		r.Fail("%s=%s requires %s: the redirect URL is https://<fqdn>%s", EnvAuthMode, AuthOIDC, EnvPublicFQDN, OIDCCallbackPath)
+		r.Fail("%s: required by the OIDC login, its redirect URL is https://<fqdn>%s", EnvPublicFQDN, OIDCCallbackPath)
 	}
-	if issuer := r.String(EnvOIDCIssuer, ""); issuer != "" {
-		if u, err := url.Parse(issuer); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if c.OIDCIssuer != "" {
+		if u, err := url.Parse(c.OIDCIssuer); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 			r.Fail("%s: must be an absolute https URL with a host", EnvOIDCIssuer)
 		}
-		c.OIDCIssuer = issuer
-	}
-	c.OIDCClientID = r.String(EnvOIDCClientID, "")
-	c.OIDCClientSecret = r.String(EnvOIDCClientSecret, "")
-	c.SessionKey = []byte(r.String(EnvSessionSecret, ""))
-	if n := len(c.SessionKey); n > 0 && n < MinSessionSecret {
-		r.Fail("%s: must be at least %d bytes", EnvSessionSecret, MinSessionSecret)
 	}
 }
 

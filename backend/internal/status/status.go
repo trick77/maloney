@@ -8,7 +8,7 @@
 // The Findings tab also lists the findings with their texts, files and quoted
 // lines, those not fixed yet among them; the other tabs show figures, states
 // and references only. No tab shows a repository profile or a secret, and
-// without a sign-in none shows anything. The view is built from an allowlist
+// without a login none shows anything. The login page has its look too. The view is built from an allowlist
 // of fields; *config.Team never reaches the template.
 package status
 
@@ -65,11 +65,11 @@ type Deps struct {
 	// Rates is a model profile's list rate, false when none is known. Nil is
 	// the vendors' rates as llmwire embeds them.
 	Rates func(profile string) (ListRate, bool)
-	// User is the signed-in user's name for the request, shown beside the
-	// sign-out button. Nil: the instance runs without sign-in, and every tab
+	// User is the logged-in user's name for the request, shown beside the
+	// logout button. Nil: the tabs were mounted without a login, and each
 	// answers with a notice in place of the teams.
 	User func(r *http.Request) string
-	// LogoutPath is where the sign-out form posts.
+	// LogoutPath is where the logout form posts.
 	LogoutPath string
 
 	// BrowseURL is a file's page on the team's forge at commit, at line; ""
@@ -126,18 +126,19 @@ var iconVersion = func() string {
 // 'unsafe-inline', no style attribute anywhere, no script.
 var css = strings.ReplaceAll(pageCSS, "@v@", fontVersion)
 
-// noticeCSS is css for a page one level down, under /auth/: its font URLs
+// nestedCSS is css for a page one level down, under /auth/: its font URLs
 // are relative, and base-uri 'none' rules out a <base>.
-var noticeCSS = strings.ReplaceAll(css, `url("fonts/`, `url("../fonts/`)
+var nestedCSS = strings.ReplaceAll(css, `url("fonts/`, `url("../fonts/`)
 
-// CSPSignOut is the tabs' Content-Security-Policy: nothing but their own fonts
-// and icon, the one inline style by hash, and the sign-out form's post to this
-// host. CSP is that of the notice in the tabs' place, which has no form;
-// NoticeCSP that of a notice one level down.
+// CSPForm is the Content-Security-Policy of the tabs and the login page:
+// nothing but their own fonts and icon, the one inline style by hash, and
+// their form's post to this host. CSP is that of the notice in the tabs'
+// place, which has no form; CSPFormNested that of the login page one level
+// down.
 var (
-	CSP        = csp(css, "'none'")
-	CSPSignOut = csp(css, "'self'")
-	NoticeCSP  = csp(noticeCSS, "'none'")
+	CSP           = csp(css, "'none'")
+	CSPForm       = csp(css, "'self'")
+	CSPFormNested = csp(nestedCSS, "'self'")
 )
 
 func csp(style, formAction string) string {
@@ -150,20 +151,20 @@ func csp(style, formAction string) string {
 // share.
 var pages = template.Must(template.ParseFS(pageHTML, "*.html"))
 
-// noSignIn stands in for every tab of an instance without sign-in.
-var noSignIn = Notice(NoticePage{Title: "Sign-in required",
-	Text: "The status page is shown to signed-in users only, and this instance runs without sign-in. " +
-		"Whoever runs it can set one up with BACKEND_AUTH_MODE=oidc.",
-	Status: http.StatusForbidden, TopLevel: true})
+// noLogin stands in for every tab mounted without a login.
+var noLogin = bare(http.StatusForbidden, CSP, "notice", noticeView{
+	bareView: bareFrame("Login required", false),
+	Text:     "The status page is shown after a login only, and this request came without one.",
+})
 
 // Routes serves the tabs, their fonts and their icon under the Route*
 // patterns, with kit's security headers and CSP. Without d.User the tabs are
-// noSignIn: whoever mounts them cannot serve a team's data in the open.
+// noLogin: whoever mounts them cannot serve a team's data in the open.
 func Routes(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	tab := func(pattern string, h func(Deps) http.HandlerFunc) {
 		if d.User == nil {
-			mux.Handle(pattern, noSignIn)
+			mux.Handle(pattern, noLogin)
 			return
 		}
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { h(d.forRequest(r))(w, r) })
@@ -178,42 +179,69 @@ func Routes(d Deps) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		_, _ = w.Write(iconSVG)
 	})
-	return httpx.Chain(mux, httpx.SecurityHeaders(CSPSignOut))
+	return httpx.Chain(mux, httpx.SecurityHeaders(CSPForm))
 }
 
-// NoticePage is a standalone page in the status page's look.
-type NoticePage struct {
-	Title, Text         string // heading and one paragraph
-	LinkLabel, LinkHref string // one link below, e.g. "Sign in", "/auth/login"; "" for none
-	Status              int    // 0 is 200
-	// TopLevel: mounted where the tabs are, not one level below them.
-	TopLevel bool
-}
-
-// noticeView is a notice as its template takes it; Up leads from it to the
-// directory of the fonts and the icon.
-type noticeView struct {
-	NoticePage
+// bareView is what a page without tabs shows around its text; Up leads from
+// it to the directory of the fonts and the icon.
+type bareView struct {
+	Title       string
 	CSS         template.CSS
 	IconVersion string
 	Up          string
 }
 
-// Notice answers any method with n. Mount it one level below the page
-// (/auth/x), where its fonts and icon are at "../", unless n.TopLevel.
-func Notice(n NoticePage) http.Handler {
-	if n.Status == 0 {
-		n.Status = http.StatusOK
+// bareFrame is the frame of a page beside the tabs, or one level below them.
+func bareFrame(title string, nested bool) bareView {
+	v := bareView{Title: title, CSS: template.CSS(css), IconVersion: iconVersion} //nolint:gosec // G203: our own embedded stylesheet, no input in it
+	if nested {
+		v.CSS, v.Up = template.CSS(nestedCSS), "../" //nolint:gosec // G203: as above
 	}
-	style, policy, up := noticeCSS, NoticeCSP, "../"
-	if n.TopLevel {
-		style, policy, up = css, CSP, ""
-	}
-	v := noticeView{NoticePage: n, IconVersion: iconVersion, Up: up,
-		CSS: template.CSS(style)} //nolint:gosec // G203: our own embedded stylesheet, no input in it
+	return v
+}
+
+// bare answers any method with the named template on v.
+func bare(code int, policy, name string, v any) http.Handler {
 	return httpx.Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		renderStatus(w, r, n.Status, "notice", v)
+		renderStatus(w, r, code, name, v)
 	}), httpx.SecurityHeaders(policy))
+}
+
+type noticeView struct {
+	bareView
+	Text string
+}
+
+// LoginPage is the login page in the status page's look: the admin token's
+// form, behind the provider's button when there is one.
+type LoginPage struct {
+	Status int
+	// Error is one sentence above the form, "" for none.
+	Error string
+	// TokenError: the error is the token form's, so it stands open beside the
+	// provider's button too.
+	TokenError bool
+	// TokenPath is where the form posts, field "token". OIDCPath starts the
+	// provider's login, "" while there is none: a link, because the policy
+	// lets no form leave this host, a redirect included.
+	TokenPath, OIDCPath string
+	// Nested: answered one level below the tabs (/auth/x), the fonts and the
+	// icon at "../".
+	Nested bool
+}
+
+type loginView struct {
+	bareView
+	LoginPage
+}
+
+// Login answers any method with p.
+func Login(p LoginPage) http.Handler {
+	policy := CSPForm
+	if p.Nested {
+		policy = CSPFormNested
+	}
+	return bare(p.Status, policy, "login", loginView{bareView: bareFrame("Login", p.Nested), LoginPage: p})
 }
 
 func serveFont(w http.ResponseWriter, r *http.Request) {
@@ -270,10 +298,10 @@ type frame struct {
 	Tabs        []tabView
 	Rendered    string
 	Zone        string
-	Account     *accountView // nil without sign-in
+	Account     *accountView
 }
 
-// accountView is the header's sign-out form and the name beside it, "" for
+// accountView is the header's logout form and the name beside it, "" for
 // none.
 type accountView struct {
 	User, LogoutPath string

@@ -79,9 +79,7 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 		Forge:         config.Forge{Kind: kind, BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
-	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL,
-		AuthMode: config.AuthOIDC, OIDCIssuer: "https://idp.example.invalid", OIDCClientID: "maloney",
-		OIDCClientSecret: oidcSecret, SessionKey: []byte(sessionKey),
+	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL, AdminToken: adminToken,
 		// Repos per day high enough that one day scans every seeded repo.
 		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10,
 			MaxChunksPerRepo: config.DefaultScanMaxChunks, ChunkTokens: config.DefaultChunkTokens,
@@ -97,7 +95,7 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 			"LLMWIRE_LITELLM_MODELS": "mimo-v2.6-pro"}[name]
 		return v, ok
 	}
-	a, err := New(t.Context(), cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin, OIDC: &fakeProvider{},
+	a, err := New(t.Context(), cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin,
 		Log: slog.New(slog.NewTextHandler(logs, nil)),
 		// RunDay is called directly: the team loop must never run.
 		Sleep: func(context.Context, time.Duration) bool { t.Error("the team loop ran"); return false }})
@@ -688,10 +686,10 @@ func wantPRState(t *testing.T, a *App, id int, want string) {
 	}
 }
 
-// statusPage is the status page's tab at path as a signed-in user gets it.
+// statusPage is the status page's tab at path as a logged-in user gets it.
 func statusPage(t *testing.T, a *App, path string) string {
 	t.Helper()
-	w := callWith(a.Handler, http.MethodGet, path, signIn(t, a.Handler))
+	w := callWith(a.Handler, http.MethodGet, path, tokenLogin(t, a.Handler))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status page %s = %d", path, w.Code)
 	}

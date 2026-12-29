@@ -88,7 +88,7 @@ func serve(ctx context.Context, lookup func(string) (string, bool)) error {
 		return err
 	}
 	slog.Info("starting", "version", version.String(), "data_dir", cfg.DataDir,
-		"teams", len(cfg.Teams), "disabled", len(cfg.Disabled), "auth_mode", cfg.AuthMode)
+		"teams", len(cfg.Teams), "disabled", len(cfg.Disabled), "oidc", cfg.OIDCEnabled())
 	for _, t := range cfg.Teams {
 		slog.Info("team_ready", "team", t.Slug, "security_scan", t.SecurityScan)
 	}

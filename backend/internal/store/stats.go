@@ -22,6 +22,13 @@ type StatsWindow struct {
 	SinceDay string
 }
 
+// RepoFilter says which of a team's repos a figure covers; nil is all of
+// them. The store cannot tell the ones a team gave up: it has the rows of
+// every repo ever scanned, the runner the list.
+type RepoFilter func(project, repo string) bool
+
+func (f RepoFilter) has(project, repo string) bool { return f == nil || f(project, repo) }
+
 // CategoryCount is the number of findings of one category id.
 type CategoryCount struct {
 	Category string
@@ -91,7 +98,8 @@ type PRFigures struct {
 	// state change is in the window.
 	Merged   int
 	Declined int
-	// Open are the PRs open or opening now, whatever their age.
+	// Open are the PRs open or opening now in the repos asked for, whatever
+	// their age.
 	Open int
 	// OldestOpen is when the longest open of the PRs open now was first
 	// opened; nil when none is open.
@@ -106,17 +114,18 @@ type PRFigures struct {
 	Reopens int
 }
 
-// PRStats are the team's report PRs of the window. The time is not used: no
-// figure is relative to now, the page derives an age from OldestOpen.
-func PRStats(ctx context.Context, q Querier, team string, w StatsWindow, _ time.Time) (PRFigures, error) {
+// PRStats are the team's report PRs of the window, in any repo, and those open
+// now in the repos of keep. The time is not used: no figure is relative to
+// now, the page derives an age from OldestOpen.
+func PRStats(ctx context.Context, q Querier, team string, w StatsWindow, _ time.Time, keep RepoFilter) (PRFigures, error) {
 	since := formatTime(w.Since)
 	var out PRFigures
 	var toClose []time.Duration
 	// Events are ordered by id: two of them may share a second.
 	err := eachRow(ctx, q, "pr stats", func(rows *sql.Rows) error {
-		var state string
+		var project, repo, state string
 		var openedRaw, lastRaw *string
-		if err := rows.Scan(&state, &openedRaw, &lastRaw); err != nil {
+		if err := rows.Scan(&project, &repo, &state, &openedRaw, &lastRaw); err != nil {
 			return err
 		}
 		opened, err := parseTimePtr("created_at", openedRaw)
@@ -124,6 +133,9 @@ func PRStats(ctx context.Context, q Querier, team string, w StatsWindow, _ time.
 			return err
 		}
 		if state == PROpening || state == PROpen {
+			if !keep.has(project, repo) {
+				return nil
+			}
 			out.Open++
 			if state == PROpen && opened != nil && (out.OldestOpen == nil || opened.Before(*out.OldestOpen)) {
 				out.OldestOpen = opened
@@ -146,7 +158,7 @@ func PRStats(ctx context.Context, q Querier, team string, w StatsWindow, _ time.
 			toClose = append(toClose, last.Sub(*opened))
 		}
 		return nil
-	}, `SELECT p.state,
+	}, `SELECT p.project_key, p.repo_slug, p.state,
 		       (SELECT e.created_at FROM pr_events e WHERE e.pr_row_id = p.id AND e.state = ?2 ORDER BY e.id LIMIT 1),
 		       (SELECT e.created_at FROM pr_events e WHERE e.pr_row_id = p.id ORDER BY e.id DESC LIMIT 1)
 		FROM prs p WHERE p.team_slug = ?1 AND p.state IN (?2, ?3, ?4, ?5)`,
@@ -365,8 +377,9 @@ type CoverageFigures struct {
 	ChunkLimit int
 }
 
-// CoverageStats are what the team's scans of the window covered.
-func CoverageStats(ctx context.Context, q Querier, team string, w StatsWindow) (CoverageFigures, error) {
+// CoverageStats are what the scans of the team's repos of keep covered in the
+// window.
+func CoverageStats(ctx context.Context, q Querier, team string, w StatsWindow, keep RepoFilter) (CoverageFigures, error) {
 	since := formatTime(w.Since)
 	out := CoverageFigures{Rounds: map[RepoRef]time.Duration{}}
 	// The two newest completed scans of each repo, the newest first: when any
@@ -377,6 +390,9 @@ func CoverageStats(ctx context.Context, q Querier, team string, w StatsWindow) (
 		var nth int
 		if err := rows.Scan(&project, &repo, &raw, &nth); err != nil {
 			return err
+		}
+		if !keep.has(project, repo) {
+			return nil
 		}
 		finished, err := parseTime("finished_at", raw)
 		if err != nil {
@@ -401,19 +417,26 @@ func CoverageStats(ctx context.Context, q Querier, team string, w StatsWindow) (
 	if err != nil {
 		return CoverageFigures{}, err
 	}
-	var total, skipped int64
-	var tooLarge, abandoned, chunkLimit int
-	if err := q.QueryRowContext(ctx, `
-		SELECT coalesce(sum(files_total + files_unchanged), 0), coalesce(sum(files_skipped), 0),
+	err = eachRow(ctx, q, "coverage stats", func(rows *sql.Rows) error {
+		var project, repo string
+		var total, skipped int64
+		var tooLarge, abandoned, chunkLimit int
+		if err := rows.Scan(&project, &repo, &total, &skipped, &tooLarge, &abandoned, &chunkLimit); err != nil {
+			return err
+		}
+		if keep.has(project, repo) {
+			out.FilesTotal, out.FilesSkipped = out.FilesTotal+total, out.FilesSkipped+skipped
+			out.TooLarge, out.Abandoned, out.ChunkLimit = out.TooLarge+tooLarge, out.Abandoned+abandoned, out.ChunkLimit+chunkLimit
+		}
+		return nil
+	}, `SELECT project_key, repo_slug, sum(files_total + files_unchanged), sum(files_skipped),
 		       count(*) FILTER (WHERE status = ?), count(*) FILTER (WHERE status = ?),
 		       count(*) FILTER (WHERE status = ? AND end_reason = ?)
-		FROM scans WHERE team_slug = ? AND finished_at >= ?`,
-		ScanTooLarge, ScanAbandoned, ScanCompleted, EndChunkLimit, team, since).
-		Scan(&total, &skipped, &tooLarge, &abandoned, &chunkLimit); err != nil {
-		return CoverageFigures{}, fmt.Errorf("coverage stats: %w", err)
+		FROM scans WHERE team_slug = ? AND finished_at >= ? GROUP BY project_key, repo_slug`,
+		ScanTooLarge, ScanAbandoned, ScanCompleted, EndChunkLimit, team, since)
+	if err != nil {
+		return CoverageFigures{}, err
 	}
-	out.FilesTotal, out.FilesSkipped = total, skipped
-	out.TooLarge, out.Abandoned, out.ChunkLimit = tooLarge, abandoned, chunkLimit
 	return out, nil
 }
 

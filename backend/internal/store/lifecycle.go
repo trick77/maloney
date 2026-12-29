@@ -236,8 +236,8 @@ type ResolvedFigures struct {
 // LifecycleFigures is what LifecycleStats returns. A muted finding is in none
 // of them.
 type LifecycleFigures struct {
-	// Open are the findings open now, whenever they were created, by age at
-	// now: under 7 days, 7 to 30, 30 to 90, and older.
+	// Open are the findings open now in the repos asked for, whenever they
+	// were created, by age at now: under 7 days, 7 to 30, 30 to 90, and older.
 	Open []AgeBucket
 	// Critical and NotCritical are the findings found fixed in the window and
 	// not found again since, whenever they were created.
@@ -245,16 +245,16 @@ type LifecycleFigures struct {
 	NotCritical ResolvedFigures
 }
 
-// LifecycleStats are the team's open findings by age and how long the ones
-// fixed in the window took.
-func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, now time.Time) (LifecycleFigures, error) {
+// LifecycleStats are the team's open findings in the repos of keep by age, and
+// how long the ones fixed in the window took, in any repo.
+func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, now time.Time, keep RepoFilter) (LifecycleFigures, error) {
 	out := LifecycleFigures{Open: []AgeBucket{{To: 7 * day}, {From: 7 * day, To: 30 * day},
 		{From: 30 * day, To: 90 * day}, {From: 90 * day}}}
 	took := map[string][]time.Duration{}
 	err := eachRow(ctx, q, "lifecycle stats", func(rows *sql.Rows) error {
-		var status, createdRaw string
+		var project, repo, status, createdRaw string
 		var resolvedRaw *string
-		if err := rows.Scan(&status, &createdRaw, &resolvedRaw); err != nil {
+		if err := rows.Scan(&project, &repo, &status, &createdRaw, &resolvedRaw); err != nil {
 			return err
 		}
 		created, err := parseTime("created_at", createdRaw)
@@ -269,6 +269,9 @@ func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, 
 			took[status] = append(took[status], resolved.Sub(created))
 			return nil
 		}
+		if !keep.has(project, repo) {
+			return nil
+		}
 		// The last bucket that starts at or before the age; one from the
 		// future is new.
 		i := len(out.Open) - 1
@@ -281,7 +284,7 @@ func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, 
 			out.Open[i].NotCritical++
 		}
 		return nil
-	}, `SELECT o.status, o.created_at, o.resolved_at FROM findings o
+	}, `SELECT o.project_key, o.repo_slug, o.status, o.created_at, o.resolved_at FROM findings o
 		WHERE o.team_slug = ? AND o.status IN (?, ?) AND (o.resolved_at IS NULL OR o.resolved_at >= ?)
 		  AND NOT EXISTS (`+flawMutes+`)`, team, FindingCritical, FindingNotCritical, formatTime(w.Since))
 	if err != nil {
@@ -307,22 +310,34 @@ type OpenCriticalFigures struct {
 	N, InPRs, PRs int
 }
 
-// OpenCritical counts the team's open critical findings and the live report
-// PRs they wait in. A finding whose PR was closed without a fix is open and in
-// none.
-func OpenCritical(ctx context.Context, q Querier, team string) (OpenCriticalFigures, error) {
-	var n, in, prs int
-	if err := q.QueryRowContext(ctx, `
-		WITH flaws AS (
-		    SELECT (SELECT p.id FROM findings x JOIN prs p ON p.id = x.scan_pr_id
+// OpenCritical counts the open critical findings in the team's repos of keep
+// and the live report PRs they wait in. A finding whose PR was closed without
+// a fix is open and in none.
+func OpenCritical(ctx context.Context, q Querier, team string, keep RepoFilter) (OpenCriticalFigures, error) {
+	var out OpenCriticalFigures
+	// A PR is one repo's, so the repos' PRs add up.
+	err := eachRow(ctx, q, "open critical findings", func(rows *sql.Rows) error {
+		var project, repo string
+		var n, in, prs int
+		if err := rows.Scan(&project, &repo, &n, &in, &prs); err != nil {
+			return err
+		}
+		if keep.has(project, repo) {
+			out.N, out.InPRs, out.PRs = out.N+n, out.InPRs+in, out.PRs+prs
+		}
+		return nil
+	}, `WITH flaws AS (
+		    SELECT o.project_key, o.repo_slug,
+		           (SELECT p.id FROM findings x JOIN prs p ON p.id = x.scan_pr_id
 		            WHERE `+flawRows+` AND p.state IN (?, ?) ORDER BY p.id DESC LIMIT 1) AS pr
 		    FROM findings o
 		    WHERE o.team_slug = ? AND o.status = ? AND `+flawOpen+`)
-		SELECT count(*), count(pr), count(DISTINCT pr) FROM flaws`,
-		PROpening, PROpen, team, FindingCritical).Scan(&n, &in, &prs); err != nil {
-		return OpenCriticalFigures{}, fmt.Errorf("open critical findings: %w", err)
+		SELECT project_key, repo_slug, count(*), count(pr), count(DISTINCT pr) FROM flaws GROUP BY project_key, repo_slug`,
+		PROpening, PROpen, team, FindingCritical)
+	if err != nil {
+		return OpenCriticalFigures{}, err
 	}
-	return OpenCriticalFigures{N: n, InPRs: in, PRs: prs}, nil
+	return out, nil
 }
 
 // resolve marks the findings fixed as of scan scanID, for reason

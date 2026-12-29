@@ -96,31 +96,51 @@ type teamRepo struct {
 	Held          bool
 }
 
-// repos are the team's repositories, scanned or listed, by project key, then
-// name. listed is false until a run has listed the team's repositories since
-// the start: more than the scanned ones may exist then.
-func (d Deps) repos(ctx context.Context, t *config.Team) (repos []teamRepo, listed bool, err error) {
+// repoList is the team's repositories as its latest run listed them. Not
+// loaded, no run has listed them since the start: more than the scanned ones
+// may exist.
+type repoList struct {
+	loaded bool
+	refs   []store.RepoRef
+	// held is refs by repoKey, nil without a list.
+	held map[store.RepoRef]bool
+}
+
+func (d Deps) repoList(t *config.Team) repoList {
+	if d.Repos == nil {
+		return repoList{loaded: true}
+	}
+	refs := d.Repos(t.Slug)
+	if refs == nil {
+		return repoList{}
+	}
+	l := repoList{loaded: true, refs: refs, held: map[store.RepoRef]bool{}}
+	for _, ref := range refs {
+		l.held[repoKey(ref.Project, ref.Repo)] = true
+	}
+	return l
+}
+
+// holds is the store.RepoFilter of the figures: the repositories the team has
+// now. Without a list nobody knows which it gave up, and all count.
+func (l repoList) holds(project, repo string) bool {
+	return l.held == nil || l.held[repoKey(project, repo)]
+}
+
+// repos are the team's repositories, scanned or on the list, by project key,
+// then name.
+func (d Deps) repos(ctx context.Context, t *config.Team, list repoList) ([]teamRepo, error) {
 	scanned, err := store.RepoStatuses(ctx, d.DB, t.Slug)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	var refs []store.RepoRef
-	listed = true
-	if d.Repos != nil {
-		refs = d.Repos(t.Slug)
-		listed = refs != nil
-	}
-	held := map[store.RepoRef]bool{}
-	for _, ref := range refs {
-		held[repoKey(ref.Project, ref.Repo)] = true
-	}
+	var repos []teamRepo
 	known := map[store.RepoRef]bool{}
 	for i, rs := range scanned {
-		k := repoKey(rs.Project, rs.Repo)
-		known[k] = true
-		repos = append(repos, teamRepo{Project: rs.Project, Repo: rs.Repo, Status: &scanned[i], Held: refs == nil || held[k]})
+		known[repoKey(rs.Project, rs.Repo)] = true
+		repos = append(repos, teamRepo{Project: rs.Project, Repo: rs.Repo, Status: &scanned[i], Held: list.holds(rs.Project, rs.Repo)})
 	}
-	for _, ref := range refs {
+	for _, ref := range list.refs {
 		if k := repoKey(ref.Project, ref.Repo); !known[k] {
 			known[k] = true
 			repos = append(repos, teamRepo{Project: ref.Project, Repo: ref.Repo, Held: true})
@@ -130,7 +150,7 @@ func (d Deps) repos(ctx context.Context, t *config.Team) (repos []teamRepo, list
 		ka, kb := repoKey(a.Project, a.Repo), repoKey(b.Project, b.Repo)
 		return cmp.Or(cmp.Compare(ka.Project, kb.Project), cmp.Compare(ka.Repo, kb.Repo))
 	})
-	return repos, listed, nil
+	return repos, nil
 }
 
 // heldOf are the repositories the figures cover: one the team gave up keeps
@@ -157,11 +177,12 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	if err != nil {
 		return scansView{}, nil, err
 	}
-	repos, listed, err := d.repos(ctx, t)
+	list := d.repoList(t)
+	repos, err := d.repos(ctx, t, list)
 	if err != nil {
 		return scansView{}, nil, err
 	}
-	open, err := store.OpenCritical(ctx, d.DB, t.Slug)
+	open, err := store.OpenCritical(ctx, d.DB, t.Slug, list.holds)
 	if err != nil {
 		return scansView{}, nil, err
 	}
@@ -175,7 +196,7 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	}
 	v.Cover, v.CoverSum = coverage(held, reads, live)
 	v.Repos, v.RepoHint = groups(repos, t, live, now)
-	if !listed {
+	if !list.loaded {
 		v.RepoHint = append(v.RepoHint, plain(" A run lists the team's repositories first, so ones never scanned may be missing here."))
 	}
 	for i, day := range days {

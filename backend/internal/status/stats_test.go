@@ -304,9 +304,8 @@ func TestOperationsTab(t *testing.T) {
 	s.completed("alpha", "PAY", "web", store.EndChunkLimit, 50, 10, t0.Add(-1*day))
 	// Completed before the period only.
 	s.completed("alpha", "PAY", "old", "", 10, 0, t0.Add(-40*day))
-	d.Repos = func(string) []store.RepoRef {
-		return []store.RepoRef{{Project: "pay", Repo: "API"}, {Project: "PAY", Repo: "web"}}
-	}
+	refs := []store.RepoRef{{Project: "pay", Repo: "API"}, {Project: "PAY", Repo: "web"}, {Project: "PAY", Repo: "old"}}
+	d.Repos = func(string) []store.RepoRef { return refs }
 
 	for i := range 40 {
 		c := callSpec{team: "alpha", project: "PAY", repo: "api", day: "2026-12-14", kind: store.CallScan, profile: "listed",
@@ -350,14 +349,71 @@ func TestOperationsTab(t *testing.T) {
 
 	// Repos that will not complete: counted as known, the round is over
 	// without them.
+	refs = append(refs, store.RepoRef{Project: "OPS", Repo: "monorepo"}, store.RepoRef{Project: "OPS", Repo: "broken"})
 	s.tooLarge("alpha", "OPS", "monorepo", t0.Add(-time.Hour))
 	s.ended("alpha", "OPS", "broken", "c", store.ScanAbandoned, store.EndTooManyFailures, t0.Add(-2*time.Hour), t0.Add(-time.Hour))
 	wantAll(t, page(t, d, "/operations?team=alpha"), tileOf("Repositories scanned", `2<span class="of"> of 5</span>`),
 		tileOf("Days per round", "1.5"), `Too large</span><b>1</b>`, `Abandoned</span><b>1</b>`)
 
 	// A repo in its first scan: the first round goes on.
+	refs = append(refs, store.RepoRef{Project: "OPS", Repo: "new"})
 	s.running("alpha", "OPS", "new", "c", 10, 1, 0, t0.Add(-time.Hour), t0)
 	wantAll(t, page(t, d, "/operations?team=alpha"), naTile("Days per round", "First round not finished"))
+}
+
+// Once a run has listed the team's repositories, one it gave up is in no
+// figure of the coverage and in none of what is open now, on any page; its rows
+// stay. Before that all count.
+func TestFiguresLeaveOutRepositoriesGivenUp(t *testing.T) {
+	d, s := statsDeps(t)
+	day := 24 * time.Hour
+	for _, ago := range []time.Duration{3 * day, day} {
+		s.completed("alpha", "PAY", "api", "", 100, 5, t0.Add(-ago))
+	}
+	for _, ago := range []time.Duration{9 * day, 8 * day} {
+		s.completed("alpha", "PAY", "gone", store.EndChunkLimit, 100, 45, t0.Add(-ago))
+	}
+	// Never read to its end, it would hold the first round open for good.
+	s.running("alpha", "PAY", "left", "c", 10, 1, 0, t0.Add(-6*day), t0.Add(-6*day))
+	s.reported("alpha", "PAY", "api", "xss", store.FindingNotCritical, 1, t0.Add(-2*day), time.Time{})
+	s.reported("alpha", "PAY", "gone", "xss", store.FindingCritical, 2, t0.Add(-8*day), time.Time{})
+	s.prRun("alpha", "PAY", "api", 1, t0.Add(-2*day))
+	s.prRun("alpha", "PAY", "gone", 2, t0.Add(-8*day))
+	var refs []store.RepoRef
+	d.Repos = func(string) []store.RepoRef { return refs }
+
+	const overview, scans, findings, operations = "/", "/?team=alpha", "/findings?team=alpha", "/operations?team=alpha"
+	const two, none, note = `<span class="bad">2 critical findings</span> are open`, "No critical finding is open.",
+		"Repository not in the team&#39;s latest list"
+	for _, path := range []string{overview, scans, findings} {
+		wantAll(t, page(t, d, path), two)
+	}
+	wantAll(t, page(t, d, overview), "<b>2</b>in no report PR")
+	body := page(t, d, findings)
+	wantAll(t, body, tileOf("Critical", "2"), tileOf("Oldest open", "8d"), `open now 2"`)
+	if strings.Contains(body, note) {
+		t.Error("a repository called given up before there is a list")
+	}
+	wantAll(t, page(t, d, operations), tileOf("Repositories scanned", "2")+`<dd class="n">Repository list not loaded yet</dd>`,
+		naTile("Days per round", "Repository list not loaded yet"),
+		tileOf("Files skipped", "25%")+`<dd class="n">100 of 400 files</dd>`, `Chunk limit</span><b>2</b>`)
+
+	refs = []store.RepoRef{{Project: "pay", Repo: "API"}}
+	for _, path := range []string{overview, scans, findings} {
+		wantAll(t, page(t, d, path), none)
+	}
+	wantAll(t, page(t, d, overview), `<td data-label="Critical open"><span class="na">None</span></td>`)
+	body = page(t, d, findings)
+	wantAll(t, body, tileOf("Critical", "0"), tileOf("Not critical", "1"), tileOf("Oldest open", "2d"), `Open now</span><b>1<`,
+		// found in the period, whoever holds the repository now
+		tileOf("Findings created", "3"))
+	if n := strings.Count(body, note); n != 2 {
+		t.Errorf("%d listed findings say that their repository was given up, want 2", n)
+	}
+	body = page(t, d, operations)
+	wantAll(t, body, tileOf("Repositories scanned", `1<span class="of"> of 1</span>`), tileOf("Days per round", "2.0"),
+		tileOf("Files skipped", "5.0%")+`<dd class="n">10 of 200 files</dd>`, `Chunk limit</span><b>0</b>`,
+		`<span class="name">gone</span>`)
 }
 
 // Per repo what its newest scan read and left out, and what no scan has read;
@@ -415,10 +471,11 @@ func TestRepositoryListNotLoaded(t *testing.T) {
 		t.Error("a meter without a whole")
 	}
 
-	// Listed, and none held any more: the scanned one is all there is.
+	// Listed, and none held any more: nothing to count.
 	listed = []store.RepoRef{}
-	wantAll(t, page(t, d, path), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
-		tileOf("Days per round", "2.0"))
+	wantAll(t, page(t, d, path), naTile("Repositories scanned", "No repository to scan"),
+		naTile("Days per round", "No repository to scan"))
+	// No list to ask for: the scanned one is all there is.
 	d.Repos = nil
 	wantAll(t, page(t, d, path), tileOf("Repositories scanned", `1<span class="of"> of 1</span>`),
 		tileOf("Days per round", "2.0"))
@@ -468,7 +525,7 @@ func TestTeamWithoutRows(t *testing.T) {
 		naTile("Effective per 1M tokens", "No priced call"), naTile("Cache hit rate", "No input tokens"),
 		`<p class="empty">No model call in the period.</p>`)
 	wantAll(t, page(t, d, "/operations?team=alpha"), "<p>No model call in the last 30 days",
-		naTile("Repositories scanned", "No repository known yet"),
+		naTile("Repositories scanned", "No repository to scan"),
 		naTile("Calls ok", "No model call"), naTile("Fetch p50", "No fetch"), tileOf("Fetches", "0"))
 	for _, path := range tabPaths {
 		if body := page(t, d, path); strings.Contains(body, "NaN") || strings.Contains(body, "Inf") {

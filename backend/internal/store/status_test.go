@@ -136,7 +136,7 @@ func TestRepoStatusesCountOpenFindings(t *testing.T) {
 	if want := map[string]int{FindingCritical: 2, FindingNotCritical: 1}; !reflect.DeepEqual(got[0].Open, want) {
 		t.Errorf("open = %v, want %v", got[0].Open, want)
 	}
-	if open, err := OpenCritical(ctx, db, "a"); err != nil || open.N != got[0].Open[FindingCritical] {
+	if open, err := OpenCritical(ctx, db, "a", nil); err != nil || open.N != got[0].Open[FindingCritical] {
 		t.Errorf("open critical = %+v, %v; the repo counts %d", open, err, got[0].Open[FindingCritical])
 	}
 }

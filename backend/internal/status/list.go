@@ -120,7 +120,9 @@ type findingView struct {
 	Reported            string
 }
 
-func listOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (listView, error) {
+// listOf is the team's list. A finding of a repository the team gave up stays
+// in it and says so: the figures above leave it out.
+func listOf(ctx context.Context, d Deps, t *config.Team, repos repoList, now time.Time) (listView, error) {
 	fs, err := store.ListFindings(ctx, d.DB, store.FindingFilter{Team: t.Slug, States: d.filter.state.keep,
 		Verdicts: d.filter.verdict.keep, Limit: ListLimit + 1})
 	if err != nil {
@@ -132,7 +134,11 @@ func listOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (listVie
 		v.Cut = fmt.Sprintf("Only the newest %d are shown.", ListLimit)
 	}
 	for _, f := range fs {
-		v.Rows = append(v.Rows, d.findingRow(t, f, now))
+		row := d.findingRow(t, f, now)
+		if !repos.holds(row.Project, row.Repo) {
+			row.Notes = append(row.Notes, "Repository not in the team's latest list")
+		}
+		v.Rows = append(v.Rows, row)
 	}
 	return v, nil
 }

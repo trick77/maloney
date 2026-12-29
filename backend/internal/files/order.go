@@ -122,12 +122,6 @@ func (p *Plan) File(path string) (File, bool) {
 	return p.Files[i], true
 }
 
-// Index is path's place in the scan order, false when it is not scanned.
-func (p *Plan) Index(path string) (int, bool) {
-	i, ok := p.at[path]
-	return i, ok
-}
-
 // generatedHeader marks generated source in its leading comment: Go's "Code
 // generated ... DO NOT EDIT.", OpenAPI/Swagger/protoc banners, and the usual
 // "auto-generated, do not edit". Only source files are checked, and only

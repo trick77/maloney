@@ -83,7 +83,7 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 		// Repos per day high enough that one day scans every seeded repo.
 		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10,
 			MaxChunksPerRepo: config.DefaultScanMaxChunks, ChunkTokens: config.DefaultChunkTokens,
-			CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
+			RescanAfterDays: config.DefaultRescanAfterDays, CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: []*config.Team{team}}
 	if cfg.Scan.CloneMaxBytes < fakes.SmallMax || cfg.Scan.CloneMaxBytes >= fakes.LargeBytes {
 		t.Fatal("the clone cap must sit between the small seeds and the large one")
@@ -222,8 +222,9 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5. Day two: shop-api scanned anew at the new head, the finding stored
-	// muted, no new PR; shop-web unchanged and skipped; shop-infra never.
+	// 5. Day two: shop-api scanned at the new head, which changed no file to
+	// read, so no call and no finding, and no new PR; shop-web unchanged and
+	// skipped; shop-infra never.
 	clock.set(time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC))
 	if err := a.Runner.RunDay(ctx, served, "2026-12-15"); err != nil {
 		t.Fatal(err)
@@ -232,8 +233,12 @@ func TestEndToEnd(t *testing.T) {
 	if api2.ID == api1.ID || api2.CommitID != head2 || api2.Status != store.ScanCompleted {
 		t.Fatalf("shop-api day 2 = %+v, want a new completed scan at %s", api2, head2)
 	}
-	if fs, err := store.ScanFindings(ctx, a.DB, api2.ID); err != nil || len(fs) != 1 || fs[0].Status != store.FindingMuted {
-		t.Errorf("day 2 findings = %+v, %v; want the one, muted", fs, err)
+	if n, err := store.BudgetCallsUsed(ctx, a.DB, "e2e", "2026-12-15"); err != nil || n != 0 || api2.FilesTotal != 0 {
+		t.Errorf("day 2 = %d calls, %v, scan %+v; want no call and no file to read", n, err, api2)
+	}
+	if fs, err := store.ScanFindings(ctx, a.DB, api1.ID); err != nil || len(fs) != 1 || fs[0].Status != store.FindingMuted ||
+		fs[0].ResolvedAt != nil {
+		t.Errorf("findings after day 2 = %+v, %v; want the one, still muted", fs, err)
 	}
 	if n := len(f.PRs(fakes.SeedProject, fakes.SeedVulnerable)); n != 1 {
 		t.Errorf("PRs after day 2 = %d, want no new one", n)
@@ -259,9 +264,8 @@ func TestEndToEnd(t *testing.T) {
 	}
 	for _, want := range []string{"<h1>e2e</h1>", fakes.SeedVulnerable, fakes.SeedClean, fakes.SeedLarge,
 		"Over the clone size limit",
-		// Both of shop-api's findings (day one's, day two's) muted, none
-		// left critical.
-		"<b>2</b>muted",
+		// shop-api's finding muted, none left critical.
+		"<b>1</b>muted",
 		fmt.Sprintf(`<td class="num budget">%d <span class="of">of 10</span>`, budget)} {
 		if !strings.Contains(html, want) {
 			t.Errorf("status page lacks %q", want)
@@ -375,8 +379,8 @@ func TestFindingLifecycle(t *testing.T) {
 }
 
 // A fix that touches none of the quoted lines, over the fakes: a missing owner
-// check is reported and its PR declined. While its file stays as it is, a scan
-// that says nothing about it keeps it open, and it is posted again. Once the
+// check is reported and its PR declined. While its file stays as it is, no scan
+// reads it, so it stays open, and it is posted again. Once the
 // check stands between the two quoted lines, the scan that does not find it
 // again resolves it and posts nothing; the check gone, it is open and posted
 // again.

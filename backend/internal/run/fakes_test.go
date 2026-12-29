@@ -85,7 +85,7 @@ func newEnv(t *testing.T, maxCalls int) *env {
 		// cap out of reach but for the chunk limit's tests, the cost cap
 		// (1000 USD) but for the cost limit's.
 		scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: maxCalls, MaxReposPerDay: 10, MaxChunksPerRepo: 1000,
-			ChunkTokens: 10, MaxNanoUSDPerDay: 1000 * usd},
+			ChunkTokens: 10, RescanAfterDays: 90, MaxNanoUSDPerDay: 1000 * usd},
 	}
 }
 

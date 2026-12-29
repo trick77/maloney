@@ -37,7 +37,13 @@ type scanRun struct {
 	scan *store.Scan
 	repo gitrepo.Repo
 	tree *gitrepo.Tree
+	// plan is the whole repo: the profile, the judge and the language notes
+	// use it whatever the scan reads.
 	plan *files.Plan
+	// list are the plan's files the scan reads, in the plan's order; its
+	// cursor counts in it (newList, resumeList). forget is newList's.
+	list   []string
+	forget []string
 }
 
 func (sr *scanRun) close() {
@@ -55,7 +61,7 @@ func (sr *scanRun) close() {
 // can no longer go on and is replaced by one at it (EndHeadMoved). A fetch
 // needed while the repo has no HTTP clone URL ends the day as
 // errForgeFailed, counted as no failure. Its cursor is reset when the
-// file order hashes differently at the same commit.
+// files it reads (resumeList) hash differently at the same commit.
 func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	ctx = forge.WithScan(ctx, s.ID)
 	repo := gitrepo.Repo{Team: w.team.Slug, Project: s.Project, Slug: s.Repo}
@@ -111,8 +117,14 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	if err != nil {
 		return w.gitFailure(ctx, s, repo, "open", err)
 	}
-	if hash := files.HashPaths(sr.plan.Paths());hash != s.OrderHash {
-		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.plan.Files), w.r.now()); err != nil {
+	known, err := store.KnownFiles(ctx, w.r.d.DB, s.TeamSlug, s.Project, s.Repo)
+	if err != nil {
+		sr.close()
+		return err
+	}
+	sr.list = resumeList(sr.plan, known, s.ID)
+	if hash := files.HashPaths(sr.list); hash != s.OrderHash {
+		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.list), len(sr.plan.Files)-len(sr.list), w.r.now()); err != nil {
 			sr.close()
 			return err
 		}
@@ -137,9 +149,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	if err != nil {
 		return w.gitFailure(ctx, s, repo, "open", err)
 	}
-	id, err := store.ReplaceScan(ctx, db, s.ID, store.EndHeadMoved, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project,
-		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: files.HashPaths(sr.plan.Paths()), FilesTotal: len(sr.plan.Files),
-		Fixed: idsOf(fixed)}, w.r.now())
+	id, err := store.ReplaceScan(ctx, db, s.ID, store.EndHeadMoved, sr.newScan(s.Branch, commit, fixed), w.r.now())
 	if err != nil {
 		sr.close()
 		return err
@@ -156,9 +166,10 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 }
 
 // work scans the running scan from its cursor while calls and money remain:
-// the profile first, then chunk by chunk. At the last chunk, or once
-// Scan.MaxChunksPerRepo chunks were answered (store.EndChunkLimit), it
-// completes the scan, judged and reported whatever the day spent; when the
+// the profile first, before its first chunk with something to show, then
+// chunk by chunk. At the last chunk, or once Scan.MaxChunksPerRepo chunks were
+// answered (store.EndChunkLimit), it completes the scan, judged and reported
+// whatever the day spent; when the
 // calls or the day's money run out first (spent), it judges what was found
 // so far and leaves the scan running. A scan whose row vanished meanwhile
 // ended (vanished).
@@ -172,29 +183,26 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	defer sr.close()
 	r, s := w.r, sr.scan
 	db := r.d.DB
-	if err := store.SetDayScan(ctx, db, w.team.Slug, w.day, s.ID); err != nil {
-		return err
-	}
-	w.scanned[keyOf(s.Project, s.Repo)] = true
-	if s.RepoProfile == nil {
-		if limit, err := w.spent(ctx); err != nil || limit != "" {
+	paths := sr.list
+	if len(paths) > 0 {
+		// A scan with nothing to read is no work: it does not take one of the
+		// day's repos from another.
+		if err := store.SetDayScan(ctx, db, w.team.Slug, w.day, s.ID); err != nil {
 			return err
 		}
-		if err := w.profile(ctx, sr); err != nil || s.RepoProfile == nil {
-			return err
-		}
+		w.scanned[keyOf(s.Project, s.Repo)] = true
 	}
-	profileText := storedProfile(s)
-	paths := sr.plan.Paths()
 	cost := chunk.RenderedCost(r.count)
 	cur := chunk.Cursor{Index: s.NextIndex, Line: s.NextLine}
 	for {
 		if cur.Index >= len(paths) {
 			return w.complete(ctx, sr, len(paths), "")
 		}
-		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo {
+		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo && (cur.Line <= 1 || s.FilesScanned > 0) {
 			// The order puts entry points first: what the cap cuts is the
-			// tail, and the scan completes with what it has.
+			// tail, and the scan completes with what it has. The next one
+			// starts with the file the cap would cut, so one it cuts as the
+			// scan's first would never be read: that one is read to its end.
 			return w.complete(ctx, sr, cur.Index, store.EndChunkLimit)
 		}
 		if limit, err := w.spent(ctx); err != nil {
@@ -221,11 +229,20 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			if ch.Done {
 				return w.complete(ctx, sr, len(paths), "")
 			}
+			s.FilesScanned += ch.Scanned
 			cur = ch.Next
 			continue
 		}
+		if s.RepoProfile == nil {
+			if err := w.profile(ctx, sr); err != nil {
+				return err
+			}
+			// The profile call may have used up the day: asked again before the
+			// chunk's.
+			continue
+		}
 		repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
-		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, profileText,
+		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, storedProfile(s),
 			sr.plan.Ecosystems(chunkPaths(ch.Files)), ch.Files)
 		res := scan.Scan(ctx, w.asker, scan.Request{Prompt: prompt})
 		w.worked = true
@@ -268,6 +285,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			r.log.InfoContext(ctx, "finding_reopened", "project", s.Project, "repo", s.Repo, "scan", s.ID, "finding", id)
 		}
 		s.ChunksScanned++
+		s.FilesScanned += ch.Scanned
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
 			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))
@@ -371,8 +389,9 @@ func countsAsFailure(o llm.Outcome, err error) bool {
 	return true
 }
 
-// profile makes the scan's first call, the repository profile, and stores it
-// with its call row in one transaction. A failed call stores no profile and
+// profile makes the scan's first call, the repository profile, from the files
+// of the whole repo that tell most (scan.SelectProfileFiles), also when the
+// scan reads only some, and stores it with its call row in one transaction. A failed call stores no profile and
 // ends the day (errModelFailed), so the next day asks again; the
 // MaxFailures-th failure in a row stores the empty profile instead, and the
 // scan goes on without one.
@@ -533,7 +552,7 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 // complete judges the scan's unjudged findings, ends it completed, resolving
 // what it did not find again (notFoundAgain), reports it and deletes its
 // clone. read is the index the cursor stands at, every file before it done;
-// reason the end reason: "" for a scan that reached the end of its order,
+// reason the end reason: "" for a scan that reached the end of its list,
 // store.EndChunkLimit for one cut at the chunk cap.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason string) error {
 	r, s := w.r, sr.scan

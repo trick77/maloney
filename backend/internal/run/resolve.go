@@ -11,8 +11,9 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// openNew is open for a scan about to start at commit, with the repo's open
-// findings that commit fixed (fixedAt). Checked before the scan's row exists:
+// openNew is open for a scan about to start at commit, with what it reads
+// (newList) and the repo's open findings that commit fixed (fixedAt), whether
+// it reads their files or not. Checked before the scan's row exists:
 // a tree that breaks here fails as one that breaks while its files are
 // ordered, and the row then starts together with what it resolves.
 func (w *dayWork) openNew(ctx context.Context, repo gitrepo.Repo, commit string) (*scanRun, []store.Finding, error) {
@@ -20,10 +21,15 @@ func (w *dayWork) openNew(ctx context.Context, repo gitrepo.Repo, commit string)
 	if err != nil {
 		return nil, nil, err
 	}
+	known, err := store.KnownFiles(ctx, w.r.d.DB, w.team.Slug, repo.Project, repo.Slug)
+	if err != nil {
+		return nil, nil, err
+	}
 	sr, err := w.open(ctx, repo, commit)
 	if err != nil {
 		return nil, nil, err
 	}
+	sr.list, sr.forget = newList(sr.plan, sr.tree, known, w.r.cutoff())
 	fixed, err := fixedAt(ctx, chunk.SourceReader(sr.tree), open)
 	if err != nil {
 		sr.close()
@@ -65,9 +71,10 @@ func fixedAt(ctx context.Context, read chunk.Reader, open []store.Finding) ([]st
 }
 
 // notFoundAgain are the repo's open findings the scan, completing with read
-// files of its order behind the cursor, did not find again although it could
+// files of its list behind the cursor, did not find again although it could
 // have: it read the finding's file whole, the file changed since the finding
-// was last seen, and nothing the scan stored repeats it (missed). This is how
+// was last seen, and nothing the scan stored repeats it (missed). A file not
+// on the list was not read, so its findings stay as they are. This is how
 // a fix that leaves the quoted lines standing, a check put between them, gets
 // its finding resolved. readErr is a file that could not be read here.
 func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out []store.Finding, readErr, err error) {
@@ -78,10 +85,13 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 	}
 	rows := map[string][]store.Finding{}
 	whole := map[string]bool{}
+	behind := map[string]bool{}
+	for _, p := range sr.list[:read] {
+		behind[p] = true
+	}
 	for _, f := range open {
-		at, scanned := sr.plan.Index(f.File)
 		entry, held := sr.tree.Entry(f.File)
-		if !scanned || !held || at >= read {
+		if !held || !behind[f.File] {
 			continue
 		}
 		if _, ok := rows[f.File]; !ok {

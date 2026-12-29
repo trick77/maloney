@@ -143,7 +143,9 @@ func TestNotFoundAgain(t *testing.T) {
 	}{
 		"changed, not found":   {body: touched, blind: true, want: true},
 		"changed, found again": {body: touched},
-		"unchanged":            {blind: true},
+		"unchanged, not read":  {blind: true},
+		// Read again for another reason, as when it came due.
+		"unchanged, read again": {blind: true, setup: func(e *env) { e.forgetFile("f02.go") }},
 		// Whether the file changed is unknown, even when it did.
 		"no blob id stored, unchanged": {blind: true, setup: (*env).dropFileOIDs},
 		"no blob id stored, changed":   {body: touched, blind: true, setup: (*env).dropFileOIDs},
@@ -164,7 +166,8 @@ func TestNotFoundAgain(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(e)
 			}
-			e.commit(repo, "f03.go", vulnFile("f03")+"// moves the head\n")
+			e.commit(repo, "f01.go", vulnFile("f01")+"// read before f02\n")
+			e.commit(repo, "f03.go", vulnFile("f03")+"// read after it\n")
 			if tc.body != "" {
 				e.commit(repo, "f02.go", tc.body)
 			}
@@ -196,6 +199,14 @@ func TestNotFoundAgain(t *testing.T) {
 func (e *env) dropFileOIDs() {
 	e.t.Helper()
 	if _, err := e.db.ExecContext(e.t.Context(), `UPDATE findings SET file_oid = NULL`); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// forgetFile makes the next scan read the file again though it did not change.
+func (e *env) forgetFile(path string) {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(e.t.Context(), `DELETE FROM scanned_files WHERE path = ?`, path); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -233,12 +244,14 @@ func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 	}
 
 	e.commit(repo, "f03.go", vulnFile("f03")+"// moves the head\n")
+	e.forgetFile(file)
 	e.model.blind = []string{file}
 	if rows, post := scanned(day2); len(rows) != 1 || rows[0].ResolvedAt != nil || !post {
 		t.Fatalf("not repeated: rows = %+v, to post %v; want the one, open and to post", rows, post)
 	}
 
 	e.commit(repo, "f03.go", vulnFile("f03")+"// moves it again\n")
+	e.forgetFile(file)
 	e.model.blind = nil
 	rows, post := scanned(day3)
 	if len(rows) != 2 || rows[0].ResolvedAt != nil || !post {

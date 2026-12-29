@@ -64,7 +64,7 @@ func testConfig(t *testing.T, teams ...*config.Team) *config.Config {
 	t.Helper()
 	return &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), AdminToken: adminToken,
 		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 3, MaxReposPerDay: 3, MaxChunksPerRepo: 10, ChunkTokens: 1000,
-			CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
+			RescanAfterDays: config.DefaultRescanAfterDays, CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: teams, Disabled: map[string]string{"old": "bitbucket.url: host required"}}
 }
 

@@ -15,7 +15,7 @@ func isCut(s *store.Scan) bool {
 // A repo needing more chunks than the cap: the scan ends after the cap's
 // chunks as a completed scan, judged, reported and its clone gone, even with
 // the day's calls spent by that last chunk. It holds no slot: the next day
-// takes the next repo and leaves the cut one, its head unchanged, alone.
+// takes the next repo, the one after goes on with the files left.
 func TestChunkLimitCutsScan(t *testing.T) {
 	e := newEnv(t, 3)
 	e.scan.MaxChunksPerRepo = 2
@@ -54,8 +54,11 @@ func TestChunkLimitCutsScan(t *testing.T) {
 	}
 
 	e.runDay(e.runner(), tm, day3)
-	if got := e.scannedRepos("t1"); !equalRepos(got, "a", "b") {
-		t.Errorf("scans after day 3 = %v, want the cut a left alone at its unchanged head", got)
+	if got := e.scannedRepos("t1"); !equalRepos(got, "a", "b", "a") {
+		t.Fatalf("scans after day 3 = %v, want the cut a gone on with at its unchanged head", got)
+	}
+	if a := e.lastScan("t1", "PRJ", "a"); a.EndReason != nil || a.FilesTotal != 2 || a.FilesUnchanged != 2 {
+		t.Errorf("a = %+v, want its other two files read", a)
 	}
 }
 

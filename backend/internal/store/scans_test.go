@@ -104,11 +104,11 @@ func TestScanLifecycle(t *testing.T) {
 	if s.NextIndex != 3 || s.NextLine != 0 || s.FilesScanned != 3 || s.FailedAttempts != 0 || s.ChunksScanned != 2 {
 		t.Errorf("done = %+v; want 2 chunks, the rolled back ones uncounted", s)
 	}
-	if err := ResetCursor(ctx, db, id, "h2", 5, t0.Add(5*time.Minute)); err != nil {
+	if err := ResetCursor(ctx, db, id, "h2", 5, 4, t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
-	if s.NextIndex != 0 || s.OrderHash != "h2" || s.FilesTotal != 5 || s.FilesScanned != 0 || s.FilesSkipped != 0 ||
+	if s.NextIndex != 0 || s.OrderHash != "h2" || s.FilesTotal != 5 || s.FilesUnchanged != 4 || s.FilesScanned != 0 || s.FilesSkipped != 0 ||
 		s.ChunksScanned != 0 {
 		t.Errorf("reset = %+v", s)
 	}
@@ -127,10 +127,10 @@ func TestScanLifecycle(t *testing.T) {
 	if _, err := FailChunk(ctx, db, id, nil, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("failure on an ended scan: %v", err)
 	}
-	if err := ResetCursor(ctx, db, id, "h3", 1, t0); !errors.Is(err, ErrNotFound) {
+	if err := ResetCursor(ctx, db, id, "h3", 1, 0, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("reset of an ended scan: %v", err)
 	}
-	s = mustScan(t)(LastCompletedScan(ctx, db, "a", "P", "r"))
+	s = mustScan(t)(LastScan(ctx, db, "a", "P", "r"))
 	if s.ID != id || s.EndReason != nil || !s.FinishedAt.Equal(t0.Add(6*time.Minute)) {
 		t.Errorf("completed = %+v", s)
 	}
@@ -168,9 +168,6 @@ func TestReplaceAndTooLarge(t *testing.T) {
 	b := mustScan(t)(GetScan(ctx, db, big))
 	if b.Status != ScanTooLarge || *b.EndReason != EndTooLarge || !b.FinishedAt.Equal(t0) {
 		t.Errorf("too large = %+v", b)
-	}
-	if s, err := LastCompletedScan(ctx, db, "a", "P", "huge"); s != nil || err != nil {
-		t.Errorf("completed of too large = %+v, %v", s, err)
 	}
 	if s, err := LastScan(ctx, db, "a", "P", "never"); s != nil || err != nil {
 		t.Errorf("never scanned = %+v, %v", s, err)

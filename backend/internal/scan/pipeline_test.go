@@ -368,7 +368,7 @@ func TestPipeline(t *testing.T) {
 	if statuses[ids.Kept[0]] != store.FindingCritical || statuses[ids.Dropped[0]] != store.FindingDroppedValidation {
 		t.Errorf("statuses = %v, want %d critical and %d dropped", statuses, ids.Kept[0], ids.Dropped[0])
 	}
-	if report, err := store.UnreportedCritical(ctx, db, team, project, slug); err != nil || len(report) != 1 || report[0].ID != ids.Kept[0] {
+	if report, err := store.UnreportedCritical(ctx, db, team, project, slug, "c2"); err != nil || len(report) != 1 || report[0].ID != ids.Kept[0] {
 		t.Errorf("to report = %+v, %v; want the critical finding", report, err)
 	}
 	var kinds []string

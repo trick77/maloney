@@ -246,13 +246,20 @@ func deps(db *sql.DB, bb Forge) Deps {
 // next one can start.
 func newScan(t *testing.T, db *sql.DB, commit string) int64 {
 	t.Helper()
+	return newScanAt(t, db, commit, t0)
+}
+
+// newScanAt is newScan at another time than t0: after the reports before it,
+// as the scan a finding was posted under is told by the time.
+func newScanAt(t *testing.T, db *sql.DB, commit string, at time.Time, fixed ...int64) int64 {
+	t.Helper()
 	id, err := store.InsertScan(t.Context(), db, store.NewScan{
-		TeamSlug: "red", Project: "P", Repo: "r", Branch: "main", CommitID: commit, OrderHash: "h", FilesTotal: 1,
-	}, t0)
+		TeamSlug: "red", Project: "P", Repo: "r", Branch: "main", CommitID: commit, OrderHash: "h", FilesTotal: 1, Fixed: fixed,
+	}, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.EndScan(t.Context(), db, id, store.ScanCompleted, "", t0); err != nil {
+	if err := store.EndScan(t.Context(), db, id, store.ScanCompleted, "", at); err != nil {
 		t.Fatal(err)
 	}
 	return id

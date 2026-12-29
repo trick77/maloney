@@ -155,6 +155,71 @@ func TestPREvents(t *testing.T) {
 	}
 }
 
+// nextCommit is the commit of a scan no finding was posted at.
+const nextCommit = "next"
+
+// A flaw posted in a PR that closed is held back from the report of a scan at
+// the commit it was last posted at, whichever of its rows was posted, and is to
+// post at any other; one never posted is to post at both. A scan completed
+// since does not count as the one that posted it.
+func TestPostedAtCommitHeld(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	_, ids := judged(t, db, "c1", at(0), map[string]string{"x1": FindingCritical, "x2": FindingCritical})
+	posted, never := ids["x1"], ids["x2"]
+	report := func(finding int64, when time.Time) {
+		t.Helper()
+		pr, err := InsertPR(ctx, db, newPR("a"), when)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkReported(ctx, db, finding, pr, 501, when); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetPRState(ctx, db, pr, PRDeclined, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step, commit string, want ...int64) {
+		t.Helper()
+		slices.Sort(want)
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r", commit)
+		if err != nil || !slices.Equal(findingIDs(got), append([]int64{}, want...)) {
+			t.Errorf("%s: to report at %s = %v, %v; want %v", step, commit, findingIDs(got), err, want)
+		}
+	}
+	report(posted, at(1))
+	check("posted", "c1", never)
+	check("posted", "c2", posted, never)
+
+	// Found again by a scan of the same commit: a row that was never posted.
+	repeat := func(commit string, when time.Time) int64 {
+		t.Helper()
+		_, ids := judged(t, db, commit, when, map[string]string{"x1": FindingUnjudged})
+		if _, err := db.ExecContext(ctx, `UPDATE findings SET status = ?, repeat_of = ? WHERE id = ?`, FindingRepeat, posted,
+			ids["x1"]); err != nil {
+			t.Fatal(err)
+		}
+		return ids["x1"]
+	}
+	again := repeat("c1", at(2))
+	check("found again", "c1", never)
+	check("found again", "c2", again, never)
+
+	later := repeat("c2", at(3))
+	check("found at the next commit", "c2", later, never)
+	report(later, at(4))
+	check("posted there", "c2", never)
+	check("posted there", "c1", later, never)
+
+	report(never, at(5))
+	if ok, err := ReportSettled(ctx, db, "a", "P", "r", "c2"); err != nil || !ok {
+		t.Errorf("settled = %v, %v; want settled with both held back", ok, err)
+	}
+	check("both posted", "c2")
+}
+
 // reportFixture stores a scan with two critical findings and one not
 // critical, judged.
 func reportFixture(t *testing.T) (db *sql.DB, scanID int64, critical []int64) {
@@ -194,7 +259,7 @@ func TestReportAndMute(t *testing.T) {
 	var db Querier = sqlDB
 	ctx := t.Context()
 
-	got, err := UnreportedCritical(ctx, db, "a", "P", "r")
+	got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit)
 	if err != nil || !slices.Equal(findingIDs(got), crit) {
 		t.Fatalf("to report = %v, %v; want %v", findingIDs(got), err, crit)
 	}
@@ -211,7 +276,7 @@ func TestReportAndMute(t *testing.T) {
 	if err := MarkReported(ctx, db, 999, row, 502, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("mark of a missing finding: %v", err)
 	}
-	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r"); !slices.Equal(findingIDs(got), crit[1:]) {
+	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit); !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("after one posted = %v", findingIDs(got))
 	}
 	in, err := PRFindings(ctx, db, row)
@@ -267,7 +332,7 @@ func TestReportAndMute(t *testing.T) {
 	if err := MarkReported(ctx, db, crit[1], row, 503, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r"); !slices.Equal(findingIDs(got), crit[1:]) {
+	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit); !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("after decline = %v, want %v", findingIDs(got), crit[1:])
 	}
 }
@@ -335,21 +400,21 @@ func TestCommentGivenUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want := 1; want <= MaxCommentFailures; want++ {
-		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit)
 		if err != nil || !slices.Equal(findingIDs(got), []int64{crit[0]}) {
 			t.Fatalf("before refusal %d: to report = %v, %v", want, findingIDs(got), err)
 		}
-		if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || ok {
+		if ok, err := ReportSettled(ctx, db, "a", "P", "r", nextCommit); err != nil || ok {
 			t.Fatalf("before refusal %d: settled = %v, %v; want not", want, ok, err)
 		}
 		if n, err := FailComment(ctx, db, crit[0]); err != nil || n != want {
 			t.Fatalf("FailComment = %d, %v; want %d", n, err, want)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || len(got) != 0 {
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit); err != nil || len(got) != 0 {
 		t.Errorf("given up: to report = %v, %v; want none", findingIDs(got), err)
 	}
-	if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || !ok {
+	if ok, err := ReportSettled(ctx, db, "a", "P", "r", nextCommit); err != nil || !ok {
 		t.Errorf("given up: settled = %v, %v; want settled", ok, err)
 	}
 	if _, err := FailComment(ctx, db, 9999); !errors.Is(err, ErrNotFound) {
@@ -378,7 +443,7 @@ func TestCommentGivenUp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || !slices.Equal(findingIDs(got), []int64{crit[1], ids.Kept[0]}) {
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit); err != nil || !slices.Equal(findingIDs(got), []int64{crit[1], ids.Kept[0]}) {
 		t.Fatalf("later scan: to report = %v, %v; want its first repeat beside the one declined", findingIDs(got), err)
 	}
 	for range MaxCommentFailures {
@@ -386,7 +451,7 @@ func TestCommentGivenUp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || !slices.Equal(findingIDs(got), crit[1:]) {
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit); err != nil || !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("repeat given up: to report = %v, %v; want no sibling stepping in", findingIDs(got), err)
 	}
 }
@@ -433,7 +498,7 @@ func TestUnreportedCriticalAcrossScans(t *testing.T) {
 	rep1, rep2 := ids.Kept[0], ids.Kept[1]
 	check := func(step string, want ...int64) {
 		t.Helper()
-		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit)
 		if err != nil || !slices.Equal(findingIDs(got), append([]int64{}, want...)) {
 			t.Errorf("%s: to report = %v, %v; want %v", step, findingIDs(got), err, want)
 		}
@@ -492,7 +557,7 @@ func TestUnreportedCriticalOfTheRepo(t *testing.T) {
 	}
 	check := func(step string, want ...int64) []Finding {
 		t.Helper()
-		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit)
 		if err != nil || !slices.Equal(findingIDs(got), append([]int64{}, want...)) {
 			t.Fatalf("%s: to report = %v, %v; want %v", step, findingIDs(got), err, want)
 		}
@@ -507,7 +572,7 @@ func TestUnreportedCriticalOfTheRepo(t *testing.T) {
 		t.Errorf("finding = %+v, want the newest scan's line and scan", got[1])
 	}
 	for _, other := range [][3]string{{"b", "P", "r"}, {"a", "Q", "r"}, {"a", "P", "q"}} {
-		if got, err := UnreportedCritical(ctx, db, other[0], other[1], other[2]); err != nil || len(got) != 0 {
+		if got, err := UnreportedCritical(ctx, db, other[0], other[1], other[2], nextCommit); err != nil || len(got) != 0 {
 			t.Errorf("%v: to report = %v, %v; want none", other, findingIDs(got), err)
 		}
 	}
@@ -534,7 +599,7 @@ func TestUnreportedCriticalOfTheRepo(t *testing.T) {
 	check("the first muted", back)
 	judged(t, db, "c6", t0, map[string]string{"more": FindingCritical})
 	check("another flaw on the muted line", back)
-	if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || ok {
+	if ok, err := ReportSettled(ctx, db, "a", "P", "r", nextCommit); err != nil || ok {
 		t.Errorf("settled = %v, %v; want not, the second was never posted", ok, err)
 	}
 }

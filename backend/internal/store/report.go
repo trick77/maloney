@@ -204,7 +204,10 @@ func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
 //     reported, or reported in a PR that closed since (declining mutes
 //     nothing);
 //   - not muted: no mute of the repo shares a line with any of its rows;
-//   - not given up (MaxCommentFailures).
+//   - not given up (MaxCommentFailures);
+//   - not posted before by a scan at commit, that of the scan now reporting
+//     (flawPostedAt): a team that declined the PR gets the same comments again
+//     when its code moved on, not when another scan of the same code ends.
 //
 // The row returned is the flaw as it was last seen: the first repeat of the
 // newest later scan that found it again, else the judged row itself. Its line
@@ -213,7 +216,7 @@ func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
 // given-up one takes the flaw's turn with it, as a sibling repeat would be
 // refused the same way, until a later scan's repeat, with a count of its own,
 // takes its place.
-func UnreportedCritical(ctx context.Context, q Querier, team, project, repo string) ([]Finding, error) {
+func UnreportedCritical(ctx context.Context, q Querier, team, project, repo, commit string) ([]Finding, error) {
 	return queryFindings(ctx, q, findingSelect+`
 		WHERE f.comment_failures < ?7 AND f.id IN (
 		    SELECT `+flawSeen+` FROM findings o
@@ -221,9 +224,21 @@ func UnreportedCritical(ctx context.Context, q Querier, team, project, repo stri
 		      AND NOT EXISTS (
 		          SELECT 1 FROM findings x JOIN prs p ON p.id = x.scan_pr_id
 		          WHERE `+flawRows+` AND p.state IN (?5, ?6))
-		      AND NOT EXISTS (`+flawMutes+`))
-		ORDER BY f.id`, team, project, repo, FindingCritical, PROpening, PROpen, MaxCommentFailures)
+		      AND NOT EXISTS (`+flawMutes+`)
+		      AND (`+flawPostedAt+`) IS NOT ?9)
+		ORDER BY f.id`, team, project, repo, FindingCritical, PROpening, PROpen, MaxCommentFailures, ScanCompleted, commit)
 }
+
+// flawPostedAt selects the commit of the scan whose report last posted the flaw
+// o stands for, no row when none did. It is the repo's newest scan completed by
+// then: a scan is reported right after it completed or, on a retry, as the
+// repo's newest completed one (UnreportedScans). The PR's own commit is not it:
+// the branch is cut at the head, which may have moved past the scan's.
+const flawPostedAt = `
+	SELECT s.commit_id FROM scans s
+	WHERE s.team_slug = o.team_slug AND s.project_key = o.project_key AND s.repo_slug = o.repo_slug AND s.status = ?8
+	  AND s.finished_at <= (SELECT max(x.reported_at) FROM findings x WHERE ` + flawRows + `)
+	ORDER BY s.id DESC LIMIT 1`
 
 // flawSeen is the id of the flaw's row as it was last seen: the first repeat
 // of the newest later scan that found the judged row o again, else o.

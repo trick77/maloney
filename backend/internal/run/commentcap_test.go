@@ -163,7 +163,7 @@ func TestReportGivenUpSettles(t *testing.T) {
 	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
 		t.Fatalf("a after day 1 = %+v, want completed, unreported", a)
 	}
-	fs, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a")
+	fs, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a", a.CommitID)
 	if err != nil || len(fs) == 0 {
 		t.Fatalf("findings to post = %v, %v", fs, err)
 	}
@@ -319,7 +319,7 @@ func TestRetryHeldHeadMoved(t *testing.T) {
 	if s.ID == old.ID || s.CommitID != repo.head || s.ReportedAt == nil {
 		t.Errorf("last scan = %+v, want a new one at the new head, reported", s)
 	}
-	if ok, err := store.ReportSettled(t.Context(), e.db, "t1", "PRJ", "a"); err != nil || !ok {
+	if ok, err := store.ReportSettled(t.Context(), e.db, "t1", "PRJ", "a", s.CommitID); err != nil || !ok {
 		t.Errorf("settled = %v, %v; want the rest posted by the new scan's report", ok, err)
 	}
 	retries := e.reporter.counts()[old.ID]

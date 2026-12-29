@@ -276,13 +276,14 @@ func MarkScanReported(ctx context.Context, q Querier, scanID int64, now time.Tim
 		`UPDATE scans SET reported_at = ? WHERE id = ? AND status = ?`, formatTime(now), scanID, ScanCompleted)
 }
 
-// ReportSettled reports whether every finding the repo has to post
-// (UnreportedCritical) was posted at least once: none is left that never
-// was. A finding posted in a PR that closed since counts as posted; it is
-// the next scan's report's to post again, not a retry's. A finding resolved,
-// muted or given up (MaxCommentFailures) is none to post.
-func ReportSettled(ctx context.Context, q Querier, team, project, repo string) (bool, error) {
-	fs, err := UnreportedCritical(ctx, q, team, project, repo)
+// ReportSettled reports whether every finding the repo has to post in the
+// report of its scan at commit (UnreportedCritical) was posted at least once:
+// none is left that never was. A finding posted in a PR that closed since
+// counts as posted; it is the report's of the next scan at another commit to
+// post again, not a retry's. A finding resolved, muted, given up
+// (MaxCommentFailures) or posted at commit before is none to post.
+func ReportSettled(ctx context.Context, q Querier, team, project, repo, commit string) (bool, error) {
+	fs, err := UnreportedCritical(ctx, q, team, project, repo, commit)
 	if err != nil {
 		return false, err
 	}

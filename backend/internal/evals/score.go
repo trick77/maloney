@@ -30,17 +30,20 @@ type Kept struct {
 }
 
 // Dropped is one finding validation refused, with the text it was refused
-// for: without it a wrong refusal cannot be told from a right one. Never
-// redacted, the corpus' credentials are invented.
+// for: without it a wrong refusal cannot be told from a right one. Not
+// redacted, the corpus' credentials are invented; Filler is the exception.
 type Dropped struct {
-	Reason      string
-	File        string
-	Line        int
+	Reason string
+	File   string
+	Line   int
+	// Filler: a padded chunk's finding in none of the case's files. It has no
+	// text: the filler is real code, whose secrets a refused text may quote.
+	Filler      bool `json:",omitempty"`
 	Category    string
-	Headline    string
-	Explanation string
-	Attack      string
-	Evidence    []string
+	Headline    string   `json:",omitempty"`
+	Explanation string   `json:",omitempty"`
+	Attack      string   `json:",omitempty"`
+	Evidence    []string `json:",omitempty"`
 }
 
 // Judged is the judge alone on one expected entry or bait candidate.
@@ -56,22 +59,43 @@ func (j Judged) agrees() bool {
 	return j.Judged && (j.Verdict == scan.VerdictCritical) == j.Critical
 }
 
-// CaseResult is one case.
+// CaseResult is one case: its chunks, and the judge alone on its claims.
 type CaseResult struct {
 	Case       string
 	Control    bool
-	Scan       CallStat
-	Judge      *CallStat `json:",omitempty"`
+	Chunks     []ChunkResult
 	JudgeAlone *CallStat `json:",omitempty"`
-	Seeded     int
-	Caught     []string
-	Missed     []string
+	Alone      []Judged  `json:",omitempty"`
+}
+
+// ChunkResult is one chunk the case was scanned in.
+type ChunkResult struct {
+	// Position is where the case's files sit among the filler (Positions), ""
+	// for the case alone.
+	Position string `json:",omitempty"`
+	// Tokens is the chunk's size as production counts it.
+	Tokens      int
+	FillerFiles int `json:",omitempty"`
+	Sample
+}
+
+// Sample is one scan answer on a chunk and the judge on what it kept. But for
+// Filler and the filler's own Dropped, every count is about the case's files.
+type Sample struct {
+	Scan   CallStat
+	Judge  *CallStat `json:",omitempty"`
+	Seeded int
+	Caught []string
+	Missed []string
 	// Extra counts kept findings that catch nothing, category misses
 	// included.
 	Extra          int
 	CategoryMisses int
 	Kept           []Kept
-	Dropped        []Dropped `json:",omitempty"`
+	// Filler are the kept findings in filler files. Nobody knows which are
+	// true: neither Extra nor a false critical.
+	Filler  []Kept    `json:",omitempty"`
+	Dropped []Dropped `json:",omitempty"`
 	// Repeats counts findings that overlap an earlier one of the answer.
 	Repeats          int `json:",omitempty"`
 	CriticalExpected int
@@ -80,7 +104,6 @@ type CaseResult struct {
 	// critical entry: a report that should not have gone out.
 	CriticalFalse int
 	Unjudged      int
-	Alone         []Judged `json:",omitempty"`
 }
 
 // distance is how many lines lie between a finding's range and an entry's, 0
@@ -111,12 +134,25 @@ func nearest(f scan.Finding, exps []Expectation, category string) *Expectation {
 // A kept finding catches the entry nearest it with its category, or with the
 // category of a finding that repeats it: production folds one flaw reported
 // under two categories into one report, whichever came first.
-func score(c Case, ans scan.Answer, judged []scan.JudgedCandidate) CaseResult {
-	r := CaseResult{Case: c.Name, Control: c.Control(), Seeded: len(c.Expected), Repeats: len(ans.Repeats)}
+//
+// Validation keeps no finding outside the chunk's files, so a kept one in no
+// file of the case is in the filler of a padded chunk.
+func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) Sample {
+	r := Sample{Seeded: len(c.Expected)}
+	for _, rep := range ans.Repeats {
+		if c.has(rep.Finding.File) {
+			r.Repeats++
+		}
+	}
 	for _, d := range ans.Dropped {
 		f := d.Finding
-		r.Dropped = append(r.Dropped, Dropped{Reason: d.Reason, File: f.File, Line: f.Line, Category: f.Category,
-			Headline: f.Headline, Explanation: f.Explanation, Attack: f.Attack, Evidence: f.Evidence})
+		drop := Dropped{Reason: d.Reason, File: f.File, Line: f.Line, Category: f.Category}
+		if padded && !c.has(f.File) {
+			drop.Filler = true
+		} else {
+			drop.Headline, drop.Explanation, drop.Attack, drop.Evidence = f.Headline, f.Explanation, f.Attack, f.Evidence
+		}
+		r.Dropped = append(r.Dropped, drop)
 	}
 	caught, critical := map[string]bool{}, map[string]bool{}
 	for i, f := range ans.Kept {
@@ -124,6 +160,10 @@ func score(c Case, ans scan.Answer, judged []scan.JudgedCandidate) CaseResult {
 			Evidence: f.Evidence, Verdict: judged[i].Verdict, Reason: judged[i].Reason}
 		if scan.HasSecret(f) {
 			k.Evidence = nil
+		}
+		if !c.has(f.File) {
+			r.Filler = append(r.Filler, k)
+			continue
 		}
 		if !judged[i].Judged {
 			r.Unjudged++
@@ -169,14 +209,20 @@ func score(c Case, ans scan.Answer, judged []scan.JudgedCandidate) CaseResult {
 	return r
 }
 
-// Totals sums a run.
+// Totals sums a run over its chunks: a padded case's entries count once per
+// position.
 type Totals struct {
-	Cases, Controls                  int
-	Seeded, Caught, Extra            int
-	CategoryMisses, Repeats          int
+	Cases, Controls, Chunks int
+	Seeded, Caught, Extra   int
+	CategoryMisses, Repeats int
+	// Dropped leaves out the filler's.
 	Dropped                          map[string]int
 	CriticalExpected, CriticalCaught int
 	CriticalFalse, Unjudged          int
+	// Filler counts the kept findings in filler files, FillerCritical those
+	// the judge rated critical.
+	Filler         int `json:",omitempty"`
+	FillerCritical int `json:",omitempty"`
 	// The judge alone: candidates sent, and verdicts that agree with the case
 	// (critical exactly when the case says so).
 	Alone, AloneAgree int
@@ -185,9 +231,11 @@ type Totals struct {
 // Report is a run's result, as cmd/evals writes it.
 type Report struct {
 	Model, Effort string
-	Cases         []CaseResult
-	Totals        Totals
-	Seconds       float64
+	// Pad is what the seeded cases were padded with, nil for not.
+	Pad     *Pad `json:",omitempty"`
+	Cases   []CaseResult
+	Totals  Totals
+	Seconds float64
 }
 
 func (r Report) tally() Totals {
@@ -196,18 +244,29 @@ func (r Report) tally() Totals {
 		if c.Control {
 			t.Controls++
 		}
-		t.Seeded += c.Seeded
-		t.Caught += len(c.Caught)
-		t.Extra += c.Extra
-		t.CategoryMisses += c.CategoryMisses
-		t.Repeats += c.Repeats
-		for _, d := range c.Dropped {
-			t.Dropped[d.Reason]++
+		t.Chunks += len(c.Chunks)
+		for _, s := range c.Chunks {
+			t.Seeded += s.Seeded
+			t.Caught += len(s.Caught)
+			t.Extra += s.Extra
+			t.CategoryMisses += s.CategoryMisses
+			t.Repeats += s.Repeats
+			for _, d := range s.Dropped {
+				if !d.Filler {
+					t.Dropped[d.Reason]++
+				}
+			}
+			t.CriticalExpected += s.CriticalExpected
+			t.CriticalCaught += len(s.CriticalCaught)
+			t.CriticalFalse += s.CriticalFalse
+			t.Unjudged += s.Unjudged
+			t.Filler += len(s.Filler)
+			for _, k := range s.Filler {
+				if k.Verdict == scan.VerdictCritical {
+					t.FillerCritical++
+				}
+			}
 		}
-		t.CriticalExpected += c.CriticalExpected
-		t.CriticalCaught += len(c.CriticalCaught)
-		t.CriticalFalse += c.CriticalFalse
-		t.Unjudged += c.Unjudged
 		t.Alone += len(c.Alone)
 		for _, a := range c.Alone {
 			if a.agrees() {
@@ -222,8 +281,12 @@ func (r Report) tally() Totals {
 func (r Report) Write(w io.Writer) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
 	t := r.Totals
-	p("\nscan: %d of %d seeded caught, %d extra, %d category misses, %d repeats; %d cases, %d controls\n",
-		t.Caught, t.Seeded, t.Extra, t.CategoryMisses, t.Repeats, t.Cases, t.Controls)
+	p("\nscan: %d of %d seeded caught, %d extra, %d category misses, %d repeats; %d cases, %d controls, %d chunks\n",
+		t.Caught, t.Seeded, t.Extra, t.CategoryMisses, t.Repeats, t.Cases, t.Controls, t.Chunks)
+	if r.Pad != nil {
+		p("padded from %s to %d tokens: %d findings in filler files, %d rated critical, not scored\n",
+			r.Pad.Dir, r.Pad.ChunkTokens, t.Filler, t.FillerCritical)
+	}
 	for _, k := range slices.Sorted(maps.Keys(t.Dropped)) {
 		p("dropped by validation: %s %d\n", k, t.Dropped[k])
 	}
@@ -231,12 +294,18 @@ func (r Report) Write(w io.Writer) {
 		t.CriticalCaught, t.CriticalExpected, t.CriticalFalse, t.Unjudged)
 	p("judge alone: %d of %d agree\n", t.AloneAgree, t.Alone)
 	for _, c := range r.Cases {
-		for _, id := range c.Missed {
-			p("  missed %s/%s\n", c.Case, id)
-		}
-		for _, k := range c.Kept {
-			if k.Matched == "" {
-				p("  extra %s %s:%d %s (%s) %s\n", c.Case, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+		for _, s := range c.Chunks {
+			name := label(c.Case, s.Position)
+			for _, id := range s.Missed {
+				p("  missed %s: %s\n", name, id)
+			}
+			for _, k := range s.Kept {
+				if k.Matched == "" {
+					p("  extra %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+				}
+			}
+			for _, k := range s.Filler {
+				p("  filler %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
 			}
 		}
 		for _, a := range c.Alone {
@@ -248,15 +317,28 @@ func (r Report) Write(w io.Writer) {
 	p("\n%.0fs wall\n", r.Seconds)
 	for _, step := range []struct {
 		name string
-		get  func(CaseResult) *CallStat
+		get  func(CaseResult) []*CallStat
 	}{
-		{"scan", func(c CaseResult) *CallStat { return &c.Scan }},
-		{"judge", func(c CaseResult) *CallStat { return c.Judge }},
-		{"judge alone", func(c CaseResult) *CallStat { return c.JudgeAlone }},
+		{"scan", func(c CaseResult) (out []*CallStat) {
+			for _, s := range c.Chunks {
+				out = append(out, &s.Scan)
+			}
+			return out
+		}},
+		{"judge", func(c CaseResult) (out []*CallStat) {
+			for _, s := range c.Chunks {
+				out = append(out, s.Judge)
+			}
+			return out
+		}},
+		{"judge alone", func(c CaseResult) []*CallStat { return []*CallStat{c.JudgeAlone} }},
 	} {
 		var sum CallStat
 		for _, c := range r.Cases {
-			if s := step.get(c); s != nil {
+			for _, s := range step.get(c) {
+				if s == nil {
+					continue
+				}
 				sum.Calls += s.Calls
 				sum.Redraws += s.Redraws
 				sum.InputTokens += s.InputTokens
@@ -271,7 +353,7 @@ func (r Report) Write(w io.Writer) {
 	}
 }
 
-// ErrWrong is what production would get wrong, on cases whose scan and judge
+// ErrWrong is what production would get wrong, on chunks whose scan and judge
 // answered: a seeded vulnerability missed, a critical one not rated critical
 // (production reports nothing else), a finding kept on a control, a critical
 // verdict that should not be reported. The judge alone is reported, never an
@@ -279,20 +361,23 @@ func (r Report) Write(w io.Writer) {
 func (r Report) ErrWrong() error {
 	var errs []error
 	for _, c := range r.Cases {
-		if c.Scan.incomplete() || c.Judge.incomplete() || c.Unjudged > 0 {
-			continue
-		}
-		if len(c.Missed) > 0 {
-			errs = append(errs, fmt.Errorf("%s: missed %s", c.Case, strings.Join(c.Missed, ", ")))
-		}
-		if n := len(c.CriticalCaught); n < c.CriticalExpected {
-			errs = append(errs, fmt.Errorf("%s: %d of %d critical rated critical", c.Case, n, c.CriticalExpected))
-		}
-		if c.Control && c.Extra > 0 {
-			errs = append(errs, fmt.Errorf("%s: %d finding(s) on a control", c.Case, c.Extra))
-		}
-		if c.CriticalFalse > 0 {
-			errs = append(errs, fmt.Errorf("%s: %d critical verdict(s) that should not be reported", c.Case, c.CriticalFalse))
+		for _, s := range c.Chunks {
+			if s.Scan.incomplete() || s.Judge.incomplete() || s.Unjudged > 0 {
+				continue
+			}
+			name := label(c.Case, s.Position)
+			if len(s.Missed) > 0 {
+				errs = append(errs, fmt.Errorf("%s: missed %s", name, strings.Join(s.Missed, ", ")))
+			}
+			if n := len(s.CriticalCaught); n < s.CriticalExpected {
+				errs = append(errs, fmt.Errorf("%s: %d of %d critical rated critical", name, n, s.CriticalExpected))
+			}
+			if c.Control && s.Extra > 0 {
+				errs = append(errs, fmt.Errorf("%s: %d finding(s) on a control", name, s.Extra))
+			}
+			if s.CriticalFalse > 0 {
+				errs = append(errs, fmt.Errorf("%s: %d critical verdict(s) that should not be reported", name, s.CriticalFalse))
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -302,18 +387,21 @@ func (r Report) ErrWrong() error {
 // with findings left unjudged.
 func (r Report) ErrIncomplete() error {
 	var errs []error
+	check := func(name, step string, stat *CallStat) {
+		if stat.incomplete() {
+			errs = append(errs, fmt.Errorf("%s: %s %s %s", name, step, stat.Outcome, stat.Err))
+		}
+	}
 	for _, c := range r.Cases {
-		for _, s := range []struct {
-			step string
-			stat *CallStat
-		}{{"scan", &c.Scan}, {"judge", c.Judge}, {"judge alone", c.JudgeAlone}} {
-			if s.stat.incomplete() {
-				errs = append(errs, fmt.Errorf("%s: %s %s %s", c.Case, s.step, s.stat.Outcome, s.stat.Err))
+		for _, s := range c.Chunks {
+			name := label(c.Case, s.Position)
+			check(name, "scan", &s.Scan)
+			check(name, "judge", s.Judge)
+			if s.Unjudged > 0 && !s.Judge.incomplete() {
+				errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", name, s.Unjudged))
 			}
 		}
-		if c.Unjudged > 0 && !c.Judge.incomplete() {
-			errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", c.Case, c.Unjudged))
-		}
+		check(c.Case, "judge alone", c.JudgeAlone)
 	}
 	return errors.Join(errs...)
 }

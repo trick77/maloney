@@ -63,20 +63,28 @@ type Expectation struct {
 // Control reports whether the case seeds nothing.
 func (c Case) Control() bool { return len(c.Expected) == 0 }
 
-// chunkFiles is the case as one chunk.
-func (c Case) chunkFiles() []chunk.File {
-	out := make([]chunk.File, len(c.Files))
-	for i, f := range c.Files {
+// has reports whether path is one of the case's files.
+func (c Case) has(path string) bool {
+	return slices.ContainsFunc(c.Files, func(f File) bool { return f.Path == path })
+}
+
+// chunkFiles is whole files as one chunk.
+func chunkFiles(fs []File) []chunk.File {
+	out := make([]chunk.File, len(fs))
+	for i, f := range fs {
 		out[i] = chunk.File{Path: f.Path, Content: f.Content, StartLine: 1}
 	}
 	return out
 }
 
+// source is a chunk's files as the tree production reads from.
+type source []File
+
 // ecosystems are the named files' ecosystems, sorted. Not Plan.Ecosystems: a
 // plan leaves test files out, and a control is one.
-func (c Case) ecosystems(paths []string) []files.Ecosystem {
+func (s source) ecosystems(paths []string) []files.Ecosystem {
 	var out []files.Ecosystem
-	for _, f := range c.Files {
+	for _, f := range s {
 		if slices.Contains(paths, f.Path) {
 			out = append(out, files.Detect(f.Path, []byte(f.Content)))
 		}
@@ -85,19 +93,16 @@ func (c Case) ecosystems(paths []string) []files.Ecosystem {
 	return slices.Compact(out)
 }
 
-// source is a case as the tree production reads from.
-type source struct{ c Case }
-
 func (s source) Entries() []gitrepo.Entry {
-	out := make([]gitrepo.Entry, len(s.c.Files))
-	for i, f := range s.c.Files {
+	out := make([]gitrepo.Entry, len(s))
+	for i, f := range s {
 		out[i] = gitrepo.Entry{Path: f.Path, Mode: "100644", Size: int64(len(f.Content))}
 	}
 	return out
 }
 
 func (s source) Read(_ context.Context, p string, _ int64) ([]byte, error) {
-	for _, f := range s.c.Files {
+	for _, f := range s {
 		if f.Path == p {
 			return []byte(f.Content), nil
 		}

@@ -197,7 +197,7 @@ func TestCategoriesMatchThePrompt(t *testing.T) {
 func TestRenderScanPromptIsOnePass(t *testing.T) {
 	evil := []chunk.File{{Path: "evil.py", Content: "# {scan_files} {scan_repo} {scan_profile} {scan_languages}\n"}}
 	got := RenderScanPrompt("L={scan_languages}R={scan_repo}\nP={scan_profile}F={scan_files}", "PROJ/repo @ abc",
-		"uses Flask", []files.Ecosystem{files.Python}, evil)
+		"uses Flask", Notes{}, []files.Ecosystem{files.Python}, evil)
 	if n := strings.Count(got, "## File: evil.py"); n != 1 {
 		t.Errorf("the files block appears %d times:\n%s", n, got)
 	}
@@ -214,8 +214,8 @@ func TestRenderScanPromptFillsTheRealTemplate(t *testing.T) {
 	left := regexp.MustCompile(`\{[a-z_]+\}`)
 	f := []chunk.File{{Path: "a.go", Content: "package a\n"}}
 	for name, got := range map[string]string{
-		"blocks":    RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "Spring Boot, JWT filter", []files.Ecosystem{files.Java}, f),
-		"no blocks": RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "", nil, f),
+		"blocks":    RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "Spring Boot, JWT filter", Notes{}, []files.Ecosystem{files.Java}, f),
+		"no blocks": RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "", Notes{}, nil, f),
 	} {
 		if m := left.FindString(got); m != "" {
 			t.Errorf("%s: prompt keeps %s", name, m)
@@ -227,7 +227,7 @@ func TestRenderScanPromptFillsTheRealTemplate(t *testing.T) {
 			t.Errorf("%s: blank-line debris", name)
 		}
 	}
-	with := RenderScanPrompt(prompts.SecurityScan, "R", " Spring Boot \n", []files.Ecosystem{files.Java}, f)
+	with := RenderScanPrompt(prompts.SecurityScan, "R", " Spring Boot \n", Notes{}, []files.Ecosystem{files.Java}, f)
 	if !strings.Contains(with, "\n\n## Repository profile\n\nSpring Boot\n\n## Files\n") {
 		t.Error("the profile section is not where it belongs")
 	}
@@ -240,16 +240,17 @@ func TestRenderScanPromptFillsTheRealTemplate(t *testing.T) {
 // Two chunks of one scan share the fixed text byte for byte up to the
 // first block that changes between chunks: the prefix the endpoint caches.
 func TestRenderScanPromptKeepsTheCacheablePrefix(t *testing.T) {
-	a := RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", []files.Ecosystem{files.Go},
+	a := RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", Notes{}, []files.Ecosystem{files.Go},
 		[]chunk.File{{Path: "a.go", Content: "package a\n"}})
-	b := RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", []files.Ecosystem{files.React, files.TSJS},
+	b := RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", Notes{}, []files.Ecosystem{files.React, files.TSJS},
 		[]chunk.File{{Path: "web/app.tsx", Content: "export const x = 1\n", StartLine: 40}})
-	prefix := prompts.SecurityScan[:strings.Index(prompts.SecurityScan, prompts.ScanLanguages)]
+	prefix := strings.Replace(prompts.SecurityScan[:strings.Index(prompts.SecurityScan, prompts.ScanLanguages)],
+		prompts.ScanNotesRules, "", 1)
 	if len(prefix) < 4000 || !strings.HasPrefix(a, prefix) || !strings.HasPrefix(b, prefix) {
 		t.Errorf("the fixed text (%d bytes) is not a common prefix", len(prefix))
 	}
 	// The same chunk renders the same bytes.
-	if a != RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", []files.Ecosystem{files.Go},
+	if a != RenderScanPrompt(prompts.SecurityScan, "PROJ/repo @ abc", "profile", Notes{}, []files.Ecosystem{files.Go},
 		[]chunk.File{{Path: "a.go", Content: "package a\n"}}) {
 		t.Error("a chunk rendered twice differs")
 	}

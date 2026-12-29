@@ -1,0 +1,1 @@
+A flaw the shown code proves is reported whatever a note says about it: a later pass weighs the notes.

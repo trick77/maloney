@@ -50,7 +50,9 @@ type JudgeRequest struct {
 	Candidates []Candidate
 	// Profile is the repository profile as text (RenderProfile), "" for
 	// none.
-	Profile    string
+	Profile string
+	// Notes are the repository's team notes, the same every round.
+	Notes      Notes
 	Ecosystems []files.Ecosystem
 	// Budget is the tokens the files block may take, every round.
 	Budget int
@@ -196,8 +198,8 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 	}
 	for round := 1; ; round++ {
 		shown := append(slices.Clone(base), nb.files()...)
-		prompt := RenderSecurityJudgePrompt(tpl, req.Profile, req.Ecosystems, open, shown)
-		content, c, outcome, err := deps.Asker.Ask(ctx, SystemMessage, prompt, JudgeSchema())
+		prompt := RenderSecurityJudgePrompt(tpl, req.Profile, req.Notes, req.Ecosystems, open, shown)
+		content, c, outcome, err := deps.Asker.Ask(ctx, SystemMessage, prompt, JudgeSchema(req.Notes))
 		call := JudgeCall{Round: round, Outcome: outcome, Cost: c, Err: err, Files: shownPaths(shown)}
 		for _, o := range open {
 			call.Asked = append(call.Asked, o.ID)
@@ -216,7 +218,7 @@ func Judge(ctx context.Context, deps JudgeDeps, req JudgeRequest) JudgeRun {
 
 		idx := IndexFiles(chunkFiles(shown))
 		var asking, silent []Candidate
-		for _, j := range CheckVerdicts(open, ans.Verdicts, idx) {
+		for _, j := range CheckVerdicts(open, ans.Verdicts, idx, req.Notes) {
 			switch {
 			case j.Judged:
 				run.Judged[pos[j.Candidate.ID]] = j

@@ -252,10 +252,12 @@ func isTestPath(p string) bool {
 
 // RenderProfilePrompt fills the profile template in one pass, so a file
 // containing a placeholder stays literal. repo names what is described, e.g.
-// "PROJ/repo @ <commit>".
-func RenderProfilePrompt(template, repo string, shown []ShownFile) string {
+// "PROJ/repo @ <commit>"; notes are the repository's team notes.
+func RenderProfilePrompt(template, repo string, notes Notes, shown []ShownFile) string {
 	return strings.NewReplacer(
+		prompts.ProfileNotesRules, notes.rules(prompts.NotesRulesProfile),
 		prompts.ProfileRepo, repo,
+		prompts.ProfileNotes, notes.section(),
 		prompts.ProfileFiles, RenderShown(shown),
 	).Replace(template)
 }

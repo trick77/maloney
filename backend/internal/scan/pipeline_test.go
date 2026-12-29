@@ -219,7 +219,7 @@ func TestPipeline(t *testing.T) {
 		"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": "/users"},
 		"validation": []string{}, "data_stores": []string{"database/sql"}, "notes": "One binary, one route.",
 	}))
-	prof := scan.Profile(ctx, client, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, shown)})
+	prof := scan.Profile(ctx, client, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, scan.Notes{}, shown)})
 	if prof.Outcome != llm.OutcomeOK || prof.JSON == "" || !slices.Equal(prof.Profile.Frameworks, []string{"net/http"}) {
 		t.Fatalf("Profile() = %+v", prof)
 	}
@@ -246,7 +246,8 @@ func TestPipeline(t *testing.T) {
 			"evidence": []string{"_, _ = DB.Exec(\"DELETE FROM users\")"}, "related": []string{},
 		},
 	}}))
-	res := scan.Scan(ctx, client, scan.Request{Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoName, profileText, ecosystems, whole.Files)})
+	res := scan.Scan(ctx, client, scan.Request{
+		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoName, profileText, scan.Notes{}, ecosystems, whole.Files)})
 	if res.Outcome != llm.OutcomeOK || len(res.Findings) != 2 {
 		t.Fatalf("Scan() = %+v", res)
 	}

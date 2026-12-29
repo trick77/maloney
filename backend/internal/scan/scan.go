@@ -78,12 +78,14 @@ const MaxNameLen = 200
 // RenderScanPrompt fills the scan template in one pass, so a file
 // containing a placeholder stays literal. repo names what is scanned, e.g.
 // "PROJ/repo @ <commit>"; profile is the repository profile as text, ""
-// for none; ecosystems are the chunk's (files.Plan.Ecosystems), whose
-// language notes the prompt carries.
-func RenderScanPrompt(template, repo, profile string, ecosystems []files.Ecosystem, chunkFiles []chunk.File) string {
+// for none; notes are the repository's team notes; ecosystems are the chunk's
+// (files.Plan.Ecosystems), whose language notes the prompt carries.
+func RenderScanPrompt(template, repo, profile string, notes Notes, ecosystems []files.Ecosystem, chunkFiles []chunk.File) string {
 	return strings.NewReplacer(
+		prompts.ScanNotesRules, notes.rules(prompts.NotesRulesScan),
 		prompts.ScanLanguages, prompts.Languages(ecosystems),
 		prompts.ScanRepo, repo,
+		prompts.ScanNotes, notes.section(),
 		prompts.ScanProfile, prompts.Section(ProfileHeading, profile),
 		prompts.ScanFiles, chunk.Render(chunkFiles),
 	).Replace(template)

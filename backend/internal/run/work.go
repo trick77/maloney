@@ -40,6 +40,9 @@ type scanRun struct {
 	// plan is the whole repo: the profile, the judge and the language notes
 	// use it whatever the scan reads.
 	plan *files.Plan
+	// notes are the team notes at the scan's commit: every call of the scan
+	// shows them, a resumed one the same.
+	notes scan.Notes
 	// list are the plan's files the scan reads, in the plan's order; its
 	// cursor counts in it (newList, resumeList). forget is newList's.
 	list   []string
@@ -249,7 +252,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			continue
 		}
 		repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
-		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, storedProfile(s),
+		prompt := scan.RenderScanPrompt(prompts.SecurityScan, repoName, storedProfile(s), sr.notes,
 			sr.plan.Ecosystems(chunkPaths(ch.Files)), ch.Files)
 		res := scan.Scan(ctx, w.asker, scan.Request{Prompt: prompt})
 		w.worked = true
@@ -430,7 +433,8 @@ func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 		return w.gitFailure(ctx, s, sr.repo, "profile_read", err)
 	}
 	repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
-	res := scan.Profile(ctx, w.asker, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, shown)})
+	res := scan.Profile(ctx, w.asker, scan.ProfileRequest{
+		Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, sr.notes, shown)})
 	w.worked = true
 	call := store.ProfileCall(w.callSite(s), res)
 	if ctx.Err() != nil {
@@ -808,7 +812,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended 
 	pending := cands
 	stalls := 0
 	for len(pending) > 0 {
-		run := r.judge(ctx, deps, scan.JudgeRequest{Candidates: pending, Profile: profile,
+		run := r.judge(ctx, deps, scan.JudgeRequest{Candidates: pending, Profile: profile, Notes: sr.notes,
 			Ecosystems: sr.plan.Ecosystems(candidateFiles(pending)), Budget: r.d.Scan.ChunkTokens})
 		if len(run.Calls) > 0 {
 			if err := store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf); err != nil {
@@ -1032,7 +1036,8 @@ func (w *dayWork) removeClone(ctx context.Context, repo gitrepo.Repo) {
 	}
 }
 
-// open opens repo's clone at commit and orders its files.
+// open opens repo's clone at commit, orders its files and reads its team
+// notes. Of the notes only the size is logged: they may hold anything.
 func (w *dayWork) open(ctx context.Context, repo gitrepo.Repo, commit string) (*scanRun, error) {
 	tree, err := w.r.d.Git.Open(ctx, repo, commit)
 	if err != nil {
@@ -1043,5 +1048,14 @@ func (w *dayWork) open(ctx context.Context, repo gitrepo.Repo, commit string) (*
 		_ = tree.Close()
 		return nil, err
 	}
-	return &scanRun{repo: repo, tree: tree, plan: plan}, nil
+	notes, err := scan.ReadNotes(ctx, tree)
+	if err != nil {
+		_ = tree.Close()
+		return nil, err
+	}
+	if !notes.None() {
+		w.r.log.InfoContext(ctx, "team_notes", "project", repo.Project, "repo", repo.Slug, "commit", shortSHA(commit),
+			"length", notes.Len(), "cut", notes.Cut())
+	}
+	return &scanRun{repo: repo, tree: tree, plan: plan, notes: notes}, nil
 }

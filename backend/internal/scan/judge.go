@@ -72,11 +72,15 @@ func RenderCandidates(cands []Candidate) string {
 
 // RenderSecurityJudgePrompt fills the judge template in one pass, so a
 // candidate or a file containing a placeholder stays literal. profile is the
-// repository profile as text (RenderProfile), "" for none; ecosystems are
-// the shown files', whose language notes the prompt carries.
-func RenderSecurityJudgePrompt(template, profile string, ecosystems []files.Ecosystem, cands []Candidate, shown []ShownFile) string {
+// repository profile as text (RenderProfile), "" for none; notes are the
+// repository's team notes; ecosystems are the shown files', whose language
+// notes the prompt carries.
+func RenderSecurityJudgePrompt(template, profile string, notes Notes, ecosystems []files.Ecosystem, cands []Candidate,
+	shown []ShownFile) string {
 	return strings.NewReplacer(
+		prompts.JudgeNotesRules, notes.rules(prompts.NotesRulesJudge),
 		prompts.JudgeLanguages, prompts.Languages(ecosystems),
+		prompts.JudgeNotes, notes.section(),
 		prompts.JudgeProfile, prompts.Section(ProfileHeading, profile),
 		prompts.JudgeCandidates, RenderCandidates(cands),
 		prompts.JudgeFiles, RenderShown(shown),
@@ -108,6 +112,20 @@ var JudgeReasons = []string{
 	"local_only", ReasonNotAttackerControlled, "not_a_vulnerability", "placeholder_secret", "out_of_scope",
 }
 
+// ReasonTeamNotes is the judge's reason for a candidate only a fact in the
+// team notes keeps from critical, so that a reader sees what the verdict rests
+// on. Offered and accepted only when the prompt has notes, and only with
+// verdict not_critical: notes never drop a finding.
+const ReasonTeamNotes = "team_notes"
+
+// judgeReasons are the reasons a judge call may give.
+func judgeReasons(notes Notes) []string {
+	if notes.None() {
+		return JudgeReasons
+	}
+	return append(slices.Clone(JudgeReasons), ReasonTeamNotes)
+}
+
 // JudgeVerdict is the judge's rating of one candidate, unchecked.
 type JudgeVerdict struct {
 	ID      int
@@ -131,8 +149,9 @@ type JudgeAnswer struct {
 }
 
 // JudgeSchema is the judge's strict response schema, the same every round:
-// needs given in the last one count for nothing (Judge).
-func JudgeSchema() llm.Schema {
+// needs given in the last one count for nothing (Judge). notes are the
+// prompt's: with any there is one reason more (ReasonTeamNotes).
+func JudgeSchema(notes Notes) llm.Schema {
 	needs := map[string]any{
 		"type": "array",
 		"items": map[string]any{
@@ -161,7 +180,7 @@ func JudgeSchema() llm.Schema {
 						"properties": map[string]any{
 							"id":      map[string]any{"type": "integer"},
 							"verdict": map[string]any{"type": "string", "enum": enumValues(JudgeVerdicts)},
-							"reason":  map[string]any{"type": "string", "enum": enumValues(JudgeReasons)},
+							"reason":  map[string]any{"type": "string", "enum": enumValues(judgeReasons(notes))},
 							"proof": map[string]any{
 								"type": "array", "maxItems": MaxProof,
 								"items": map[string]any{"type": "string"},
@@ -250,12 +269,17 @@ type JudgedCandidate struct {
 //   - a duplicate id keeps its first verdict;
 //   - an unknown verdict or reason, or a pair the prompt forbids (verdict
 //     critical without reason critical, reason critical without verdict
-//     critical, or reason not_attacker_controlled without verdict dropped
-//     or on a category outside inputCategories), counts as no verdict;
+//     critical, reason not_attacker_controlled without verdict dropped or on
+//     a category outside inputCategories, or reason team_notes without
+//     verdict not_critical or in a prompt without notes), counts as no
+//     verdict;
 //   - critical whose proof has no line found in any shown file is lowered
 //     to not_critical, reason ReasonProofNotFound;
 //   - a candidate with no verdict stays Judged false.
-func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index) []JudgedCandidate {
+//
+// notes are the ones the prompt had.
+func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index, notes Notes) []JudgedCandidate {
+	reasons := judgeReasons(notes)
 	first := map[int]JudgeVerdict{}
 	for _, v := range verdicts {
 		if _, seen := first[v.ID]; !seen {
@@ -266,8 +290,9 @@ func CheckVerdicts(cands []Candidate, verdicts []JudgeVerdict, idx Index) []Judg
 	for _, c := range cands {
 		jc := JudgedCandidate{Candidate: c}
 		v, ok := first[c.ID]
-		if ok && slices.Contains(JudgeVerdicts, v.Verdict) && slices.Contains(JudgeReasons, v.Reason) &&
+		if ok && slices.Contains(JudgeVerdicts, v.Verdict) && slices.Contains(reasons, v.Reason) &&
 			(v.Verdict == VerdictCritical) == (v.Reason == VerdictCritical) &&
+			(v.Reason != ReasonTeamNotes || v.Verdict == VerdictNotCritical) &&
 			(v.Reason != ReasonNotAttackerControlled ||
 				v.Verdict == VerdictDropped && slices.Contains(inputCategories, c.Finding.Category)) {
 			jc.Verdict, jc.Reason, jc.Proof, jc.Judged = v.Verdict, v.Reason, v.Proof, true

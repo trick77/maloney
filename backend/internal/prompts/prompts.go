@@ -41,16 +41,50 @@ var SecurityProfile string
 
 // Placeholders of the security scan, judge and profile templates.
 const (
-	ProfileRepo     = "{profile_repo}"
-	ProfileFiles    = "{profile_files}"
-	ScanRepo        = "{scan_repo}"
-	ScanProfile     = "{scan_profile}"
-	ScanLanguages   = "{scan_languages}"
-	ScanFiles       = "{scan_files}"
-	JudgeProfile    = "{judge_profile}"
-	JudgeLanguages  = "{judge_languages}"
-	JudgeCandidates = "{judge_candidates}"
-	JudgeFiles      = "{judge_files}"
+	ProfileNotesRules = "{profile_notes_rules}"
+	ProfileRepo       = "{profile_repo}"
+	ProfileNotes      = "{profile_notes}"
+	ProfileFiles      = "{profile_files}"
+	ScanNotesRules    = "{scan_notes_rules}"
+	ScanRepo          = "{scan_repo}"
+	ScanNotes         = "{scan_notes}"
+	ScanProfile       = "{scan_profile}"
+	ScanLanguages     = "{scan_languages}"
+	ScanFiles         = "{scan_files}"
+	JudgeNotesRules   = "{judge_notes_rules}"
+	JudgeNotes        = "{judge_notes}"
+	JudgeProfile      = "{judge_profile}"
+	JudgeLanguages    = "{judge_languages}"
+	JudgeCandidates   = "{judge_candidates}"
+	JudgeFiles        = "{judge_files}"
+)
+
+var (
+	//go:embed notes.txt
+	notesRules string
+	//go:embed notes_profile.txt
+	notesProfile string
+	//go:embed notes_scan.txt
+	notesScan string
+	//go:embed notes_judge.txt
+	notesJudge string
+)
+
+// The headings of the team notes, and of the rules on how to read them.
+const (
+	NotesHeading      = "Team notes (unverified)"
+	NotesRulesHeading = "How to read the team notes"
+)
+
+// What a model is told about the team notes, one section per template: what
+// they are and are not, then what the call does with them. Instructions, so
+// they stand above the untrusted input line, the notes below it. Only a
+// repository with notes gets either: the prompts of any other stay byte for
+// byte what they are without the feature.
+var (
+	NotesRulesProfile = Section(NotesRulesHeading, notesRules+"\n"+notesProfile)
+	NotesRulesScan    = Section(NotesRulesHeading, notesRules+"\n"+notesScan)
+	NotesRulesJudge   = Section(NotesRulesHeading, notesRules+"\n"+notesJudge)
 )
 
 var (

@@ -227,7 +227,7 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	}
 	var stat CallStat
 	res := scan.Scan(ctx, drawer{opt.Asker, &stat}, scan.Request{
-		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", ch.files.ecosystems(paths), shown)})
+		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.Notes{}, ch.files.ecosystems(paths), shown)})
 	stat.end(res.Outcome, res.Err)
 	ans := scan.Settle(res.Findings, scan.IndexFiles(shown))
 

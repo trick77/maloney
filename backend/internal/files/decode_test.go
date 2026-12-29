@@ -65,6 +65,36 @@ func TestHashPaths(t *testing.T) {
 	}
 }
 
+// Direct imports only, the first of each file up to the limit, an entry point
+// after the others.
+func TestImportsOf(t *testing.T) {
+	fs := []File{
+		{Path: "a.go", Imports: []string{"b.go", "lib.go", "util.go"}},
+		{Path: "b.go", EntryPoint: true, Imports: []string{"lib.go"}},
+		{Path: "lib.go", Imports: []string{"deep.go"}},
+		{Path: "util.go"},
+		{Path: "deep.go"},
+	}
+	plan := &Plan{Files: fs, at: map[string]int{}}
+	for i, f := range fs {
+		plan.at[f.Path] = i
+	}
+	for _, tc := range []struct {
+		paths []string
+		limit int
+		want  []string
+	}{
+		{[]string{"a.go"}, 8, []string{"lib.go", "util.go", "b.go"}},
+		{[]string{"a.go"}, 2, []string{"lib.go", "util.go"}},
+		{[]string{"a.go", "b.go"}, 1, []string{"lib.go", "lib.go"}},
+		{[]string{"util.go", "gone.go"}, 8, nil},
+	} {
+		if got := plan.ImportsOf(tc.paths, tc.limit); !slices.Equal(got, tc.want) {
+			t.Errorf("imports of %q, at most %d = %q, want %q", tc.paths, tc.limit, got, tc.want)
+		}
+	}
+}
+
 // Direct importers only, in the order of the files, the first of each
 // changed file up to the limit; a file importing two of them comes once.
 func TestImporters(t *testing.T) {

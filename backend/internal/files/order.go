@@ -113,6 +113,26 @@ func (p *Plan) Importers(changed []string, limit int) []string {
 	return out
 }
 
+// ImportsOf are the files the given ones import directly, of each its first
+// limit imports by path, entry points last as Order leaves them out behind
+// another one. A file may be in it more than once.
+func (p *Plan) ImportsOf(paths []string, limit int) []string {
+	var out []string
+	for _, c := range paths {
+		f, _ := p.File(c)
+		n := limit
+		for _, entry := range []bool{false, true} {
+			for _, imp := range f.Imports {
+				if g, _ := p.File(imp); n > 0 && g.EntryPoint == entry {
+					out = append(out, imp)
+					n--
+				}
+			}
+		}
+	}
+	return out
+}
+
 // File returns the scanned file at path.
 func (p *Plan) File(path string) (File, bool) {
 	i, ok := p.at[path]

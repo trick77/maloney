@@ -15,22 +15,38 @@ import (
 // service it calls, but a change to a hub must not pull in the repository.
 const maxImporters = 8
 
+// maxImports is how many of the files a changed or new one imports a scan
+// reads again with it, so that the controller and the query it now reaches are
+// shown together: as many as the plan places behind an entry point, the ones a
+// scan of the whole repository would show beside it.
+const maxImports = files.MaxImportsPerEntry
+
 // newList is what a scan about to start reads of plan, in its order: the
 // files not known as read (known: store.KnownFiles) at their current blob id
 // since cutoff, those whose findings were not seen through
-// (KnownFile.Unsettled), and the direct importers of the ones that changed.
-// A file never read, or due again, pulls in no importers: nothing says it
-// changed. forget are the rows to remove with the scan's start
+// (KnownFile.Unsettled), the direct importers of the ones that changed, and
+// what the changed and the new ones import directly. Neither goes a step
+// further: no importer or import brings files of its own.
+//
+// A file without a row is new only when the repo's last scan read its list to
+// the end (through, readThrough); else it is most likely one that scan never
+// got to, and brings nothing. Its imports, read before, would stand in front
+// of it in every scan and could use up the chunk limit each time. A file never
+// read brings no importers either, nor does one due again bring anything:
+// nothing says it changed. forget are the rows to remove with the scan's start
 // (store.NewScan.Forget).
-func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownFile, cutoff time.Time) (list, forget []string) {
+func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownFile, cutoff time.Time, through bool) (list, forget []string) {
 	read := map[string]bool{}
-	var changed []string
+	var changed, added []string
 	for _, f := range plan.Files {
 		k, ok := known[f.Path]
 		e, held := tree.Entry(f.Path)
 		switch {
 		case !ok || !held:
 			read[f.Path] = true
+			if through {
+				added = append(added, f.Path)
+			}
 		case k.FileOID != e.OID():
 			read[f.Path] = true
 			changed = append(changed, f.Path)
@@ -39,6 +55,9 @@ func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownF
 		}
 	}
 	for _, p := range plan.Importers(changed, maxImporters) {
+		read[p] = true
+	}
+	for _, p := range plan.ImportsOf(append(added, changed...), maxImports) {
 		read[p] = true
 	}
 	for _, f := range plan.Files {
@@ -82,13 +101,19 @@ func (sr *scanRun) newScan(branch, commit string, fixed []store.Finding) store.N
 		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Profile: sr.known, Fixed: idsOf(fixed)}
 }
 
+// readThrough reports whether the repo's last scan, nil for none, got to the
+// end of its list.
+func readThrough(last *store.Scan) bool {
+	return last != nil && last.Status == store.ScanCompleted &&
+		(last.EndReason == nil || *last.EndReason != store.EndChunkLimit)
+}
+
 // nothingNew reports whether a scan of the repo at head has nothing to read,
 // which its last scan last tells without a clone: that one completed at head
 // with no file left, and none is due again. A scan that found nothing to
 // record is held to the time it finished.
 func (r *Runner) nothingNew(ctx context.Context, last *store.Scan, head string) (bool, error) {
-	if last.Status != store.ScanCompleted || last.CommitID != head ||
-		last.EndReason != nil && *last.EndReason == store.EndChunkLimit {
+	if !readThrough(last) || last.CommitID != head {
 		return false, nil
 	}
 	oldest, err := store.OldestRead(ctx, r.d.DB, last.TeamSlug, last.Project, last.Repo)

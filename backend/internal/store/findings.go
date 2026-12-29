@@ -36,8 +36,8 @@ type AnswerIDs struct {
 // status muted; RepeatOf maps an index into Answer.Kept to the earlier
 // judged row whose verdict it inherits, stored with status repeat; that row
 // is open again when it was resolved (AnswerIDs.Reopened). Name the
-// judged row itself, never another repeat: UnreportedCritical follows one
-// step. An index in both, or out of range, is an error. Every other kept
+// judged row itself, never another repeat: what follows it
+// (UnreportedCritical) follows one step. An index in both, or out of range, is an error. Every other kept
 // finding is stored unjudged.
 type AnswerMarks struct {
 	Muted    []int

@@ -195,33 +195,53 @@ func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
 	return n, nil
 }
 
-// UnreportedCritical are the scan's findings to post, oldest first, none in
-// a live report PR (never reported, or reported in a PR that closed since:
-// declining mutes nothing):
-//   - its critical findings;
-//   - for each critical row of an earlier scan that this scan found again
-//     (stored as a repeat of it, AnswerMarks.RepeatOf), the first such
-//     repeat, unless the earlier row or a repeat of it here is in a live PR.
+// UnreportedCritical are the repo's critical flaws to post, whichever scan
+// found them, one row each, oldest row first. A flaw is a judged critical row
+// with the repeats that name it (AnswerMarks.RepeatOf); it is to post while
+// it is
+//   - open: no scan found it fixed (resolved_at);
+//   - in no live report PR, neither the judged row nor a repeat of it: never
+//     reported, or reported in a PR that closed since (declining mutes
+//     nothing);
+//   - not muted: no mute of the repo shares a line with any of its rows;
+//   - not given up (MaxCommentFailures).
 //
-// Muted rows, repeats inside one answer and rows given up
-// (MaxCommentFailures) are never among them. A given-up repeat takes its
-// earlier row's turn in this scan with it, as a sibling repeat would be
-// refused the same way; a later scan's repeat has a count of its own.
-func UnreportedCritical(ctx context.Context, q Querier, scanID int64) ([]Finding, error) {
-	// A row is in a live PR when its scan_pr_id names an opening or open
-	// prs row.
+// The row returned is the flaw as it was last seen: the first repeat of the
+// newest later scan that found it again, else the judged row itself. Its line
+// and evidence are those of that row's scan (ScanID), so a link goes to that
+// scan's commit. The comment, its refusals and a mute belong to that row: a
+// given-up one takes the flaw's turn with it, as a sibling repeat would be
+// refused the same way, until a later scan's repeat, with a count of its own,
+// takes its place.
+func UnreportedCritical(ctx context.Context, q Querier, team, project, repo string) ([]Finding, error) {
 	return queryFindings(ctx, q, findingSelect+`
-		WHERE f.scan_id = ?1 AND f.comment_failures < ?6 AND (
-		      (f.status = ?2 AND NOT EXISTS (
-		          SELECT 1 FROM prs p WHERE p.id = f.scan_pr_id AND p.state IN (?4, ?5)))
-		   OR f.id IN (
-		      SELECT min(r.id) FROM findings r JOIN findings o ON o.id = r.repeat_of
-		      WHERE r.scan_id = ?1 AND r.status = ?3 AND o.status = ?2 AND o.scan_id <> r.scan_id
-		        AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.id = o.scan_pr_id AND p.state IN (?4, ?5))
-		      GROUP BY r.repeat_of
-		      HAVING sum(EXISTS (SELECT 1 FROM prs p WHERE p.id = r.scan_pr_id AND p.state IN (?4, ?5))) = 0))
-		ORDER BY f.id`, scanID, FindingCritical, FindingRepeat, PROpening, PROpen, MaxCommentFailures)
+		WHERE f.comment_failures < ?8 AND f.id IN (
+		    SELECT coalesce(
+		        (SELECT r.id FROM findings r WHERE r.repeat_of = o.id AND r.status = ?5 AND r.scan_id <> o.scan_id
+		         ORDER BY r.scan_id DESC, r.id LIMIT 1), o.id)
+		    FROM findings o
+		    WHERE o.team_slug = ?1 AND o.project_key = ?2 AND o.repo_slug = ?3 AND o.status = ?4 AND o.resolved_at IS NULL
+		      AND NOT EXISTS (
+		          SELECT 1 FROM findings x JOIN prs p ON p.id = x.scan_pr_id
+		          WHERE `+flawRows+` AND p.state IN (?6, ?7))
+		      AND NOT EXISTS (`+flawMutes+`))
+		ORDER BY f.id`, team, project, repo, FindingCritical, FindingRepeat, PROpening, PROpen, MaxCommentFailures)
 }
+
+// flawRows keeps, as x, the rows of the flaw the judged row o stands for: o
+// and the repeats naming it.
+const flawRows = `(x.id = o.id OR x.repeat_of = o.id)`
+
+// flawMutes selects the ids of the mutes that silence the flaw o stands for:
+// a mute of its file sharing a line with any of its rows, as a new finding is
+// matched (scan.MatchKnown). A reply mutes the row its comment was posted
+// for, which may be a repeat: o then keeps its verdict.
+const flawMutes = `
+	SELECT m.id FROM mutes m
+	WHERE m.team_slug = o.team_slug AND m.project_key = o.project_key AND m.repo_slug = o.repo_slug AND m.file = o.file
+	  AND EXISTS (
+	      SELECT 1 FROM findings x, json_each(x.evidence_hashes) a, json_each(m.evidence_hashes) b
+	      WHERE ` + flawRows + ` AND a.value = b.value)`
 
 // PRFindings are the findings linked to the PR row, oldest first: what the
 // PR already holds (KnownFindings, so a new finding overlapping one is not

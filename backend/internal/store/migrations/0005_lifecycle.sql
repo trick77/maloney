@@ -6,3 +6,7 @@
 -- the lines it was given on.
 ALTER TABLE findings ADD COLUMN resolved_at TEXT;
 ALTER TABLE findings ADD COLUMN resolved_scan_id INTEGER;
+
+-- A judged row's repeats: what is reported, listed and muted is the flaw, the
+-- row with the repeats naming it.
+CREATE INDEX findings_repeat_idx ON findings (repeat_of) WHERE repeat_of IS NOT NULL;

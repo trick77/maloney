@@ -529,10 +529,10 @@ func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) er
 	return w.report(ctx, s, nil)
 }
 
-// report hands a completed scan to the Reporter, mayOpen asked before it
-// opens a PR (nil opens), and records it reported once every finding it had
-// to post was posted (store.ReportSettled), after a call that failed on its
-// comments too. A failed or partial report with findings left is logged and
+// report hands a completed scan to the Reporter, which posts what its repo
+// has to post, mayOpen asked before it opens a PR (nil opens). The scan is
+// recorded reported once every such finding was posted
+// (store.ReportSettled), after a call that failed on its comments too. A failed or partial report with findings left is logged and
 // left for the retry at the start of a later day (retryReports);
 // it never fails the day. A report that opened a PR counts as one of the
 // day's repos (Scan.MaxReposPerDay): the team got a PR to work on. One the
@@ -567,7 +567,7 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 // (store.MaxCommentFailures) is such a call, and leaves nothing to retry.
 func (w *dayWork) reportSettled(ctx context.Context, s *store.Scan, res report.Result, failed bool) error {
 	r := w.r
-	settled, err := store.ReportSettled(ctx, r.d.DB, s.ID)
+	settled, err := store.ReportSettled(ctx, r.d.DB, s.TeamSlug, s.Project, s.Repo)
 	if err != nil {
 		return err
 	}
@@ -592,10 +592,12 @@ func (w *dayWork) reportSettled(ctx context.Context, s *store.Scan, res report.R
 // comment cap stopped opens the next PR once the team closed the full one.
 // A retry opens a PR only for a scan of the default branch's head and while
 // the day has a repo left (retryMayOpen): posting into a live PR is never
-// held back. A scan the branch moved past (beyond report PR marker files) is
-// marked reported instead, its
-// rest dropped: the rotation scans the new head, whose repeats of findings
-// never posted are reported then (store.UnreportedCritical).
+// held back. The rest of a scan the branch moved past (beyond report PR
+// marker files) is held, not dropped: the rotation scans the new head, and
+// that scan's report posts it, less what the new head fixed; from then on it
+// is the one retried here (store.UnreportedScans). Until it completes this
+// scan stays unreported, as a branch reset to its commit is skipped as
+// unchanged and no other report would post the rest.
 func (w *dayWork) retryReports(ctx context.Context) error {
 	if w.r.d.Reporter == nil {
 		return nil
@@ -610,23 +612,9 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 			continue
 		}
 		w.r.log.InfoContext(ctx, "report_retried", "project", s.Project, "repo", s.Repo, "scan", s.ID)
-		moved, head := false, ""
-		mayOpen := func(ctx context.Context) bool {
-			var open bool
-			open, moved, head = w.retryMayOpen(ctx, s)
-			return open
-		}
-		if err := w.report(ctx, s, mayOpen); err != nil {
+		if err := w.report(ctx, s, func(ctx context.Context) bool { return w.retryMayOpen(ctx, s) }); err != nil {
 			return err
 		}
-		if !moved {
-			continue
-		}
-		if err := store.MarkScanReported(ctx, w.r.d.DB, s.ID, w.r.now()); err != nil {
-			return err
-		}
-		w.r.log.InfoContext(ctx, "report_rest_dropped", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-			"old_head", shortSHA(s.CommitID), "new_head", shortSHA(head))
 	}
 	return nil
 }
@@ -636,30 +624,34 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // repo moved past reports stale findings and, live, keeps the rotation off
 // the new head. A head that differs from the scan's commit only under
 // forge.MarkerDir counts as the same: merging a report PR lands its marker file
-// there, and the merged PR promised the rest a further one. moved is set,
-// with the new head ("" when the repo or the branch is gone), when the head
-// is another. A head, or its changes, that cannot be read holds the retry
-// back for today (logged). A new PR counts as one of the day's repos, so it
+// there, and the merged PR promised the rest a further one. Another head,
+// none (the repo or the branch is gone), or one that, or whose changes,
+// cannot be read holds the retry back for today (logged). A new PR counts as
+// one of the day's repos, so it
 // opens only while Scan.MaxReposPerDay is not reached, or when the repo is
 // counted already; held back, the rest waits for a later day (logged). The
 // team's running scan, resumed after the retries, counts as one of the
 // day's repos from the start.
-func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved bool, head string) {
+func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) bool {
 	head, found, err := w.currentHead(ctx, s.Project, s.Repo)
 	switch {
 	case err != nil:
 		w.retryHeld(ctx, s, "head_unreadable", err)
-		return false, false, ""
+		return false
 	case !found:
-		return false, true, head
+		w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+			"reason", "head_gone")
+		return false
 	case head != s.CommitID:
 		markersOnly, err := w.markersOnly(ctx, s, head)
 		if err != nil {
 			w.retryHeld(ctx, s, "changes_unreadable", err)
-			return false, false, ""
+			return false
 		}
 		if !markersOnly {
-			return false, true, head
+			w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				"reason", "head_moved", "old_head", shortSHA(s.CommitID), "new_head", shortSHA(head))
+			return false
 		}
 	}
 	k := keyOf(s.Project, s.Repo)
@@ -668,11 +660,11 @@ func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) (open, moved 
 		repos++
 	}
 	if w.scanned[k] || (w.running != nil && *w.running == k) || repos < w.r.d.Scan.MaxReposPerDay {
-		return true, false, head
+		return true
 	}
 	w.r.log.InfoContext(ctx, "report_retry_held", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 		"reason", "repo_limit")
-	return false, false, head
+	return false
 }
 
 // markersOnly reports whether every path changed between the scan's commit

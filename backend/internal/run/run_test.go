@@ -1041,7 +1041,7 @@ func TestPartialReportRetried(t *testing.T) {
 	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
 		t.Fatalf("a = %+v, want completed and not reported", a)
 	}
-	if fs, err := store.UnreportedCritical(t.Context(), e.db, a.ID); err != nil || len(fs) != 1 {
+	if fs, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a"); err != nil || len(fs) != 1 {
 		t.Fatalf("a's findings to post = %d, %v; want the critical one", len(fs), err)
 	}
 	e.runDay(r, tm, day2)

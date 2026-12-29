@@ -95,7 +95,7 @@ func TestRepeatPrefersCritical(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := store.UnreportedCritical(t.Context(), e.db, id)
+			got, err := store.UnreportedCritical(t.Context(), e.db, "t1", "OPS", "a")
 			if err != nil || !slices.ContainsFunc(got, func(f store.Finding) bool { return f.ID == ids.Kept[0] }) {
 				t.Errorf("to report = %+v, %v; want the repeat %d", got, err, ids.Kept[0])
 			}

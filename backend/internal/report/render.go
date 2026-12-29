@@ -177,8 +177,8 @@ func markerContent(lang config.Lang, date string) []byte {
 	return []byte(fmt.Sprintf(textsOf(lang).marker, date))
 }
 
-// renderComment is one finding's PR comment in lang. link is the file at
-// the scanned commit, commit that commit.
+// renderComment is one finding's PR comment in lang. commit is the commit the
+// finding was read at, link its line there.
 //
 // The finding's texts come from a model that read untrusted repository
 // content, so none of it can leave the place it is put in:

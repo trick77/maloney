@@ -161,7 +161,7 @@ ul.rank, ul.kv, ol.daylist { list-style: none; margin: 0; padding: 0; }
 .rank li { display: contents; }
 .rank .l, .rank .l.code { color: var(--ink-dim); }
 .rank b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
-.rank b .of { display: inline-block; min-width: 4em; font-weight: 400; font-size: 12.5px; }
+.rank b .of { display: inline-block; min-width: 4em; margin-left: 8px; font-weight: 400; font-size: 12.5px; }
 .rank .zero .l, .rank .zero b { color: var(--muted); }
 svg.hb { display: block; width: 100%; height: 12px; overflow: hidden; }
 .hb rect { fill: var(--s1); }

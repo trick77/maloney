@@ -136,6 +136,9 @@ type findingsStats struct {
 	CriticalSub string
 	PRs         []tile
 	PRStates    split
+	Open        []tile
+	Ages        []bar
+	Fixed       []tile
 	List        listView
 }
 
@@ -244,6 +247,10 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 	if err != nil {
 		return findingsStats{}, err
 	}
+	l, err := store.LifecycleStats(ctx, d.DB, t.Slug, w, now)
+	if err != nil {
+		return findingsStats{}, err
+	}
 	list, err := listOf(ctx, d, t, now)
 	if err != nil {
 		return findingsStats{}, err
@@ -252,7 +259,46 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 	v.funnel(f)
 	v.critical(f)
 	v.reportPRs(p, now)
+	v.lifecycle(l)
 	return v, nil
+}
+
+// lifecycle is what is open now, by age, and what was fixed in the period.
+func (v *findingsStats) lifecycle(l store.LifecycleFigures) {
+	critical, notCritical, most := 0, 0, 0
+	for _, b := range l.Open {
+		critical += b.Critical
+		notCritical += b.NotCritical
+		most = max(most, b.Critical+b.NotCritical)
+	}
+	v.Open = []tile{{Label: "Critical", Title: "open now, whatever their age", Value: strconv.Itoa(critical)},
+		{Label: "Not critical", Title: "open now, whatever their age; not reported", Value: strconv.Itoa(notCritical)}}
+	for _, b := range l.Open {
+		from, to := int(b.From/(24*time.Hour)), int(b.To/(24*time.Hour))
+		label := fmt.Sprintf("%d to %d days", from, to)
+		switch {
+		case b.From == 0:
+			label = fmt.Sprintf("under %d days", to)
+		case b.To == 0:
+			label = fmt.Sprintf("%d days and more", from)
+		}
+		n := b.Critical + b.NotCritical
+		v.Ages = append(v.Ages, bar{Label: label, Title: "since they were first found", Value: strconv.Itoa(n),
+			Share: fmt.Sprintf("%d critical", b.Critical), Width: width(n, most)})
+	}
+	for _, f := range []struct {
+		verdict string
+		store.ResolvedFigures
+	}{{"critical", l.Critical}, {"not critical", l.NotCritical}} {
+		median := tile{Label: "Median time to fix, " + f.verdict, Title: "from the first find to the scan that found it fixed"}
+		if f.Median != nil {
+			median.Value = compact(*f.Median)
+		} else {
+			median = median.withheld("none fixed")
+		}
+		v.Fixed = append(v.Fixed, tile{Label: "Fixed, " + f.verdict, Title: "found fixed in the period and not found again since",
+			Value: strconv.Itoa(f.N)}, median)
+	}
 }
 
 func (v *findingsStats) funnel(f store.FindingFigures) {

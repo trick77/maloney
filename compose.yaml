@@ -19,7 +19,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     read_only: true
     tmpfs:
       # SQLite needs a writable TMPDIR for its temp store; the rootfs is

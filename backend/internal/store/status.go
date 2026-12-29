@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -93,14 +94,15 @@ func summaryOf(s Scan) ScanSummary {
 		FilesScanned: s.FilesScanned, FilesSkipped: s.FilesSkipped, FailedAttempts: s.FailedAttempts, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt}
 }
 
-// RepoStatus is one scanned repo of a team: its newest scan, its findings
-// counted by status (every status key present, muted included, 0 when
-// none), and its live report PR (nil without one).
+// RepoStatus is one scanned repo of a team: its newest scan, its open findings
+// counted by verdict (FindingCritical and FindingNotCritical, both keys
+// present; open as LifecycleStats has it), and its live report PR (nil without
+// one).
 type RepoStatus struct {
 	Project  string
 	Repo     string
 	LastScan ScanSummary
-	Findings map[string]int
+	Open     map[string]int
 	LivePR   *PR
 }
 
@@ -125,18 +127,15 @@ func RepoStatuses(ctx context.Context, q Querier, team string) ([]RepoStatus, er
 			_ = rows.Close()
 			return nil, fmt.Errorf("repo statuses: %w", err)
 		}
-		counts := make(map[string]int, len(findingStatuses))
-		for _, st := range findingStatuses {
-			counts[st] = 0
-		}
 		at[RepoRef{Project: s.Project, Repo: s.Repo}] = len(out)
-		out = append(out, RepoStatus{Project: s.Project, Repo: s.Repo, LastScan: summaryOf(s), Findings: counts})
+		out = append(out, RepoStatus{Project: s.Project, Repo: s.Repo, LastScan: summaryOf(s),
+			Open: map[string]int{FindingCritical: 0, FindingNotCritical: 0}})
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := countFindings(ctx, q, team, out, at); err != nil {
+	if err := countOpen(ctx, q, team, out, at); err != nil {
 		return nil, err
 	}
 	if err := attachLivePRs(ctx, q, team, out, at); err != nil {
@@ -145,25 +144,20 @@ func RepoStatuses(ctx context.Context, q Querier, team string) ([]RepoStatus, er
 	return out, nil
 }
 
-func countFindings(ctx context.Context, q Querier, team string, out []RepoStatus, at map[RepoRef]int) error {
-	rows, err := q.QueryContext(ctx, `
-		SELECT project_key, repo_slug, status, count(*) FROM findings WHERE team_slug = ?
-		GROUP BY project_key, repo_slug, status`, team)
-	if err != nil {
-		return fmt.Errorf("count findings: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
+func countOpen(ctx context.Context, q Querier, team string, out []RepoStatus, at map[RepoRef]int) error {
+	return eachRow(ctx, q, "count open findings", func(rows *sql.Rows) error {
 		var project, repo, status string
 		var n int
 		if err := rows.Scan(&project, &repo, &status, &n); err != nil {
-			return fmt.Errorf("count findings: %w", err)
+			return err
 		}
 		if i, ok := at[RepoRef{Project: project, Repo: repo}]; ok {
-			out[i].Findings[status] = n
+			out[i].Open[status] = n
 		}
-	}
-	return rows.Err()
+		return nil
+	}, `SELECT o.project_key, o.repo_slug, o.status, count(*) FROM findings o
+		WHERE o.team_slug = ? AND o.status IN (?, ?) AND `+flawOpen+`
+		GROUP BY o.project_key, o.repo_slug, o.status`, team, FindingCritical, FindingNotCritical)
 }
 
 func attachLivePRs(ctx context.Context, q Querier, team string, out []RepoStatus, at map[RepoRef]int) error {

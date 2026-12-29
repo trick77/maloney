@@ -35,8 +35,8 @@ func TestScansPage(t *testing.T) {
 		`<span class="pill run">Running</span><span class="l2">Being read now, stays on this commit</span>`,
 		`<span title="2026-12-14 09:35 UTC">25 min ago</span><span class="l2 code" title="main">deadbeefca</span>`,
 		`<span title="2026-12-14 07:00 UTC">Today, 07:00</span>`, `<span title="2026-12-12 09:00 UTC">Dec 12</span>`,
-		`<span class="" title="Judged real but not critical"><b>4</b>not critical</span>`, `<b>3</b>invalid`,
-		`<span class="mute" title="Marked a false positive in a report PR"><b>1</b>muted</span>`,
+		`<td class="found"><span class="cnt"><span class="crit" title="Judged critical"><b>2</b>critical</span>`+
+			`<span class="" title="Judged real but not critical"><b>4</b>not critical</span></span></td>`,
 		`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a>`,
 		`<td class="pr"><span class="opening">Opening</span></td>`,
 		// daily runs
@@ -58,6 +58,29 @@ func TestScansPage(t *testing.T) {
 	for i := 1; i < len(order); i++ {
 		if strings.Index(table, order[i-1]) > strings.Index(table, order[i]) {
 			t.Errorf("%s after %s", order[i-1], order[i])
+		}
+	}
+}
+
+// A repository's row and its project's sum count what is open now, as the
+// headline does: not the fixed, muted or unjudged ones.
+func TestRepositoriesCountOpenFindings(t *testing.T) {
+	d, s := listDeps(t)
+	s.completed("alpha", "OPS", "tools", "", 10, 0, t0)
+	web := s.running("alpha", "PAY", "web", "c", 40, 10, 0, t0.Add(-time.Hour), t0)
+	s.findings(web, "alpha", "PAY", "web", store.FindingUnjudged, 3)
+	s.findings(web, "alpha", "PAY", "web", store.FindingNotCritical, 2)
+	body := page(t, d, "/?team=alpha")
+	open := func(critical, notCritical string) string {
+		return `<span class="cnt"><span class="crit" title="Judged critical"><b>` + critical + `</b>critical</span>` +
+			`<span class="" title="Judged real but not critical"><b>` + notCritical + `</b>not critical</span></span></td>`
+	}
+	wantAll(t, body, `<span class="bad">1 critical finding</span> waits in 1 report PR.`, "the findings open now",
+		"<td>"+open("1", "3"), `<td class="found">`+open("1", "1"),
+		`<td class="found"><span class="cnt"><span class="" title="Judged real but not critical"><b>2</b>not critical</span></span></td>`)
+	for _, not := range []string{"</b>unjudged", "</b>muted", "fixed ones"} {
+		if strings.Contains(body, not) {
+			t.Errorf("the open findings say %q", not)
 		}
 	}
 }

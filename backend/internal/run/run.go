@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -113,10 +114,9 @@ type Runner struct {
 	count func(string) int
 	locks *keyedLocks
 	// known is each team's repo list as its last scan day listed it, for
-	// the status page (Repos), unlisted the projects missing in it (Unlisted).
-	knownMu  sync.Mutex
-	known    map[string][]store.RepoRef
-	unlisted map[string][]string
+	// the status page (Repos, Unlisted).
+	knownMu sync.Mutex
+	known   map[string]listing
 	// judge is scan.Judge; tests replace it.
 	judge func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun
 }
@@ -133,7 +133,7 @@ func New(d Deps) (*Runner, error) {
 			d.Scan.MaxChunksPerRepo, d.Scan.ChunkTokens, d.Scan.MaxNanoUSDPerDay, d.Scan.RescanAfterDays)
 	}
 	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(),
-		known: map[string][]store.RepoRef{}, unlisted: map[string][]string{}, judge: scan.Judge}
+		known: map[string]listing{}, judge: scan.Judge}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
 	}
@@ -200,30 +200,48 @@ func (r *Runner) safeRunDay(ctx context.Context, team *config.Team, day string) 
 
 // Repos are the team's repos as its latest scan day in this process listed
 // them (teams.yaml and claims, exclusions applied), in listing order; nil
-// before the team's first day since the start. In memory only: the store
+// before the team's first day since the start. A project whose listing failed
+// has the repos of its last one, after the others. In memory only: the store
 // has rows for scanned repos alone.
 func (r *Runner) Repos(team string) []store.RepoRef {
 	r.knownMu.Lock()
 	defer r.knownMu.Unlock()
-	return slices.Clone(r.known[team])
+	return slices.Clone(r.known[team].refs)
 }
 
-// Unlisted are the keys (upper case) of the team's projects whose listing
-// failed when Repos was made: a repo of theirs missing there is unknown, not
-// given up. On the team's current server, as Repos is. A project the forge
-// says is gone is none.
+// Unlisted are the keys (upper case) of the team's projects no repo in Repos
+// speaks for: their listing failed, and none before it since the start could
+// stand in. A repo of theirs is unknown, not given up. A project listed before,
+// or gone from the forge, is none.
 func (r *Runner) Unlisted(team string) []string {
 	r.knownMu.Lock()
 	defer r.knownMu.Unlock()
-	return slices.Clone(r.unlisted[team])
+	return slices.Clone(r.known[team].unlisted)
 }
 
-// setKnown replaces the team's listing whole, so a project listed again is no
-// longer unlisted.
-func (r *Runner) setKnown(team string, refs []store.RepoRef, unlisted []string) {
+// listing is a team's repo list as published: refs all of it, whole the part
+// of each project held whole, by key (upper case); unlisted as Unlisted has it.
+type listing struct {
+	refs     []store.RepoRef
+	whole    map[string][]store.RepoRef
+	unlisted []string
+}
+
+// setKnown publishes what the day listed: refs, and of them whole by project.
+// A project of failed keeps its last published listing.
+func (r *Runner) setKnown(team string, refs []store.RepoRef, whole map[string][]store.RepoRef, failed map[string]bool) {
 	r.knownMu.Lock()
 	defer r.knownMu.Unlock()
-	r.known[team], r.unlisted[team] = refs, unlisted
+	l := listing{refs: refs, whole: whole}
+	for _, key := range slices.Sorted(maps.Keys(failed)) {
+		last, ok := r.known[team].whole[key]
+		if !ok {
+			l.unlisted = append(l.unlisted, key)
+			continue
+		}
+		l.refs, l.whole[key] = append(l.refs, last...), last
+	}
+	r.known[team] = l
 }
 
 // dayFormat is a scan day's name, as days.day stores it.

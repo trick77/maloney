@@ -10,6 +10,7 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/store"
@@ -261,6 +262,41 @@ func TestUnlistedProjectIsTold(t *testing.T) {
 	e.bb.setFail(nil)
 	e.runDay(r, tm, day3)
 	want("listed again", []store.RepoRef{ops, prj})
+}
+
+// A project whose listing fails keeps the repos of its last one, day after day:
+// what the team gave up before stays given up.
+func TestUnlistedProjectKeepsItsLastListing(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("OPS", "a", goFiles(1))
+	e.addRepo("OPS", "old", goFiles(1)).archived = true
+	e.addRepo("PRJ", "b", goFiles(1))
+	ops, prj, named := whole("ops"), whole("PRJ"), config.ProjectScope{Key: "OPS", Repos: []string{"a"}}
+	a, b := store.RepoRef{Project: "OPS", Repo: "a"}, store.RepoRef{Project: "PRJ", Repo: "b"}
+	r := e.runner()
+	want := func(when string, unlisted []string, repos ...store.RepoRef) {
+		t.Helper()
+		if got := r.Repos("t1"); !slices.Equal(got, repos) {
+			t.Errorf("%s: repos = %v, want %v", when, got, repos)
+		}
+		if got := r.Unlisted("t1"); !slices.Equal(got, unlisted) {
+			t.Errorf("%s: unlisted = %v, want %v", when, got, unlisted)
+		}
+	}
+	e.runDay(r, team("t1", ops, prj), day1)
+	want("listed", nil, a, b)
+	e.bb.setFail(failList("OPS"))
+	for _, day := range []string{day2, day3} {
+		e.runDay(r, team("t1", ops, prj), day)
+		want(day+", OPS failed", nil, b, a)
+	}
+
+	// Held by name before, the whole project was never listed.
+	r = e.runner()
+	e.runDay(r, team("t1", named, prj), "2027-01-10")
+	want("held by name", nil, a, b)
+	e.runDay(r, team("t1", ops, prj), "2027-01-11")
+	want("then whole, OPS failed", []string{"OPS"}, b)
 }
 
 // No project of the team could be listed: the day fails.

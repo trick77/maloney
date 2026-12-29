@@ -223,11 +223,11 @@ svg.cols, svg.y { display: block; width: 100%; height: 140px; overflow: visible;
 
 @media (min-width: 721px) {
   .t { table-layout: fixed; min-width: 860px; }
-  .teams th:nth-child(1) { width: 28%; }
+  .teams th:nth-child(1) { width: 24%; }
   .teams th:nth-child(2) { width: 15%; }
   .teams th:nth-child(3) { width: 17%; }
   .teams th:nth-child(4) { width: 10%; }
-  .teams th:nth-child(5) { width: 20%; }
+  .teams th:nth-child(5) { width: 24%; }
   .teams th:nth-child(5), .teams td:nth-child(5) { padding-left: 40px; }
   .repos th:nth-child(1) { width: 19%; }
   .repos th:nth-child(2) { width: 21%; }

@@ -41,6 +41,8 @@ type NewScan struct {
 	// Profile is the repository profile taken over from an earlier scan
 	// (LastProfile), nil for a scan that asks for its own.
 	Profile *string
+	// TeamNotes: the repo has team notes (scan.NotesPath) at CommitID.
+	TeamNotes bool
 	// Fixed are the repo's open findings (OpenFindings) CommitID no longer
 	// holds: resolved by the scan in the transaction that starts it, so a
 	// crash leaves no scan whose commit was never checked.
@@ -111,10 +113,10 @@ func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, rea
 	at := formatTime(now)
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
-		       files_total, files_unchanged, repo_profile, started_at, updated_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		       files_total, files_unchanged, repo_profile, team_notes, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, s.FilesUnchanged,
-		s.Profile, at, at, finished)
+		s.Profile, s.TeamNotes, at, at, finished)
 	if err != nil {
 		return 0, fmt.Errorf("insert scan: %w", err)
 	}
@@ -349,7 +351,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 // scanSelect is the SELECT readScan scans; callers add WHERE/ORDER.
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
-	       next_index, next_line, order_hash, files_total, files_unchanged, files_scanned, files_skipped, failed_attempts,
+	       team_notes, next_index, next_line, order_hash, files_total, files_unchanged, files_scanned, files_skipped, failed_attempts,
 	       chunks_scanned, started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
@@ -360,7 +362,7 @@ func readScan(r rowScanner) (Scan, error) {
 	var started, updated string
 	var finished, reported *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
-		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesScanned,
+		&s.RepoProfile, &s.TeamNotes, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesScanned,
 		&s.FilesSkipped, &s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
 	}

@@ -98,7 +98,8 @@ func (r *Runner) cutoff() time.Time {
 func (sr *scanRun) newScan(branch, commit string, fixed []store.Finding) store.NewScan {
 	return store.NewScan{TeamSlug: sr.repo.Team, Project: sr.repo.Project, Repo: sr.repo.Slug, Branch: branch,
 		CommitID: commit, OrderHash: files.HashPaths(sr.list), FilesTotal: len(sr.list),
-		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Profile: sr.known, Fixed: idsOf(fixed)}
+		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Profile: sr.known,
+		TeamNotes: !sr.notes.None(), Fixed: idsOf(fixed)}
 }
 
 // readThrough reports whether the repo's last scan, nil for none, got to the

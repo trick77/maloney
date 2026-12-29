@@ -885,6 +885,28 @@ func TestMuteWithReason(t *testing.T) {
 	}
 }
 
+// A reason that looks like a secret is not stored; the finding is muted all
+// the same.
+func TestMuteWithSecretReason(t *testing.T) {
+	for name, why := range map[string]string{
+		"assignment":  `only the test login, password = "hunter2pass"`,
+		"last line":   "only the test login\npassword=hunter2pass",
+		"cut in half": strings.Repeat("a ", 235) + `password = "hunter2pass-and-some-more-to-reach-the-cut"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			wantBody(t, h.signed(t, muteReply("false positive: "+why)), 200, ok("muted"))
+			ms, err := store.RepoMutes(t.Context(), h.db, testSlug, "PLAT", "svc")
+			if err != nil || len(ms) != 1 || ms[0].Reason != nil || !h.muted(t) {
+				t.Errorf("mutes = %+v, %v; want one without a reason", ms, err)
+			}
+			if logs := h.logs.String(); strings.Contains(logs, "hunter2") {
+				t.Errorf("logs = %s", logs)
+			}
+		})
+	}
+}
+
 // Deps.MuteReply replaces the default phrases.
 func TestCustomMuteReply(t *testing.T) {
 	h := newHarness(t, nil)

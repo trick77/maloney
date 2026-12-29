@@ -77,6 +77,7 @@ type Server struct {
 	hooks     []*hook
 	perms     map[string]map[string]string // "PROJ" or "PROJ/repo" -> user -> permission
 	delivered []Delivery
+	blind     bool // SetBlind
 
 	// The GitHub side's own state: its hooks (numbered with nextHook) and
 	// the collaborator invitations not accepted yet.

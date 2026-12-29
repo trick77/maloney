@@ -376,6 +376,97 @@ func TestFindingLifecycle(t *testing.T) {
 	}
 }
 
+// A fix that touches none of the quoted lines, over the fakes: a missing owner
+// check is reported and its PR declined. While its file stays as it is, a scan
+// that says nothing about it keeps it open, and it is posted again. Once the
+// check stands between the two quoted lines, the scan that does not find it
+// again resolves it and posts nothing; the check gone, it is open and posted
+// again.
+func TestFixBetweenQuotedLines(t *testing.T) {
+	ctx := t.Context()
+	e := newE2E(t, config.KindBitbucket)
+	const file = "invoice.go"
+	const read, use = "\tid := r.URL.Query().Get(\"id\")\n", "\treturn repo.Find(id)\n"
+	if fakes.FlawIDOR != read+use {
+		t.Fatal("the fix does not go between the flaw's lines")
+	}
+	source := func(body string) []byte {
+		return []byte("package main\n\nfunc invoice(r *http.Request) (Invoice, error) {\n" + body + "}\n")
+	}
+	commit := func(name string, body []byte) {
+		t.Helper()
+		if _, err := e.f.Commit(fakes.SeedProject, fakes.SeedVulnerable, name, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The seeded flaw out of the way: one finding in the repository.
+	commit(fakes.FlawFile, []byte("package main\n"))
+	commit(file, source(fakes.FlawIDOR))
+	if status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`, fakes.AdminToken); status != http.StatusOK {
+		t.Fatalf("onboard = %d %s", status, body)
+	}
+	// runDay runs day n and returns the finding after it. wantPRs are the
+	// repo's report PRs by then; a live one is declined.
+	runDay := func(n, wantPRs int) store.ListedFinding {
+		t.Helper()
+		at := time.Date(2026, 12, 13+n, 3, 0, 0, 0, time.UTC)
+		e.clock.set(at)
+		if err := e.a.Runner.RunDay(ctx, e.served, at.Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+		if s := lastScan(t, e.a, fakes.SeedVulnerable); s.Status != store.ScanCompleted || !s.StartedAt.Equal(at) {
+			t.Fatalf("day %d's scan = %+v, want a new one, completed\n%s", n, s, e.logs)
+		}
+		got, err := store.ListFindings(ctx, e.a.DB, store.FindingFilter{Team: "e2e", Project: fakes.SeedProject,
+			Repo: fakes.SeedVulnerable})
+		if err != nil || len(got) != 1 || got[0].Finding.File != file {
+			t.Fatalf("day %d: findings = %+v, %v; want the one", n, got, err)
+		}
+		prs := e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)
+		if len(prs) != wantPRs {
+			t.Fatalf("day %d: %d report PRs, want %d", n, len(prs), wantPRs)
+		}
+		if last := prs[len(prs)-1]; last.State == "OPEN" {
+			if len(last.Comments) != 1 || !strings.Contains(last.Comments[0].Text, file) {
+				t.Errorf("day %d: comments = %+v, want the finding", n, last.Comments)
+			}
+			decline := fmt.Sprintf("%s/rest/api/1.0/projects/%s/repos/%s/pull-requests/%d/decline", e.forge.URL,
+				fakes.SeedProject, fakes.SeedVulnerable, last.ID)
+			if status, body := post(t, decline, "{}", "Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
+				t.Fatalf("decline = %d %s", status, body)
+			}
+		}
+		return got[0]
+	}
+
+	first := runDay(1, 1)
+	if first.State != store.StateOpen {
+		t.Fatalf("day 1: finding = %+v, want open", first)
+	}
+
+	commit("NOTES.md", []byte("release notes\n"))
+	e.f.SetBlind(true)
+	if f := runDay(2, 2); f.State != store.StateOpen {
+		t.Errorf("day 2: finding = %+v, want open: its file did not change", f)
+	}
+	e.f.SetBlind(false)
+
+	commit(file, source(read+"\tif !owns(r, id) {\n\t\treturn Invoice{}, errForbidden\n\t}\n"+use))
+	f := runDay(3, 2)
+	if f.State != store.StateResolved || f.Finding.ResolvedReason == nil || *f.Finding.ResolvedReason != store.ResolvedNotFoundAgain {
+		t.Errorf("day 3: finding = %+v, want resolved, not found again", f)
+	}
+	if html := statusPage(t, e.a, "/findings?state=resolved"); !strings.Contains(html, "not found again") {
+		t.Error("the findings tab does not say how it was resolved")
+	}
+
+	commit(file, source(fakes.FlawIDOR))
+	f = runDay(4, 3)
+	if f.State != store.StateOpen || f.Finding.ID != first.Finding.ID || f.Finding.ResolvedReason != nil {
+		t.Errorf("day 4: finding = %+v, want %d open again", f, first.Finding.ID)
+	}
+}
+
 // The same story for a GitHub team, its repositories named in teams.yaml: the
 // fake's GitHub API is the only one the app is given. Two findings, so that a
 // mute has to hit its own; the one left is reported anew on day two, in a PR

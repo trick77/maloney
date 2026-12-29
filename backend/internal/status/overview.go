@@ -107,8 +107,8 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 		return teamRow{}, open, err
 	}
 	v.Today = cell{Text: "None", Class: classNone}
-	if day, ok := d.todaysRun(days, now); ok {
-		v.Today, _ = outcome(day, d.live(t, days, now))
+	if day, ok := d.todaysRun(t, days, now); ok {
+		v.Today, _ = outcome(day, live(t, days))
 		v.Used = strconv.Itoa(day.BudgetCalls)
 	} else if _, next := scanDays(d.Scan, now); t.SecurityScan && sameDay(next, now) {
 		v.Today.Text = "Not started yet"
@@ -129,21 +129,22 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 	return v, open, nil
 }
 
-// todaysRun is the newest scan day when it is today's, or yesterday's still
-// going past midnight.
-func (d Deps) todaysRun(days []store.DayStatus, now time.Time) (store.DayStatus, bool) {
+// todaysRun is the newest scan day when it is today's, or an earlier one still
+// going.
+func (d Deps) todaysRun(t *config.Team, days []store.DayStatus, now time.Time) (store.DayStatus, bool) {
 	if len(days) == 0 {
 		return store.DayStatus{}, false
 	}
 	current, _ := scanDays(d.Scan, now)
 	day := days[0]
-	return day, day.Day == now.Format(time.DateOnly) || day.Day == current && day.FinishedAt == nil
+	return day, day.Day == now.Format(time.DateOnly) || live(t, days) || day.Day == current && day.FinishedAt == nil
 }
 
-// live reports whether the team's run is going on: the current scan day, the
-// newest of days, is open. An older open day, or one of a team switched off
-// since, is what a shutdown left behind; nothing works on it.
-func (d Deps) live(t *config.Team, days []store.DayStatus, now time.Time) bool {
-	current, _ := scanDays(d.Scan, now)
-	return t.SecurityScan && len(days) > 0 && days[0].Day == current && days[0].FinishedAt == nil
+// live reports whether the team's run is going on: it scans, and the newest of
+// days is open, whatever its date. The runner stops no run when the next scan
+// day starts, and closes the days a shutdown left open before it claims
+// another (run.Runner.RunDay). A team switched off has no loop: what it left
+// open, nothing works on.
+func live(t *config.Team, days []store.DayStatus) bool {
+	return t.SecurityScan && len(days) > 0 && days[0].FinishedAt == nil
 }

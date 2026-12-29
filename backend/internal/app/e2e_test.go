@@ -273,7 +273,7 @@ func TestEndToEnd(t *testing.T) {
 	for _, want := range []string{"<h1>e2e</h1>", fakes.SeedVulnerable, fakes.SeedClean, fakes.SeedLarge,
 		"Over the clone size limit",
 		// shop-api's finding muted, none left critical.
-		"<b>1</b>muted",
+		"No critical finding is open.",
 		fmt.Sprintf(`<td class="num budget">%d <span class="of">of 10</span>`, budget)} {
 		if !strings.Contains(html, want) {
 			t.Errorf("status page lacks %q", want)

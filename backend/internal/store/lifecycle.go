@@ -295,6 +295,10 @@ func LifecycleStats(ctx context.Context, q Querier, team string, w StatsWindow, 
 	return out, nil
 }
 
+// flawOpen keeps, as o, the flaws open now, of the critical and not critical
+// rows its caller picks: no scan found them fixed and no mute silences them.
+const flawOpen = `(o.resolved_at IS NULL AND NOT EXISTS (` + flawMutes + `))`
+
 // OpenCriticalFigures is what OpenCritical returns.
 type OpenCriticalFigures struct {
 	// N are the critical findings open now, as LifecycleStats counts them;
@@ -313,7 +317,7 @@ func OpenCritical(ctx context.Context, q Querier, team string) (OpenCriticalFigu
 		    SELECT (SELECT p.id FROM findings x JOIN prs p ON p.id = x.scan_pr_id
 		            WHERE `+flawRows+` AND p.state IN (?, ?) ORDER BY p.id DESC LIMIT 1) AS pr
 		    FROM findings o
-		    WHERE o.team_slug = ? AND o.status = ? AND o.resolved_at IS NULL AND NOT EXISTS (`+flawMutes+`))
+		    WHERE o.team_slug = ? AND o.status = ? AND `+flawOpen+`)
 		SELECT count(*), count(pr), count(DISTINCT pr) FROM flaws`,
 		PROpening, PROpen, team, FindingCritical).Scan(&n, &in, &prs); err != nil {
 		return OpenCriticalFigures{}, fmt.Errorf("open critical findings: %w", err)

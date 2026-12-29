@@ -365,12 +365,12 @@ func groups(repos []teamRepo, t *config.Team, live bool, now time.Time) ([]repoG
 		}
 		in[g] = append(in[g], read)
 		if r.Status != nil {
-			for status, n := range r.Status.Findings {
+			for status, n := range r.Status.Open {
 				by[g][status] += n
 			}
 		}
 	}
-	const rest = " Newest scan of each, findings counted over all scans, fixed ones included."
+	const rest = " Newest scan of each, and the findings open now, whichever scan found them."
 	if len(out) == 1 {
 		key := out[0].Key
 		out[0].Key = ""
@@ -417,7 +417,7 @@ func repoRow(r teamRepo, read reading, t *config.Team, live bool, now time.Time)
 	}
 	v.When = cell{Text: when(at, now), Title: abs(at.In(now.Location()))}
 	v.Commit, v.Branch = shortSHA(s.CommitID), s.Branch
-	v.Counts = counts(r.Status.Findings)
+	v.Counts = counts(r.Status.Open)
 	if p := r.Status.LivePR; p != nil {
 		v.PR = prView{Text: "Opening"}
 		if p.PRID != nil {

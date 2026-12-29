@@ -99,17 +99,45 @@ func TestRepoStatuses(t *testing.T) {
 		t.Fatalf("statuses = %+v, %v", got, err)
 	}
 	big, r := got[0], got[1]
-	if big.Repo != "big" || big.LastScan.Status != ScanTooLarge || big.LivePR != nil || big.Findings[FindingCritical] != 0 {
+	if big.Repo != "big" || big.LastScan.Status != ScanTooLarge || big.LivePR != nil || big.Open[FindingCritical] != 0 {
 		t.Errorf("big = %+v", big)
 	}
 	if r.Repo != "r" || r.LastScan.ID != last || r.LastScan.CommitID != "c2" || r.LastScan.FilesTotal != 3 ||
 		r.LivePR == nil || r.LivePR.ID != row {
 		t.Errorf("r = %+v", r)
 	}
-	want := map[string]int{FindingDroppedValidation: 1, FindingRepeat: 0, FindingUnjudged: 1, FindingJudgedDropped: 0,
-		FindingNotCritical: 0, FindingCritical: 0, FindingMuted: 1}
-	if !reflect.DeepEqual(r.Findings, want) {
-		t.Errorf("counts = %v, want %v", r.Findings, want)
+	// A muted, an unjudged and an invalid one: none is an open flaw.
+	if want := map[string]int{FindingNotCritical: 0, FindingCritical: 0}; !reflect.DeepEqual(r.Open, want) {
+		t.Errorf("open = %v, want %v", r.Open, want)
+	}
+}
+
+// A repo's open findings are those LifecycleStats and OpenCritical count: a
+// flaw found again counts once, one fixed or silenced by a mute, on a repeat
+// of it too, not at all.
+func TestRepoStatusesCountOpenFindings(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	_, ids := judged(t, db, "c1", t0, map[string]string{"one": FindingCritical, "two": FindingCritical, "fixed": FindingCritical,
+		"muted": FindingCritical, "minor": FindingNotCritical, "minor fixed": FindingNotCritical, "dropped": FindingJudgedDropped,
+		"new": FindingUnjudged})
+	for _, name := range []string{"fixed", "minor fixed"} {
+		exec(t, db, `UPDATE findings SET resolved_at = ? WHERE id = ?`, formatTime(t0), ids[name])
+	}
+	repeatIn(t, db, "c2", ids["two"], 21, "two")
+	again := repeatIn(t, db, "c3", ids["muted"], 22, "muted")
+	if _, _, err := InsertMute(ctx, db, again, 17, 7, "alice", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RepoStatuses(ctx, db, "a")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("statuses = %+v, %v", got, err)
+	}
+	if want := map[string]int{FindingCritical: 2, FindingNotCritical: 1}; !reflect.DeepEqual(got[0].Open, want) {
+		t.Errorf("open = %v, want %v", got[0].Open, want)
+	}
+	if open, err := OpenCritical(ctx, db, "a"); err != nil || open.N != got[0].Open[FindingCritical] {
+		t.Errorf("open critical = %+v, %v; the repo counts %d", open, err, got[0].Open[FindingCritical])
 	}
 }
 

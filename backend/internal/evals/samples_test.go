@@ -24,8 +24,10 @@ func TestRates(t *testing.T) {
 	both := drawn(ok, ok, []string{"crit", "minor"}, crit)
 	lowered := drawn(ok, ok, crit, nil)
 	nothing := drawn(ok, ok, nil, nil)
-	unjudged := drawn(ok, ok, crit, nil)
-	unjudged.Unjudged = 1
+	unjudged, judgeFailed := drawn(ok, ok, crit, nil), drawn(ok, failed, crit, nil)
+	unjudged.Unjudged, judgeFailed.Unjudged = 1, 1
+	fillerOnly := drawn(ok, failed, crit, crit)
+	fillerOnly.FillerUnjudged = 1
 	for _, tc := range []struct {
 		name    string
 		samples []Sample
@@ -42,9 +44,11 @@ func TestRates(t *testing.T) {
 				{ID: "minor", Caught: Share{0, 2}, UnionOfTwo: &Share{0, 1}}}},
 		{"no answer is no miss", []Sample{both, drawn(failed, ok, nil, nil)},
 			[]Rate{{ID: "crit", Caught: Share{1, 1}, Critical: &Share{1, 1}}, {ID: "minor", Caught: Share{1, 1}}}},
-		{"no verdict is no lower verdict", []Sample{both, drawn(ok, failed, crit, nil), unjudged},
+		{"no verdict is no lower verdict", []Sample{both, judgeFailed, unjudged},
 			[]Rate{{ID: "crit", Caught: Share{3, 3}, Critical: &Share{1, 1}, UnionOfTwo: &Share{3, 3}},
 				{ID: "minor", Caught: Share{1, 3}, UnionOfTwo: &Share{2, 3}}}},
+		{"a judge that failed on filler alone counts", []Sample{fillerOnly},
+			[]Rate{{ID: "crit", Caught: Share{1, 1}, Critical: &Share{1, 1}}, {ID: "minor", Caught: Share{0, 1}}}},
 	} {
 		if got := rates(toy(), tc.samples); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)

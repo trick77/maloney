@@ -3,6 +3,7 @@ package evals
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -280,6 +281,53 @@ func TestRun_padded(t *testing.T) {
 		if !strings.Contains(string(blob), want) {
 			t.Errorf("report lacks %s", want)
 		}
+	}
+}
+
+// caseJudgeAsker answers like fillerAsker, but times out on a judge call that
+// asks about none of the case's findings.
+type caseJudgeAsker struct{ fillerAsker }
+
+func (a caseJudgeAsker) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	if schema.Name == scan.JudgeSchemaName && !strings.Contains(user, `"headline":"crit"`) {
+		return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("no answer")
+	}
+	return a.fillerAsker.Ask(ctx, system, user, schema)
+}
+
+func TestRun_judgeFailedOnFillerAlone(t *testing.T) {
+	t.Parallel()
+	c := toy()
+	c.Expected[0].Headline, c.Expected[1].Headline = "crit", "minor"
+	asker := caseJudgeAsker{fillerAsker{fakeAsker{cases: []Case{c}}, 12}}
+	// Seeded, but not what the asker's scan reports.
+	unseen := c.Expected[1]
+	unseen.ID, unseen.Headline, unseen.Lines = "unseen", "unseen", [2]int{20, 20}
+	c.Expected = append(slices.Clone(c.Expected), unseen)
+	opt := options(asker)
+	opt.Pad = loadPad(t, checkout(t, 400), padTokens)
+	r, err := Run(t.Context(), opt, []Case{c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range r.Cases[0].Chunks {
+		s := ch.Samples[0]
+		if !s.Judge.incomplete() || s.Unjudged != 0 || s.FillerUnjudged == 0 || s.FillerUnjudged == len(s.Filler) {
+			t.Fatalf("%s: judge %+v, %d unjudged, %d of %d filler unjudged; want only a later run's filler",
+				ch.Position, s.Judge, s.Unjudged, s.FillerUnjudged, len(s.Filler))
+		}
+		if got := ch.Rates[0].Critical; *got != (Share{1, 1}) {
+			t.Errorf("%s: critical %s, want the sample counted", ch.Position, got)
+		}
+	}
+	if tt := r.Totals; tt.CriticalCaught != 3 || tt.CriticalExpected != 3 || tt.FillerUnjudged == 0 || tt.Unjudged != 0 {
+		t.Errorf("totals %+v", tt)
+	}
+	if err := r.ErrWrong(); err == nil || !strings.Contains(err.Error(), "missed unseen") {
+		t.Errorf("wrong %v, want the missed entry", err)
+	}
+	if err := r.ErrIncomplete(); err == nil || !strings.Contains(err.Error(), "in filler files unjudged") {
+		t.Errorf("incomplete %v, want the filler named", err)
 	}
 }
 

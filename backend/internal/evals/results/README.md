@@ -31,12 +31,16 @@ One answer is a direction, not a rate. `-samples n` asks n times per chunk, each
 alone still runs once per case. The JSON has every answer in `Samples` and per expected entry in `Rates`:
 
 - `Caught`: answers that caught it, of those the scan gave.
-- `Critical`: answers whose finding the judge rated critical, of those judged completely.
+- `Critical`: answers whose finding the judge rated critical, of those with a verdict on every finding in the case's
+  files.
 - `UnionOfTwo`, from two answers on: over every pair of the chunk's answers, the pairs where either one caught it. What
   scanning each chunk twice would catch, without a call more.
 
 An answer that never came is in no rate and is no miss: the run names it and never exits 0. The totals sum the rates over
 cases and positions. The false criticals are printed per answer.
+
+A padded chunk's findings can take several judge runs. When one fails that held filler findings alone, the answer still
+counts; `FillerUnjudged` has how many filler findings got no verdict, and the run does not exit 0.
 
 ## Scoring
 

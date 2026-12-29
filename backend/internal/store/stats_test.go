@@ -261,7 +261,7 @@ func TestTokenStats(t *testing.T) {
 	}
 }
 
-func TestModelAndRepoCosts(t *testing.T) {
+func TestRepoCosts(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
 	older := statsScan(t, db, "a", "r", ScanCompleted, "", t0.Add(-48*time.Hour))
@@ -288,19 +288,6 @@ func TestModelAndRepoCosts(t *testing.T) {
 	call(statsBefore.Add(-time.Second), "a", "r", &last, "m1", 85, nil)
 	call(t0, "b", "r", &last, "m1", 90, i64(7000))
 
-	models, err := ModelCosts(ctx, db, "a", statsWindow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantModels := []ModelCost{
-		{Profile: "m2", Calls: 3, Tokens: 163, NanoUSD: 805, PricedTokens: 163},
-		{Profile: "m1", Calls: 2, Tokens: 42, NanoUSD: 100, PricedTokens: 11, UnpricedCalls: 1},
-		{Profile: "m3", Calls: 1, Tokens: 51, NanoUSD: 100, PricedTokens: 51},
-		{Profile: "", Calls: 1, UnpricedCalls: 1},
-	}
-	if !slices.Equal(models, wantModels) {
-		t.Errorf("models = %+v, want %+v", models, wantModels)
-	}
 	repos, err := RepoCosts(ctx, db, "a", statsWindow)
 	if err != nil {
 		t.Fatal(err)
@@ -318,15 +305,12 @@ func TestModelAndRepoCosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var byModel, byRepo int64
-	for _, m := range models {
-		byModel += m.NanoUSD
-	}
+	var sum int64
 	for _, r := range repos {
-		byRepo += r.NanoUSD
+		sum += r.NanoUSD
 	}
-	if byModel != total.NanoUSD || byRepo != total.NanoUSD {
-		t.Errorf("sums = %d by model, %d by repo, want the total %d", byModel, byRepo, total.NanoUSD)
+	if sum != total.NanoUSD {
+		t.Errorf("sum by repo = %d, want the total %d", sum, total.NanoUSD)
 	}
 }
 
@@ -468,8 +452,6 @@ func TestStatsOfAnEmptyTeam(t *testing.T) {
 		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0}}, err)
 	tokens, err := TokenStats(ctx, db, "a", statsWindow)
 	check("tokens", tokens, TokenFigures{}, err)
-	models, err := ModelCosts(ctx, db, "a", statsWindow)
-	check("models", models, []ModelCost(nil), err)
 	repos, err := RepoCosts(ctx, db, "a", statsWindow)
 	check("repos", repos, []RepoCost(nil), err)
 	coverage, err := CoverageStats(ctx, db, "a", statsWindow)

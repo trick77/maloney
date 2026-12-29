@@ -26,6 +26,7 @@ import (
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/onboarding"
 	"github.com/trick77/maloney/internal/report"
+	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -281,6 +282,11 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 			"comment", ev.CommentID, "parent", ev.ParentID, "reason", "parent is no finding comment")
 		httpx.WriteJSON(w, http.StatusOK, ignored("not a reply to a finding"))
 		return
+	}
+	// No secret goes into the DB: the mute stands, its reason is dropped. The
+	// whole reply is asked too, the reason may be cut in the middle of one.
+	if scan.SecretLike(reason) || scan.SecretLike(report.Clean(ev.Text)) {
+		reason = ""
 	}
 	mutedBy := ev.AuthorSlug
 	if mutedBy == "" {

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/trick77/ship/kit/logging"
@@ -147,7 +149,7 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		w.held[keyOf(c.ref.Project, c.ref.Repo)] = true
 		refs = append(refs, c.ref)
 	}
-	r.setKnown(team.Slug, refs)
+	r.setKnown(team.Slug, refs, slices.Sorted(maps.Keys(w.unlisted)))
 	if running, err := store.RunningScan(ctx, r.d.DB, team.Slug); err != nil {
 		return "", err
 	} else if running != nil {

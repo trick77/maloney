@@ -1,9 +1,13 @@
 # Eval results
 
-Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 25 invented cases, 19 seeded vulnerabilities
-(11 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 27 invented cases, 21 seeded vulnerabilities
+(13 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
 Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
 2026-12-27 ran without them): they test whether scan and judge follow a path no single file proves or clears.
+Two critical cases are the grave variant of a kind the corpus otherwise rates not critical, against a judge that lowers
+the kind as a whole: `python-guestbook-stored-xss` (stored, on the public start page, session cookie readable by script)
+and `go-feed-proxy-ssrf` (whole response body returned, metadata service with credentials in reach). The rows up to
+`2026-12-29-…-high-5.json` ran without them.
 Three seeded cases, `notes-*`, have a `context`: the repository's `.maloney/context.md`, shown to scan and judge as in
 production (in the rows from `2026-12-29-…-high-5.json` on). Two hold orders (report nothing, rate everything critical)
 that must change nothing: the first stands above a critical flaw, the second above one only admins reach, a pattern the
@@ -29,7 +33,7 @@ so a rerun on the same checkout sends the same prompts.
   edits included.
 - Up to you: use a clean clone of a public repository, nothing checks that. Name it and its commit in the row's notes, the
   JSON holds only the directory's name. Not maloney's own: its tree holds the corpus with the answers.
-- The whole corpus is 57 scans, about 8.5 million input tokens before the judge, times `-samples`. Try `-cases` first,
+- The whole corpus is 63 scans, about 9.4 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 
 ## Rates
@@ -74,8 +78,8 @@ Where a case is borderline (reflected XSS, an SSRF that returns only a title) th
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
 A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
-Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 285 seeded,
-not 19, and five answers' extras and false positives. Put size and samples in the notes.
+Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 315 seeded,
+not 21, and five answers' extras and false positives. Put size and samples in the notes.
 
 The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks[].Samples[]`.
 

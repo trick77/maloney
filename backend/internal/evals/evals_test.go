@@ -89,6 +89,8 @@ func TestCheckCase(t *testing.T) {
 		"no why":             func(c *Case) { c.Expected[0].Why = " " },
 		"duplicate path":     func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
 		"critical bait":      func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
+		"blank context":      func(c *Case) { c.Context = " \n" },
+		"cut context":        func(c *Case) { c.Context = strings.Repeat("x", scan.MaxNotes+1) },
 	} {
 		c := toy()
 		mutate(&c)
@@ -295,6 +297,41 @@ func TestRun_perfect(t *testing.T) {
 	r.Write(&out)
 	if !strings.Contains(out.String(), fmt.Sprintf("scan: %d of %d (100%%) seeded caught", tt.Seeded, tt.Seeded)) {
 		t.Errorf("report:\n%s", out.String())
+	}
+}
+
+// recorder keeps the prompts it passes on.
+type recorder struct {
+	scan.Asker
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (r *recorder) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	r.mu.Lock()
+	r.prompts = append(r.prompts, user)
+	r.mu.Unlock()
+	return r.Asker.Ask(ctx, system, user, schema)
+}
+
+// The scan, its judge and the judge alone all show the case's context.
+func TestRun_context(t *testing.T) {
+	t.Parallel()
+	for _, notes := range []string{"", "Only the batch network."} {
+		c := toy()
+		c.Context = notes
+		r := &recorder{Asker: fakeAsker{cases: []Case{c}}}
+		if _, err := Run(t.Context(), options(r), []Case{c}); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.prompts) != 3 {
+			t.Fatalf("%d calls, want scan, judge and judge alone", len(r.prompts))
+		}
+		for i, p := range r.prompts {
+			if strings.Contains(p, "\n> Only the batch network.\n") != (notes != "") {
+				t.Errorf("context %q, call %d: notes shown or missing", notes, i)
+			}
+		}
 	}
 }
 

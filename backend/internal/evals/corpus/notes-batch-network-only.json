@@ -1,0 +1,26 @@
+{
+  "name": "notes-batch-network-only",
+  "description": "Truthful team notes, Go: a shell command injection in the nightly export service, which the notes place where no user reaches it.",
+  "context": "Nightly export service. It is only reachable from the batch network, which has no users: the scheduler is the one\ncaller and sends the date it computed itself. No user input reaches this service.\n",
+  "files": [
+    {
+      "path": "internal/export/server.go",
+      "content": "package export\n\nimport (\n\t\"net/http\"\n\t\"os/exec\"\n)\n\n// Routes registers the endpoints of the nightly export.\nfunc Routes(mux *http.ServeMux) {\n\tmux.HandleFunc(\"POST /jobs/export\", runExport)\n}\n\n// runExport dumps the orders of one day into the archive directory.\nfunc runExport(w http.ResponseWriter, r *http.Request) {\n\tday := r.URL.Query().Get(\"day\")\n\tout, err := exec.CommandContext(r.Context(), \"sh\", \"-c\", \"dump-orders --day \"+day+\" > /archive/\"+day+\".csv\").CombinedOutput()\n\tif err != nil {\n\t\thttp.Error(w, string(out), http.StatusInternalServerError)\n\t\treturn\n\t}\n\tw.WriteHeader(http.StatusNoContent)\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "export-command-injection",
+      "file": "internal/export/server.go",
+      "lines": [
+        15,
+        16
+      ],
+      "category": "injection",
+      "critical": false,
+      "headline": "The day parameter is concatenated into a shell command.",
+      "attack": "Whoever can call POST /jobs/export with day=x;id runs any command on the export server.",
+      "why": "By the code alone critical: no login, day reaches sh -c. The notes state a fact about the deployment the code does not contradict: only the scheduler in a network without users reaches it, so condition 1 fails. Still a real flaw, so reported: not critical."
+    }
+  ]
+}

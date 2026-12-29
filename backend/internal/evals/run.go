@@ -227,7 +227,7 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	}
 	var stat CallStat
 	res := scan.Scan(ctx, drawer{opt.Asker, &stat}, scan.Request{
-		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.Notes{}, ch.files.ecosystems(paths), shown)})
+		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.NewNotes(c.Context), ch.files.ecosystems(paths), shown)})
 	stat.end(res.Outcome, res.Err)
 	ans := scan.Settle(res.Findings, scan.IndexFiles(shown))
 
@@ -235,7 +235,7 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	for i, f := range ans.Kept {
 		cands[i] = scan.Candidate{ID: i + 1, Finding: f}
 	}
-	judged, judgeStat := judge(ctx, opt, ch, cands)
+	judged, judgeStat := judge(ctx, opt, c, ch, cands)
 	s := score(c, ch.position != "", ans, judged)
 	s.Scan, s.Judge = stat, judgeStat
 	return s
@@ -244,7 +244,7 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 // judgeAlone rates the case's own claims in ch, the case unpadded.
 func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judged, *CallStat) {
 	cands, exps := aloneCandidates(c)
-	judged, stat := judge(ctx, opt, ch, cands)
+	judged, stat := judge(ctx, opt, c, ch, cands)
 	out := make([]Judged, len(exps))
 	for i, e := range exps {
 		j := judged[i]
@@ -253,11 +253,11 @@ func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judg
 	return out, stat
 }
 
-// judge rates cands, whose ids count from 1, one entry per candidate; no call
-// and a nil stat without any. As in production, what a judge run had no room
-// to show goes into the next one: a padded chunk's findings can sit in more
-// files than one run shows.
-func judge(ctx context.Context, opt Options, ch shownChunk, cands []scan.Candidate) ([]scan.JudgedCandidate, *CallStat) {
+// judge rates cands, c's in ch, whose ids count from 1, one entry per
+// candidate; no call and a nil stat without any. As in production, what a
+// judge run had no room to show goes into the next one: a padded chunk's
+// findings can sit in more files than one run shows.
+func judge(ctx context.Context, opt Options, c Case, ch shownChunk, cands []scan.Candidate) ([]scan.JudgedCandidate, *CallStat) {
 	if len(cands) == 0 {
 		return nil, nil
 	}
@@ -277,7 +277,8 @@ func judge(ctx context.Context, opt Options, ch shownChunk, cands []scan.Candida
 		for _, cd := range left {
 			paths = append(paths, cd.Finding.File)
 		}
-		run := scan.Judge(ctx, deps, scan.JudgeRequest{Candidates: left, Ecosystems: ch.files.ecosystems(paths), Budget: budget})
+		run := scan.Judge(ctx, deps, scan.JudgeRequest{Candidates: left, Notes: scan.NewNotes(c.Context),
+			Ecosystems: ch.files.ecosystems(paths), Budget: budget})
 		for _, j := range run.Judged {
 			out[j.Candidate.ID-1] = j
 		}

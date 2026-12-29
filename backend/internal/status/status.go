@@ -479,8 +479,23 @@ func nextDay(s config.Scan, now time.Time) cell {
 
 func sameDay(a, b time.Time) bool { return a.Format(time.DateOnly) == b.Format(time.DateOnly) }
 
-// criticalLede says how many critical findings are open and where they wait.
+// criticalLede says how many critical findings are open and where they wait,
+// and how many the count leaves out with their repositories: a repository is
+// off the list as well when the team's token lost sight of it.
 func criticalLede(f store.OpenCriticalFigures) []span {
+	if f.LeftOut == 0 {
+		return heldLede(f)
+	}
+	rest := plain(" %s open in %d %s team's latest list.", plural(f.LeftOut, "is", "are"), f.LeftOutRepos,
+		plural(f.LeftOutRepos, "repository that is not in its", "repositories that are not in their"))
+	if f.N == 0 {
+		return []span{plain("No critical finding is open in a listed repository. "), strong("%d", f.LeftOut), rest}
+	}
+	return append(heldLede(f), plain(" "), strong("%d more", f.LeftOut), rest)
+}
+
+// heldLede is criticalLede for the repositories the team holds.
+func heldLede(f store.OpenCriticalFigures) []span {
 	if f.N == 0 {
 		return []span{plain("No critical finding is open.")}
 	}

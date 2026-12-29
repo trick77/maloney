@@ -69,6 +69,26 @@ func TestCriticalInReportPRs(t *testing.T) {
 	wantAll(t, page(t, d, "/findings?team=alpha"), `<span class="bad">2 critical findings</span> wait in 1 report PR.`)
 }
 
+func TestCriticalLede(t *testing.T) {
+	for want, f := range map[string]store.OpenCriticalFigures{
+		"No critical finding is open.":                      {},
+		"2 critical findings wait in 1 report PR.":          {N: 2, InPRs: 2, PRs: 1},
+		"1 critical finding is open, in no open report PR.": {N: 1},
+		"1 critical finding is open, in no open report PR. 3 more are open in 1 repository that is not in its team's latest list.": {N: 1,
+			LeftOut: 3, LeftOutRepos: 1},
+		"No critical finding is open in a listed repository. 1 is open in 1 repository that is not in its team's latest list.": {
+			LeftOut: 1, LeftOutRepos: 1},
+	} {
+		got := ""
+		for _, s := range criticalLede(f) {
+			got += s.Text
+		}
+		if got != want {
+			t.Errorf("%+v: %q, want %q", f, got, want)
+		}
+	}
+}
+
 func TestTodaysRun(t *testing.T) {
 	d, s := statsDeps(t)
 	s.day("alpha", "2026-12-13", t0.Add(-32*time.Hour), store.DayBudgetSpent, t0.Add(-30*time.Hour))

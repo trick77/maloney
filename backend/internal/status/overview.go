@@ -31,9 +31,10 @@ type teamRow struct {
 	Used  string
 	Max   int
 	// Critical is the number of open critical findings, Where the report PRs
-	// they wait in.
+	// they wait in, LeftOut the ones in repositories off the team's list, ""
+	// for none.
 	Critical         int
-	Where            string
+	Where, LeftOut   string
 	Repos, ReposNote string
 	// overrun (Deps.overrun) is for the page's next run, not the row.
 	overrun bool
@@ -56,6 +57,7 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Teams = append(v.Teams, row)
 		open.N, open.InPRs, open.PRs = open.N+critical.N, open.InPRs+critical.InPRs, open.PRs+critical.PRs
+		open.LeftOut, open.LeftOutRepos = open.LeftOut+critical.LeftOut, open.LeftOutRepos+critical.LeftOutRepos
 		if t.SecurityScan {
 			scanning++
 		}
@@ -100,6 +102,14 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 		return teamRow{}, open, err
 	}
 	v.Critical = open.N
+	if n := open.LeftOut; n > 0 {
+		more := ""
+		if open.N > 0 {
+			more = " more"
+		}
+		v.LeftOut = fmt.Sprintf("%d%s in %d %s not in the latest list", n, more, open.LeftOutRepos,
+			plural(open.LeftOutRepos, "repository", "repositories"))
+	}
 	switch open.InPRs {
 	case open.N:
 		v.Where = fmt.Sprintf("in %d report %s", open.PRs, plural(open.PRs, "PR", "PRs"))

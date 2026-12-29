@@ -254,7 +254,8 @@ func TestOpenCritical(t *testing.T) {
 		t.Fatal(err)
 	}
 	count(OpenCriticalFigures{N: 4, InPRs: 2, PRs: 1})
-	for repo, want := range map[string]OpenCriticalFigures{"r": {N: 3, InPRs: 2, PRs: 1}, "other": {N: 1}, "none": {}} {
+	for repo, want := range map[string]OpenCriticalFigures{"r": {N: 3, InPRs: 2, PRs: 1, LeftOut: 1, LeftOutRepos: 1},
+		"other": {N: 1, LeftOut: 3, LeftOutRepos: 1}, "none": {LeftOut: 4, LeftOutRepos: 2}} {
 		if got, err := OpenCritical(ctx, db, "a", only(repo)); err != nil || got != want {
 			t.Errorf("open critical in %s = %+v, %v; want %+v", repo, got, err, want)
 		}

@@ -308,6 +308,9 @@ type OpenCriticalFigures struct {
 	// InPRs those of them posted in a live report PR, PRs how many such PRs
 	// hold them.
 	N, InPRs, PRs int
+	// LeftOut are the ones open in repos the filter leaves out, not in N,
+	// LeftOutRepos how many such repos have any.
+	LeftOut, LeftOutRepos int
 }
 
 // OpenCritical counts the open critical findings in the team's repos of keep
@@ -324,6 +327,8 @@ func OpenCritical(ctx context.Context, q Querier, team string, keep RepoFilter) 
 		}
 		if keep.has(project, repo) {
 			out.N, out.InPRs, out.PRs = out.N+n, out.InPRs+in, out.PRs+prs
+		} else {
+			out.LeftOut, out.LeftOutRepos = out.LeftOut+n, out.LeftOutRepos+1
 		}
 		return nil
 	}, `WITH flaws AS (

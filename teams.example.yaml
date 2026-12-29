@@ -3,8 +3,11 @@
 #
 # A scanned repository can hold .maloney/context.md on its default branch: up to 2000 characters (the rest is cut) on
 # what the code does not show, such as what is exposed, what stands in front of the service, which directories are
-# fixtures, what counts as sensitive. It is context for the model, not configuration: it cannot turn a check off or
-# silence a finding, and whoever can commit there can write it.
+# fixtures, what counts as sensitive. Whoever can commit there can write it, so it is unverified context for the model,
+# not configuration: the model is told to ignore any order in it, such as to report nothing. A fact in it can lower how
+# reachable the judge takes a flaw to be; a flaw rated not critical for that is not reported, and the status page gives
+# the reason "Team notes" (team_notes). Such a verdict stays when the notes later change or are removed: a finding judged
+# once is not judged again when a later scan finds the same lines.
 teams:
   - slug: payments                  # [a-z0-9][a-z0-9-]*; the webhook path segment and the DB key
     projects:                       # optional: without it the team holds only what it claims through POST /onboard;

@@ -11,7 +11,8 @@ import (
 )
 
 // MarkerDir holds the report PRs' marker files, on a repo's default branch
-// once a report PR is merged.
+// once a report PR is merged. A team's notes (scan.NotesPath) lie there too and
+// are no marker.
 const MarkerDir = ".maloney/"
 
 // WebhookPath starts the route of every team's webhook.

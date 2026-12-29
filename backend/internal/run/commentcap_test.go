@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/report"
+	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -205,7 +206,7 @@ func (e *env) closeLivePRAs(project, repo, state string) {
 }
 
 // Merging the full report PR lands its marker file on the default branch:
-// a head that moved only under .maloney/ is no move, and the retry opens the
+// a head that moved only by marker files is no move, and the retry opens the
 // remainder PR the merged one promised; the scan stays unreported.
 func TestRetryAfterMergedReportPR(t *testing.T) {
 	e := newEnv(t, 20)
@@ -254,6 +255,33 @@ func TestRetryHeldMarkerAndCode(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "reason=head_moved") {
 		t.Errorf("logs = %s, want the retry held as head_moved", got)
+	}
+}
+
+// The team notes lie beside the marker files but are none: a head that moved
+// only by them holds the retry, whose PR would report verdicts given under the
+// old notes and keep the rotation off the new head.
+func TestRetryHeldNotesChanged(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePRAs("PRJ", "a", store.PRMerged)
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, scan.NotesPath, "Internal service.\n")
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the old scan = %d, want no remainder PR", got)
+	}
+	if got := logs.String(); !strings.Contains(got, "reason=head_moved") {
+		t.Errorf("logs = %s, want the retry held as head_moved", got)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.ID == old.ID || s.CommitID != repo.head {
+		t.Errorf("last scan = %+v, want a new one at the new head", s)
 	}
 }
 

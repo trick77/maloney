@@ -1,38 +1,32 @@
-{{template "head" .}}
-{{template "period" .}}
-{{range .Teams}}<section class="team" id="team-{{.Slug}}">
-{{template "team" .}}{{with .Stats}}  <div class="blocks">
-    <div class="blk">
-      <div class="h3"><h3>Coverage</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Coverage}}
-        <div>
-          <p class="cap">Scans that did not read every file</p>
-          <ul class="kv">
-{{range .Ended}}            <li{{with .Title}} title="{{.}}"{{end}}><span class="l">{{.Label}}</span><b>{{.Value}}</b></li>
-{{end}}          </ul>
-        </div>
+{{template "head" .}}{{with .Tab}}
+<div class="two blocks">
+  <section>
+    <div class="h2"><h2>Coverage</h2></div>
+    <div class="panel">
+      {{template "tiles" .Coverage}}
+      <div class="pad sep">
+        <p class="cap">Scans that did not read every file</p>
+        <ul class="kv">
+{{range .Ended}}          <li{{with .Title}} title="{{cap .}}"{{end}}><span class="l">{{.Label}}</span><b>{{.Value}}</b></li>
+{{end}}        </ul>
       </div>
     </div>
-
-    <div class="blk">
-      <div class="h3"><h3>Model</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Model}}
-{{if .Outcomes}}        <div>
-          <p class="cap">Calls not ok, count and share of all calls</p>
-          {{template "rank" .Outcomes}}
-        </div>
-{{else if .AllOK}}        <p class="thin">Every call came back ok.</p>
-{{end}}      </div>
-    </div>
-
-    <div class="blk full">
-      <div class="h3"><h3>Forge</h3></div>
-      <div class="panel stat">
-        {{template "tiles" .Forge}}
+  </section>
+  <section>
+    <div class="h2"><h2>Model calls</h2></div>
+    <div class="panel">
+      {{template "tiles" .Model}}
+{{if .Outcomes}}      <div class="pad sep">
+        <p class="cap">Calls not ok, count and share of all calls</p>
+        {{template "rank" .Outcomes}}
       </div>
-    </div>
-  </div>
-{{end}}</section>
+{{else if .AllOK}}      <p class="thin pad sep">Every call came back ok.</p>
+{{end}}    </div>
+  </section>
+</div>
+
+<div class="h2"><h2>Forge</h2><p>Fetches from the server that holds the repositories, and its API.</p></div>
+<div class="panel">
+  {{template "tiles" .Forge}}
+</div>
 {{end}}{{template "foot" .}}

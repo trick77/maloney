@@ -17,7 +17,7 @@ import (
 )
 
 // TestPreview serves the page on a seeded database at STATUS_PREVIEW_ADDR
-// until interrupted, to look at it in a browser:
+// until interrupted, to look at it in a browser; /login is the login page:
 //
 //	STATUS_PREVIEW_ADDR=127.0.0.1:18099 go test ./internal/status -run TestPreview -v -timeout 0
 func TestPreview(t *testing.T) {
@@ -40,7 +40,11 @@ func TestPreview(t *testing.T) {
 		Repos: func(team string) []store.RepoRef {
 			switch team {
 			case "payments":
-				return []store.RepoRef{{Project: "PAY", Repo: "payment-api"}, {Project: "DATA", Repo: "warehouse-monorepo"}}
+				refs := []store.RepoRef{{Project: "DATA", Repo: "warehouse-monorepo"}, {Project: "DATA", Repo: "runbooks"}}
+				for _, repo := range previewRepos {
+					refs = append(refs, store.RepoRef{Project: "PAY", Repo: repo})
+				}
+				return refs
 			case "search":
 				return []store.RepoRef{{Project: "SRCH", Repo: "indexer"}, {Project: "SRCH", Repo: "query-api"},
 					{Project: "SRCH", Repo: "synonyms"}}
@@ -53,18 +57,25 @@ func TestPreview(t *testing.T) {
 		},
 	}
 	seedPreview(t, d, now)
+	mux := http.NewServeMux()
+	mux.Handle("/", Routes(d))
+	mux.Handle("/login", Login(LoginPage{Status: http.StatusOK, TokenPath: "/login", OIDCPath: "/auth/login"}))
 
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	t.Logf("serving http://%s/ until interrupted", addr)
-	if err := httpx.Serve(ctx, httpx.NewServer(addr, Routes(d)), 5*time.Second); err != nil &&
+	if err := httpx.Serve(ctx, httpx.NewServer(addr, mux), 5*time.Second); err != nil &&
 		!errors.Is(err, http.ErrServerClosed) {
 		t.Fatal(err)
 	}
 }
 
-// seedPreview is a full period with a model switch and repos in every state
-// for payments, three thin days for search, nothing for mobile.
+// previewRepos are the repos of payments' project PAY.
+var previewRepos = []string{"payment-api", "card-gateway", "checkout-web", "fraud-rules", "refunds", "ledger"}
+
+// seedPreview is a full period and repos in every state over two projects for
+// payments, three thin days in one project for search, nothing for mobile,
+// whose scanning is off.
 func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s := seeder{t: t, db: d.DB}
 	const team = "payments"
@@ -74,8 +85,8 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	}
 	label := func(back int) string { return dayStart(back).Format(time.DateOnly) }
 	outcomes := []string{"", store.DayBudgetSpent, store.DayRepoLimit, store.DayNothingToScan, store.DayBudgetSpent,
-		store.DayFailed, store.DayBudgetSpent, store.DayCostLimit}
-	repos := []string{"payment-api", "card-gateway", "checkout-web", "fraud-rules", "refunds", "ledger"}
+		store.DayModelFailed, store.DayBudgetSpent, store.DayCostLimit, store.DayInterrupted, store.DayFailed, store.DayForgeFailed}
+	repos := previewRepos
 	spend := func(back int, kind string, round int, cost *int64) {
 		c := callSpec{team: team, project: "PAY", repo: repos[back%len(repos)], day: label(back), kind: kind, round: round,
 			profile: "gpt-5.5", nano: cost, tokens: [5]int64{210_000, 520_000, 60_000, 41_000, 17_000},
@@ -150,6 +161,9 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.findings(api, team, "PAY", "payment-api", store.FindingDroppedValidation, 3)
 	s.findings(api, team, "PAY", "payment-api", store.FindingRepeat, 2)
 	s.pr(team, "PAY", "payment-api", 1287, dayStart(1).Add(82*time.Minute))
+	_, err := d.DB.ExecContext(t.Context(), `UPDATE findings SET scan_pr_id = (SELECT id FROM prs WHERE pr_id = 1287),
+		comment_id = id, reported_at = created_at WHERE scan_id = ? AND status = ?`, api, store.FindingCritical)
+	s.must(err)
 
 	gw := s.ended(team, "PAY", "card-gateway", "51ab0c9e2d7f4410", store.ScanCompleted, "", dayStart(6), dayStart(5).Add(40*time.Minute))
 	s.findings(gw, team, "PAY", "card-gateway", store.FindingJudgedDropped, 4)
@@ -160,15 +174,16 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.pr(team, "PAY", "refunds", 0, dayStart(4).Add(51*time.Minute))
 	cut := s.ended(team, "PAY", "fraud-rules", "3d2c1b0a99887766", store.ScanCompleted, store.EndChunkLimit, dayStart(3),
 		dayStart(2).Add(70*time.Minute))
-	_, err := d.DB.ExecContext(t.Context(), `UPDATE scans SET files_scanned = 12, files_skipped = 2 WHERE id = ?`, cut)
+	_, err = d.DB.ExecContext(t.Context(), `UPDATE scans SET files_scanned = 12, files_skipped = 2 WHERE id = ?`, cut)
 	s.must(err)
 	s.findings(cut, team, "PAY", "fraud-rules", store.FindingNotCritical, 2)
 	s.tooLarge(team, "DATA", "warehouse-monorepo", dayStart(2).Add(5*time.Minute))
 	web := s.running(team, "PAY", "checkout-web", "e7d6c5b4a3928170", 214, 61, 9, dayStart(0), now.Add(-12*time.Minute))
 	s.findings(web, team, "PAY", "checkout-web", store.FindingUnjudged, 3)
 	s.findings(web, team, "PAY", "checkout-web", store.FindingCritical, 1)
+	// Judge calls: the days' budgets are spent already.
 	lastScan := func(repo string, id int64, back int, cost *int64) {
-		s.callAt(dayStart(back), callSpec{team: team, project: "PAY", repo: repo, day: label(back), scan: id, kind: store.CallScan,
+		s.callAt(dayStart(back), callSpec{team: team, project: "PAY", repo: repo, day: label(back), scan: id, kind: store.CallJudge, round: 1,
 			profile: "gpt-5.5", nano: cost, tokens: [5]int64{12_000, 8_000, 0, 2_000, 0}, took: 14 * time.Second})
 	}
 	lastScan("payment-api", api, 1, nano(0.08))
@@ -192,6 +207,9 @@ func seedThin(s seeder, dayStart func(back int) time.Time) {
 		}
 		s.day(team, day, at, outcome, at.Add(time.Hour))
 		for i, kind := range []string{store.CallProfile, store.CallScan, store.CallScan, store.CallJudge} {
+			if back == 0 && i > 0 {
+				continue // still at it
+			}
 			c := callSpec{team: team, project: "SRCH", repo: "indexer", day: day, kind: kind, profile: "mimo-v2.6-pro",
 				nano: nano(0.03 * float64(i+1)), tokens: [5]int64{90_000, 30_000, 0, 9_000, 2_000}, took: time.Duration(5+i) * time.Second}
 			if kind == store.CallJudge {
@@ -203,6 +221,7 @@ func seedThin(s seeder, dayStart func(back int) time.Time) {
 	clone := int64(188) << 20
 	s.fetch(team, "indexer", store.FetchOK, 9*time.Second, &clone, dayStart(2))
 	s.completed(team, "SRCH", "indexer", "", 140, 12, dayStart(1).Add(time.Hour))
+	s.running(team, "SRCH", "query-api", "4be1d0c2a7f39e55", 1210, 540, 12, dayStart(0), dayStart(0).Add(time.Hour))
 	s.reported(team, "SRCH", "indexer", "ssrf", store.FindingCritical, 2, dayStart(1), dayStart(1))
 	s.reported(team, "SRCH", "indexer", "xss", store.FindingJudgedDropped, 5, dayStart(1), time.Time{})
 	s.prRun(team, "SRCH", "indexer", 12, dayStart(1).Add(2*time.Hour))

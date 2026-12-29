@@ -1,0 +1,19 @@
+{{template "head" .}}
+<div class="h2"><h2>Teams</h2>{{if .Teams}}<p>Pick a team for its scans, findings, operations and cost.</p>{{end}}</div>
+<div class="panel scroll">
+{{if .Teams}}  <table class="t cards teams">
+    <thead><tr><th scope="col">Team</th><th scope="col">Scanning</th><th scope="col">Today's run</th><th scope="col" class="num" title="Calls counted against the day's budget (profile, scan)">Budget</th><th scope="col">Critical findings open</th><th scope="col" class="num">Repositories</th></tr></thead>
+    <tbody>
+{{range .Teams}}    <tr>
+      <th scope="row">{{if .Href}}<a class="name" href="{{.Href}}">{{.Slug}}</a>{{else}}<span class="name">{{.Slug}}</span><span class="fault">{{.Reason}}</span>{{end}}</th>
+      <td data-label="Scanning">{{template "pill" .Scanning}}</td>
+      <td data-label="Today's run">{{if eq .Today.Class "na"}}<span class="na">{{.Today.Text}}</span>{{else}}{{template "pill" .Today}}{{end}}</td>
+      <td class="num" data-label="Budget">{{if .Used}}{{.Used}} <span class="of">/ {{.Max}}</span>{{else}}<span class="na">None</span>{{end}}</td>
+      <td data-label="Critical open">{{if .Critical}}<span class="cnt"><span class="crit"><b>{{.Critical}}</b>{{.Where}}</span></span>{{else}}<span class="na">None</span>{{end}}</td>
+      <td class="num" data-label="Repositories">{{if or .Repos .ReposNote}}{{.Repos}}{{with .ReposNote}} <span class="of">{{.}}</span>{{end}}{{else}}<span class="na">None</span>{{end}}</td>
+    </tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No teams are configured. Add one to teams.yaml and restart.</p>
+{{end}}</div>
+{{template "foot" .}}

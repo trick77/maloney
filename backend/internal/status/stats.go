@@ -5,14 +5,10 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/trick77/ship/kit/httpx"
-	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/llm"
@@ -20,7 +16,7 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// The statistics views: per enabled team the store's figures over the last
+// The statistics tabs: the store's figures of one team over the last
 // PeriodDays. A rate, chart or percentile over too few rows is withheld, with
 // the reason in its place.
 
@@ -50,29 +46,9 @@ var (
 	fewReported = fmt.Sprintf("fewer than %d reported findings", minReported)
 	fewCalls    = fmt.Sprintf("fewer than %d calls", minTimed)
 	fewFetches  = fmt.Sprintf("fewer than %d fetches", minFetches)
-	fewScanDays = fmt.Sprintf("fewer than %d scan days", minChartDays)
-	fewDays     = fmt.Sprintf("No chart before %d scan days.", minChartDays)
+	fewScanDays = fmt.Sprintf("fewer than %d daily runs", minChartDays)
+	fewDays     = fmt.Sprintf("No chart before %d daily runs.", minChartDays)
 )
-
-// ListRate is a model's list rate, each lane in nano USD per million tokens.
-type ListRate struct {
-	Input, CacheRead, CacheWrite, Output int64
-}
-
-// vendorRates is the default Deps.Rates: llmwire's embedded price table. A
-// profile that does not price all four lanes has no rate.
-func vendorRates(profile string) (ListRate, bool) {
-	p, err := llmwire.Default().Lookup(profile)
-	if err != nil || p.Cost == nil {
-		return ListRate{}, false
-	}
-	c := p.Cost
-	if c.Input == nil || c.CacheRead == nil || c.CacheWrite == nil || c.Output == nil {
-		return ListRate{}, false
-	}
-	return ListRate{Input: int64(*c.Input), CacheRead: int64(*c.CacheRead), CacheWrite: int64(*c.CacheWrite),
-		Output: int64(*c.Output)}, true
-}
 
 // period is the statistics window at now: the local midnight PeriodDays-1
 // days ago (time.Date, so a DST change moves no midnight).
@@ -82,21 +58,12 @@ func period(now time.Time) store.StatsWindow {
 	return store.StatsWindow{Since: since, SinceDay: since.Format(time.DateOnly)}
 }
 
+// periodText is the window at now in a sentence.
+func periodText(now time.Time) string {
+	return fmt.Sprintf("the last %d days, %s to %s", PeriodDays, period(now).Since.Format("Jan 2"), now.Format("Jan 2"))
+}
+
 // --- view model ---------------------------------------------------------------
-
-// statsView is a statistics tab; T is its figures of one team.
-type statsView[T any] struct {
-	frame
-	Period cell
-	Teams  []statsTeam[T]
-}
-
-// statsTeam is a team's section: the head as teamView has it, the figures.
-type statsTeam[T any] struct {
-	Slug, Model, Language string
-	Scanning, Disabled    bool
-	Stats                 T
-}
 
 // tile is one figure; NA is a withheld one, Note then says why. Meter is the
 // width of its ratio bar, "" for none.
@@ -155,8 +122,10 @@ type costStats struct {
 	// endpoint reported without lanes, "" for none.
 	Reasoning string
 	Unsplit   string
-	Models    []modelView
-	Repos     []repoCostView
+	// Project is the one project all Repos are in, "" when there are more and
+	// each row names its own.
+	Project, Noun string
+	Repos         []repoCostView
 }
 
 type dayCostView struct {
@@ -178,25 +147,14 @@ type tick struct {
 	Y, Text string
 }
 
-// slot is a day's column; BarY is "" for a day without a bar.
+// slot is a day's column; BarY is "" for a day without a bar. Over: it
+// reached the limit.
 type slot struct {
 	Title      string
 	X, W       string
 	BarX, BarW string
-	BarY       string
-}
-
-type modelView struct {
-	Profile        string
-	Calls, Tokens  string
-	Cost, Unpriced string
-	Effective      string
-	List           []rateView
-}
-
-type rateView struct {
-	Label, Text, Title string
-	NA                 bool
+	BarY, BarH string
+	Over       bool
 }
 
 type repoCostView struct {
@@ -215,52 +173,36 @@ type operationsStats struct {
 	Forge    []tile
 }
 
-// statsPage serves one statistics tab: figures reads a team's.
-func statsPage[T any](d Deps, name string, figures func(context.Context, Deps, *config.Team, time.Time) (T, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		now := d.Now()
-		since := period(now)
-		v := statsView[T]{frame: d.frame(name, now),
-			Period: cell{Text: fmt.Sprintf("Last %d days.", PeriodDays), Title: since.SinceDay + " to " + now.Format(time.DateOnly)}}
-		for _, t := range d.Teams {
-			f, err := figures(r.Context(), d, t, now)
-			if err != nil {
-				httpx.ServerError(w, r, err, "status unavailable")
-				return
-			}
-			v.Teams = append(v.Teams, statsTeam[T]{Slug: t.Slug, Model: t.Model, Language: language(t.Language),
-				Scanning: t.SecurityScan, Stats: f})
-		}
-		render(w, r, name+".html", v)
-	}
-}
-
 // --- findings -----------------------------------------------------------------
 
-func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (findingsStats, error) {
+func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (findingsStats, []span, error) {
 	w := period(now)
 	f, err := store.FindingStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return findingsStats{}, err
+		return findingsStats{}, nil, err
 	}
 	p, err := store.PRStats(ctx, d.DB, t.Slug, w, now)
 	if err != nil {
-		return findingsStats{}, err
+		return findingsStats{}, nil, err
 	}
 	l, err := store.LifecycleStats(ctx, d.DB, t.Slug, w, now)
 	if err != nil {
-		return findingsStats{}, err
+		return findingsStats{}, nil, err
+	}
+	open, err := store.OpenCritical(ctx, d.DB, t.Slug)
+	if err != nil {
+		return findingsStats{}, nil, err
 	}
 	list, err := listOf(ctx, d, t, now)
 	if err != nil {
-		return findingsStats{}, err
+		return findingsStats{}, nil, err
 	}
 	v := findingsStats{List: list}
 	v.funnel(f)
 	v.critical(f)
 	v.reportPRs(p, now)
 	v.lifecycle(l)
-	return v, nil
+	return v, append(criticalLede(open), plain(" The figures cover %s.", periodText(now))), nil
 }
 
 // lifecycle is what is open now, by age, and what was fixed in the period.
@@ -278,7 +220,7 @@ func (v *findingsStats) lifecycle(l store.LifecycleFigures) {
 		label := fmt.Sprintf("%d to %d days", from, to)
 		switch {
 		case b.From == 0:
-			label = fmt.Sprintf("under %d days", to)
+			label = fmt.Sprintf("Under %d days", to)
 		case b.To == 0:
 			label = fmt.Sprintf("%d days and more", from)
 		}
@@ -317,7 +259,7 @@ func (v *findingsStats) funnel(f store.FindingFigures) {
 	v.Funnel = []tile{{Label: "Findings created", Title: "every finding the model raised", Value: strconv.Itoa(total)}, muted}
 	for _, s := range statusCounts {
 		n := f.ByStatus[s.status]
-		v.Statuses = append(v.Statuses, bar{Label: s.label, Title: s.title, Value: strconv.Itoa(n), Width: width(n, most)})
+		v.Statuses = append(v.Statuses, bar{Label: capital(s.label), Title: s.title, Value: strconv.Itoa(n), Width: width(n, most)})
 	}
 }
 
@@ -336,7 +278,7 @@ func (v *findingsStats) critical(f store.FindingFigures) {
 			continue
 		}
 		// The column is free text: only the scan's own ids are printed.
-		b := bar{Label: "unknown", Value: strconv.Itoa(c.N), Width: width(c.N, f.Categories[0].N)}
+		b := bar{Label: "Unknown", Value: strconv.Itoa(c.N), Width: width(c.N, f.Categories[0].N)}
 		if slices.Contains(scan.Categories, c.Category) {
 			b.Label, b.Code = c.Category, true
 		}
@@ -374,29 +316,25 @@ func (v *findingsStats) reportPRs(p store.PRFigures, now time.Time) {
 
 // --- cost ---------------------------------------------------------------------
 
-func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costStats, error) {
+func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costStats, []span, error) {
 	w := period(now)
 	c, err := store.CostStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return costStats{}, err
+		return costStats{}, nil, err
 	}
 	f, err := store.FindingStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return costStats{}, err
+		return costStats{}, nil, err
 	}
 	tokens, err := store.TokenStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return costStats{}, err
-	}
-	models, err := store.ModelCosts(ctx, d.DB, t.Slug, w)
-	if err != nil {
-		return costStats{}, err
+		return costStats{}, nil, err
 	}
 	repos, err := store.RepoCosts(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return costStats{}, err
+		return costStats{}, nil, err
 	}
-	var v costStats
+	v := costStats{Noun: t.Forge.ProjectNoun()}
 	v.cost(c, f)
 	for _, day := range c.Days {
 		text, unpriced := priced(day.NanoUSD, day.Calls, day.UnpricedCalls)
@@ -408,17 +346,42 @@ func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costSta
 		v.NoChart = fewDays
 	}
 	v.tokens(tokens)
-	rates := d.Rates
-	if rates == nil {
-		rates = vendorRates
-	}
-	for _, m := range models {
-		v.Models = append(v.Models, modelRow(m, rates))
-	}
+	projects := map[string]bool{}
 	for _, r := range repos {
 		v.Repos = append(v.Repos, repoCostRow(r, c.NanoUSD))
+		projects[repoKey(r.Project, "").Project] = true
 	}
-	return v, nil
+	if len(projects) == 1 {
+		v.Project = repos[0].Project
+	}
+	return v, v.lede(c, d.Scan.MaxNanoUSDPerDay, now), nil
+}
+
+// lede is the period's cost in a sentence: the total, the average day, the
+// days that reached the limit as it is now.
+func (v *costStats) lede(c store.CostFigures, limit int64, now time.Time) []span {
+	total, average := v.Cost[0], v.Cost[1]
+	if total.NA {
+		return []span{plain("No priced model call in %s.", periodText(now))}
+	}
+	out := []span{strong("%s", total.Value), plain(" in %s", periodText(now))}
+	if c.UnpricedCalls > 0 {
+		out = append([]span{plain("At least ")}, out...)
+	}
+	if !average.NA {
+		out = append(out, plain(": "), strong("%s", average.Value), plain(" on an average day"))
+	}
+	out = append(out, plain("."))
+	reached := 0
+	for _, day := range c.Days {
+		if limit > 0 && day.NanoUSD >= limit {
+			reached++
+		}
+	}
+	if reached > 0 {
+		out = append(out, plain(" %s %s reached the %s limit.", capital(words(reached)), plural(reached, "day", "days"), usd(limit)))
+	}
+	return out
 }
 
 func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
@@ -458,13 +421,13 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 			fmt.Sprintf("%d %s", c.CompletedScans, plural(c.CompletedScans, "scan", "scans")))
 	}
 	average, highest := dayTiles(c.Days)
-	v.Cost = append(v.Cost, per, scans, average, highest)
+	v.Cost = append(v.Cost, average, highest, per, scans)
 
 	v.Kinds = splitOf("Cost by call kind", func(n int64, _ int) string { return usd(n) }, []part{
-		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
-			unpriced: c.UnpricedByKind[store.CallProfile]},
 		{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
 		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge], unpriced: c.UnpricedByKind[store.CallJudge]},
+		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
+			unpriced: c.UnpricedByKind[store.CallProfile]},
 	})
 }
 
@@ -472,8 +435,8 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 // equal days the earliest is the highest. A day without a priced call counts
 // for the average, never as the highest.
 func dayTiles(days []store.DayCost) (average, highest tile) {
-	average = tile{Label: "Average day", Title: "cost of the scan days in the period / scan days"}
-	highest = tile{Label: "Highest day", Title: "the scan day in the period that cost most"}
+	average = tile{Label: "Average day", Title: "cost of the daily runs in the period / daily runs"}
+	highest = tile{Label: "Highest day", Title: "the daily run in the period that cost most"}
 	if len(days) < minChartDays {
 		return average.withheld(fewScanDays), highest.withheld(fewScanDays)
 	}
@@ -491,8 +454,8 @@ func dayTiles(days []store.DayCost) (average, highest tile) {
 		return average.withheld(noPriced), highest.withheld(noPriced)
 	}
 	average.Value = usd(sum / int64(len(days)))
-	average.Note = notes(unpricedNote(unpriced), fmt.Sprintf("%d scan days", len(days)))
-	highest.Value, highest.Note = usd(top.NanoUSD), "on "+shortDay(top.Day)
+	average.Note = notes(unpricedNote(unpriced), fmt.Sprintf("%d daily runs", len(days)))
+	highest.Value, highest.Note = usd(top.NanoUSD), "On "+shortDay(top.Day)
 	return average, highest
 }
 
@@ -511,8 +474,8 @@ func (v *costStats) tokens(t store.TokenFigures) {
 	}
 	v.Tokens = []tile{eff, {Label: "Tokens", Title: "input and output", Value: count(t.Input + t.Output)}, hit}
 	v.Lanes = splitOf("Tokens by lane", func(n int64, _ int) string { return count(n) }, []part{
-		{label: "input, uncached", title: "input tokens billed at the full input rate", n: t.InputUncached},
 		{label: "cache read", title: "input tokens served from the cache", n: t.CacheRead},
+		{label: "input, uncached", title: "input tokens billed at the full input rate", n: t.InputUncached},
 		{label: "cache write", title: "input tokens written to the cache", n: t.CacheWrite},
 		{label: "output", title: "output tokens, reasoning included", n: t.Output},
 	})
@@ -520,29 +483,6 @@ func (v *costStats) tokens(t store.TokenFigures) {
 	if n := t.Input - t.InputUncached - t.CacheRead - t.CacheWrite; n > 0 {
 		v.Unsplit = count(n)
 	}
-}
-
-func modelRow(m store.ModelCost, rates func(string) (ListRate, bool)) modelView {
-	v := modelView{Profile: m.Profile, Calls: strconv.Itoa(m.Calls), Tokens: count(m.Tokens), Effective: dash}
-	v.Cost, v.Unpriced = priced(m.NanoUSD, m.Calls, m.UnpricedCalls)
-	if m.PricedTokens > 0 {
-		v.Effective = effective(m.NanoUSD, m.PricedTokens)
-	}
-	r, ok := rates(m.Profile)
-	if m.Profile == "" {
-		v.Profile, ok = "unknown", false
-	}
-	for _, lane := range []struct {
-		label string
-		nano  int64
-	}{{"input", r.Input}, {"cache read", r.CacheRead}, {"cache write", r.CacheWrite}, {"output", r.Output}} {
-		c := rateView{Label: "list rate, " + lane.label, Text: dash, Title: "no list rate known for this model", NA: true}
-		if ok {
-			c.Text, c.Title, c.NA = rate(lane.nano), "the vendor's published pay-as-you-go rate; the gateway may bill differently", false
-		}
-		v.List = append(v.List, c)
-	}
-	return v
 }
 
 func repoCostRow(r store.RepoCost, total int64) repoCostView {
@@ -569,32 +509,38 @@ func chart(days []store.DayCost, since time.Time, limit int64) *chartView {
 		by[d.Day] = d
 		top = max(top, d.NanoUSD)
 	}
-	// A fifth of headroom: the limit's label stands above its line.
-	full := float64(max(top, 1)) * 1.2
-	y := func(nano int64) string { return attr(100 - 100*float64(nano)/full) }
+	full := float64(max(top, 1))
+	height := func(nano int64) float64 { return 100 * float64(nano) / full }
+	y := func(nano int64) string { return attr(100 - height(nano)) }
 
 	date := func(i int) string { return since.AddDate(0, 0, i).Format(time.DateOnly) }
 	v := &chartView{First: shortDay(date(0)), Middle: shortDay(date(PeriodDays / 2)), Last: shortDay(date(PeriodDays - 1))}
-	v.Aria = "Cost per scan day, " + date(0) + " to " + date(PeriodDays-1) + "; figures in the list below"
+	v.Aria = "Cost per daily run, " + shortDay(date(0)) + " to " + shortDay(date(PeriodDays-1)) + "; figures in the list below"
+	// The limit heads the plot, and halves of it are the ticks, unless a day
+	// went over it.
 	step := tickStep(top)
+	if top == limit && limit >= 2 {
+		step = limit / 2
+	}
 	for n := int64(0); n <= top; n += step {
 		v.Ticks = append(v.Ticks, tick{Y: y(n), Text: strings.TrimSuffix(usd(n), ".00")})
 	}
-	const slotWidth, barShare = 100.0 / PeriodDays, 0.72
+	const slotWidth, barShare = 100.0 / PeriodDays, 0.86
 	for i := range PeriodDays {
 		x := float64(i) * slotWidth
-		s := slot{X: attr(x), W: attr(slotWidth), Title: shortDay(date(i)) + " no scan day"}
+		s := slot{X: attr(x), W: attr(slotWidth), Title: shortDay(date(i)) + " no run"}
 		if d, ok := by[date(i)]; ok {
 			text, unpriced := priced(d.NanoUSD, d.Calls, d.UnpricedCalls)
 			s.Title = strings.TrimSpace(shortDay(d.Day) + " " + text + " " + unpriced)
 			if d.NanoUSD > 0 {
 				s.BarX, s.BarW, s.BarY = attr(x+slotWidth*(1-barShare)/2), attr(slotWidth*barShare), y(d.NanoUSD)
+				s.BarH, s.Over = attr(height(d.NanoUSD)), limit > 0 && d.NanoUSD >= limit
 			}
 		}
 		v.Slots = append(v.Slots, s)
 	}
 	if limit > 0 {
-		v.LimitY, v.Limit = y(limit), "limit "+usd(limit)
+		v.LimitY, v.Limit = y(limit), usd(limit)+" per day"
 	}
 	return v
 }
@@ -613,46 +559,46 @@ func tickStep(top int64) int64 {
 
 // --- operations ---------------------------------------------------------------
 
-func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (operationsStats, error) {
+func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (operationsStats, []span, error) {
 	w := period(now)
 	c, err := store.CoverageStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return operationsStats{}, err
+		return operationsStats{}, nil, err
 	}
-	scanned, err := store.RepoStatuses(ctx, d.DB, t.Slug)
+	repos, listed, err := d.repos(ctx, t)
 	if err != nil {
-		return operationsStats{}, err
+		return operationsStats{}, nil, err
 	}
 	calls, err := store.CallStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return operationsStats{}, err
+		return operationsStats{}, nil, err
 	}
 	forge, err := store.ForgeStats(ctx, d.DB, t.Slug, w)
 	if err != nil {
-		return operationsStats{}, err
+		return operationsStats{}, nil, err
 	}
-	known := knownRepos{listed: true, through: map[store.RepoRef]bool{}}
-	for _, rs := range scanned {
-		st := rs.LastScan.Status
-		known.through[repoKey(rs.Project, rs.Repo)] = st == store.ScanTooLarge || st == store.ScanAbandoned
+	known := knownRepos{listed: listed, through: map[store.RepoRef]bool{}}
+	for _, r := range repos {
+		through := false
+		if r.Status != nil {
+			st := r.Status.LastScan.Status
+			through = st == store.ScanTooLarge || st == store.ScanAbandoned
+		}
+		known.through[repoKey(r.Project, r.Repo)] = through
 	}
 	for _, ref := range c.EverCompleted {
 		known.through[repoKey(ref.Project, ref.Repo)] = true
-	}
-	if d.Repos != nil {
-		refs := d.Repos(t.Slug)
-		known.listed = refs != nil
-		for _, ref := range refs {
-			if k := repoKey(ref.Project, ref.Repo); !known.through[k] {
-				known.through[k] = false
-			}
-		}
 	}
 	var v operationsStats
 	v.coverage(c, known)
 	v.model(calls)
 	v.forge(forge)
-	return v, nil
+	lede := []span{plain("No model call in %s.", periodText(now))}
+	if calls.Calls > 0 {
+		lede = []span{strong("%s of %s", thousands(calls.ByOutcome[llm.OutcomeOK.String()]), thousands(calls.Calls)),
+			plain(" model calls came back ok in %s.", periodText(now))}
+	}
+	return v, lede, nil
 }
 
 // knownRepos are a team's repos, scanned or listed. through says that the
@@ -673,7 +619,7 @@ func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 	switch n := len(known.through); {
 	case !known.listed:
 		repos.Title = "with a scan completed in the period"
-		repos.Value, repos.Note = strconv.Itoa(len(done)), noList
+		repos.Value, repos.Note = strconv.Itoa(len(done)), capital(noList)
 	case n > 0:
 		repos.Value, repos.Of = strconv.Itoa(len(done)), fmt.Sprintf(" of %d", n)
 		repos.Meter = attr(100 * float64(len(done)) / float64(n))
@@ -700,15 +646,15 @@ func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 	skipped := tile{Label: "Files skipped", Title: "of the files of the scans ended in the period"}
 	if c.FilesTotal > 0 {
 		skipped.Value = percent(c.FilesSkipped, c.FilesTotal)
-		skipped.Note = fmt.Sprintf("%d of %d files", c.FilesSkipped, c.FilesTotal)
+		skipped.Note = fmt.Sprintf("%s of %s files", thousands(int(c.FilesSkipped)), thousands(int(c.FilesTotal)))
 	} else {
 		skipped = skipped.withheld("no files in ended scans")
 	}
 	v.Coverage = []tile{repos, round, skipped}
 	v.Ended = []bar{
-		{Label: "too large", Title: "over the clone size limit", Value: strconv.Itoa(c.TooLarge)},
-		{Label: "abandoned", Title: "given up: head moved, too many failures, repository or branch gone", Value: strconv.Itoa(c.Abandoned)},
-		{Label: "chunk limit", Title: "completed at the chunk limit, files left unread", Value: strconv.Itoa(c.ChunkLimit)},
+		{Label: "Too large", Title: "over the clone size limit", Value: strconv.Itoa(c.TooLarge)},
+		{Label: "Abandoned", Title: "given up: head moved, too many failures, repository or branch gone", Value: strconv.Itoa(c.Abandoned)},
+		{Label: "Chunk limit", Title: "completed at the chunk limit, files left unread", Value: strconv.Itoa(c.ChunkLimit)},
 	}
 }
 
@@ -760,7 +706,7 @@ func (v *operationsStats) model(c store.CallFigures) {
 	slices.SortStableFunc(failed, func(a, b part) int { return cmp.Compare(b.n, a.n) })
 	for _, p := range failed {
 		if p.n > 0 {
-			v.Outcomes = append(v.Outcomes, bar{Label: p.label, Title: p.title, Value: strconv.FormatInt(p.n, 10),
+			v.Outcomes = append(v.Outcomes, bar{Label: capital(p.label), Title: p.title, Value: strconv.FormatInt(p.n, 10),
 				Share: percent(p.n, int64(c.Calls)), Width: width(p.n, failed[0].n)})
 		}
 	}
@@ -802,7 +748,7 @@ func (v *operationsStats) forge(f store.ForgeFigures) {
 
 // withheld is the tile without its figure, reason in its place.
 func (t tile) withheld(reason string) tile {
-	return tile{Label: t.Label, Title: t.Title, Value: dash, Note: reason, NA: true}
+	return tile{Label: t.Label, Title: t.Title, Value: dash, Note: capital(reason), NA: true}
 }
 
 // part is a part of a whole before it is laid out; unpriced are the calls a
@@ -824,7 +770,7 @@ func splitOf(what string, text func(int64, int) string, parts []part) split {
 	var v split
 	said := make([]string, 0, len(parts))
 	for i, p := range parts {
-		s := segment{Class: "k" + strconv.Itoa(i+1), Label: p.label, Title: p.title, Value: text(p.n, 10),
+		s := segment{Class: "k" + strconv.Itoa(i+1), Label: capital(p.label), Title: p.title, Value: text(p.n, 10),
 			Unpriced: unpricedNote(p.unpriced)}
 		if p.n == 0 && p.unpriced > 0 {
 			s.Value = dash
@@ -835,7 +781,7 @@ func splitOf(what string, text func(int64, int) string, parts []part) split {
 		figure := strings.TrimSpace(p.label + " " + s.Value + " " + s.Unpriced)
 		said = append(said, figure)
 		if p.n > 0 {
-			s.Title, s.Width = figure+", "+s.Share, width(p.n, total)
+			s.Title, s.Width = capital(figure)+", "+s.Share, width(p.n, total)
 			if before > 0 {
 				s.X = width(before, total)
 			}
@@ -863,13 +809,13 @@ func percent[N int | int64](n, whole N) string {
 	p := 100 * float64(n) / float64(whole)
 	switch {
 	case n == 0:
-		return "0\u00a0%"
+		return "0%"
 	case p < 0.05:
-		return "<\u00a00.1\u00a0%"
+		return "<\u00a00.1%"
 	case p < 9.95:
-		return strconv.FormatFloat(p, 'f', 1, 64) + "\u00a0%"
+		return strconv.FormatFloat(p, 'f', 1, 64) + "%"
 	}
-	return strconv.FormatFloat(p, 'f', 0, 64) + "\u00a0%"
+	return strconv.FormatFloat(p, 'f', 0, 64) + "%"
 }
 
 // decimal is a small average: one decimal.
@@ -991,19 +937,4 @@ func medianOf(rounds map[store.RepoRef]time.Duration) *time.Duration {
 	}
 	slices.Sort(all)
 	return &all[(len(all)-1)/2]
-}
-
-// shortDay is a scan day without its year.
-func shortDay(day string) string {
-	if _, md, ok := strings.Cut(day, "-"); ok {
-		return md
-	}
-	return day
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

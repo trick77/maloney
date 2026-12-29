@@ -1,0 +1,53 @@
+{{define "day"}}    <tr><th scope="row" title="{{cap .Claimed}}">{{.Day}}</th><td class="end">{{template "pill" .Outcome}}{{with .Why}}<span class="ex">{{.}}</span>{{end}}</td><td class="num budget">{{.Budget}} <span class="of">of {{.Max}}</span></td><td class="num calls">{{.Calls}}</td><td class="num cost">{{.Cost}}{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</td></tr>
+{{end}}
+
+{{- define "dayhead"}}<thead><tr><th scope="col">Day</th><th scope="col">How the run ended</th><th scope="col" class="num" title="Calls counted against the day's budget (profile, scan)">Budget calls used</th><th scope="col" class="num" title="Every call, judge rounds included">All model calls</th><th scope="col" class="num">Cost</th></tr></thead>{{end}}
+
+{{- template "head" .}}{{with .Tab}}{{if .Cover}}
+<section class="coverage">
+<div class="h2"><h2>Coverage</h2><p>How much of the code the newest scan of each repository has read.</p></div>
+<div class="panel covp">
+  <ul class="covrow">
+{{range .Cover}}    <li>{{template "cov" .}}<span class="nm">{{.Name}}</span><span class="pc">{{.Text}}</span></li>
+{{end}}  </ul>
+  <p class="covsum">{{template "spans" .CoverSum}}</p>
+</div>
+</section>
+{{end}}
+<div class="h2"><h2>Repositories</h2>{{with .RepoHint}}<p>{{template "spans" .}}</p>{{end}}</div>
+<div class="panel scroll">
+{{if .Repos}}  <table class="t repos">
+    <thead><tr><th scope="col">Repository</th><th scope="col">Code read</th><th scope="col">State</th><th scope="col">Last scan</th><th scope="col">Findings</th><th scope="col">Report</th></tr></thead>
+{{range .Repos}}    <tbody>
+{{if .Key}}    <tr class="grp"><th scope="rowgroup"><b>{{.Key}}</b> {{.Count}}</th><td>{{.Read}}</td><td></td><td></td><td>{{template "counts" .Counts}}</td><td></td></tr>
+{{end}}{{range .Repos}}    <tr>
+      <th scope="row"><span class="name">{{.Repo}}</span></th>
+      <td class="read">{{template "cov" .Bar}}<span class="l2">{{.Read}}</span></td>
+      <td class="state">{{template "pill" .State}}{{with .Next}}<span class="l2">{{.}}</span>{{end}}</td>
+      <td class="when">{{if .When.Text}}<span title="{{.When.Title}}">{{.When.Text}}</span><span class="l2 code" title="{{.Branch}}">{{.Commit}}</span>{{else}}<span class="na">None</span>{{end}}</td>
+      <td class="found">{{template "counts" .Counts}}</td>
+      <td class="pr">{{if .PR.URL}}<a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a>{{else if .PR.Text}}<span class="opening">{{.PR.Text}}</span>{{else}}<span class="na">None</span>{{end}}</td>
+    </tr>
+{{end}}    </tbody>
+{{end}}  </table>
+{{else}}  <p class="empty">No repository scanned yet.</p>
+{{end}}</div>
+
+<div class="h2"><h2>Daily runs</h2><p>{{.DaysHint}}</p></div>
+<div class="panel scroll">
+{{if .Days}}  <table class="t days">
+    {{template "dayhead"}}
+    <tbody>
+{{range .Days}}{{template "day" .}}{{end}}    </tbody>
+  </table>
+{{with .Older}}  <details class="older">
+    <summary>Show {{len .}} older {{if eq (len .) 1}}day{{else}}days{{end}}</summary>
+    <table class="t days">
+      {{template "dayhead"}}
+      <tbody>
+{{range .}}{{template "day" .}}{{end}}      </tbody>
+    </table>
+  </details>
+{{end}}{{else}}  <p class="empty">No daily run yet.</p>
+{{end}}</div>
+{{end}}{{template "foot" .}}

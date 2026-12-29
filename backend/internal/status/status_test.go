@@ -71,80 +71,12 @@ func seedAlpha(t *testing.T, db *Deps) {
 	s.running("alpha", "PAY", "web", "deadbeefcafe1234", 40, 10, 2, t0.Add(-2*time.Hour), t0.Add(-25*time.Minute))
 }
 
-func TestPage(t *testing.T) {
-	beta := &config.Team{Slug: "beta", Model: "claude-x", Language: config.DE, Forge: config.Forge{BaseURL: "https://b.example"}}
-	d := deps(t, []*config.Team{alpha(), beta}, map[string]string{
-		"zeta":  "bitbucket.token_env: environment variable ZETA_TOKEN is not set",
-		"gamma": "model: <script>alert(1)</script>",
-	})
-	seedAlpha(t, &d)
-	res, body := get(t, Routes(d), "/")
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d: %s", res.StatusCode, body)
-	}
-	for _, want := range []string{
-		// header
-		"version <b>1.2.3</b>", "Tue 2026-12-15 02:00, in 16h", "3 budget calls, 1 repository and $2.50 per team and day",
-		// team facts, the middot spaced
-		`<h2>alpha</h2>`, `<span class="code">gpt-5.5</span>&ensp;·&ensp;English`, `<span class="pill on">scanning on</span>`,
-		`<h2>beta</h2>`, `German`, `<span class="pill off">scanning off</span>`,
-		// days
-		`<td title="started 2026-12-13 02:00 UTC, finished 2026-12-13 04:00 UTC"><span class="yr">2026-</span>12-13</td>`,
-		`<span class="pill on" title="the day&#39;s calls are used up">budget spent</span>`,
-		`<span class="pill on" title="the day&#39;s repositories were scanned or got a report pull request, calls left over">repo limit</span>`,
-		`<td class="num">2<span class="of"> / 3</span></td><td class="num">3</td><td class="num">$1.75<div class="sub">&#43; 1 unpriced</div></td>`,
-		// today: the running scan's one unpriced call, no cost to show
-		`<span class="pill run">in progress</span></td><td class="num">1<span class="of"> / 3</span></td><td class="num">1</td><td class="num">–<div class="sub">&#43; 1 unpriced</div></td>`,
-		`<span class="pill bad" title="the day ended on an error; the log says which">failed</span></td><td class="num">0<span class="of"> / 3</span></td><td class="num">0</td><td class="num">–</td>`,
-		`<span class="pill bad" title="the day ended on an error; the log says which">failed</span>`,
-		// repos: every state
-		`<span class="pill on">completed</span>`,
-		`<span class="pill bad">abandoned</span>`, `<span class="why">the clone lost the scanned commit and the branch had moved on</span>`,
-		`<span class="pill warn">too large</span>`,
-		`<span class="pill run">running</span><progress value="12" max="40" aria-label="files done">12 of 40</progress><span class="why">12 of 40 files</span>`,
-		`<span class="code" title="main">deadbeefca</span>`, `<span title="2026-12-14 09:35 UTC">25m ago</span>`,
-		`<span title="2026-12-14 07:00 UTC">3h ago</span>`,
-		// counters, muted included, zeros left out
-		`<span class="c crit" title="judged critical"><b>2</b>critical</span>`,
-		`<b>4</b>not critical`, `<b>3</b>invalid`, `<span class="c muted" title="marked a false positive in a report PR"><b>1</b>muted</span>`,
-		// report PR: the link, and an opening one without
-		`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a>`,
-		`<span class="sub">opening</span>`,
-		// empty states of a team with no scan yet
-		"No scan day yet.", "No repository scanned yet.",
-		// disabled teams, sorted, reasons escaped
-		`<h2>gamma</h2><span class="pill bad">disabled</span>`, `model: &lt;script&gt;alert(1)&lt;/script&gt;`,
-		"ZETA_TOKEN is not set",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %s", want)
-		}
-	}
-	if strings.Contains(body, "<script") {
-		t.Error("page carries a script element")
-	}
-	if strings.Index(body, "<h2>gamma</h2>") > strings.Index(body, "<h2>zeta</h2>") ||
-		strings.Index(body, "<h2>beta</h2>") > strings.Index(body, "<h2>gamma</h2>") {
-		t.Error("teams out of order: enabled in config order, then disabled by slug")
-	}
-	// The repo rows of alpha: by project, then slug.
-	order := []string{">monorepo<", ">api<", ">legacy<", ">web<"}
-	for i := 1; i < len(order); i++ {
-		if strings.Index(body, order[i-1]) > strings.Index(body, order[i]) {
-			t.Errorf("%s after %s", order[i-1], order[i])
-		}
-	}
-	if n := strings.Count(body, "<a ") - len(tabs); n != 1 {
-		t.Errorf("%d links beside the tabs, want the one report PR", n)
-	}
-}
-
 func TestPRLinkOnGitHub(t *testing.T) {
 	tm := alpha()
 	tm.Forge = config.Forge{Kind: config.KindGitHub, BaseURL: "https://github.com", Username: "bot"}
 	d := deps(t, []*config.Team{tm}, nil)
 	seedAlpha(t, &d)
-	_, body := get(t, Routes(d), "/")
+	_, body := get(t, Routes(d), "/?team=alpha")
 	if want := `<a href="https://github.com/PAY/api/pull/42" rel="noopener noreferrer">PR #42</a>`; !strings.Contains(body, want) {
 		t.Errorf("page lacks %s", want)
 	}
@@ -159,13 +91,14 @@ func TestPageLeaksNothing(t *testing.T) {
 	// Enough reported ones for the categories to show, none a known id.
 	seeder{t: t, db: d.DB}.reported("alpha", "PAY", "legacy", markCategory, store.FindingCritical, minReported, t0, t0)
 	for _, tab := range []struct{ path, data string }{
-		{"/", "<b>2</b>critical"},
-		{"/findings", `<span class="l">unknown</span>`},
-		{"/cost", tileOf("Total", "$1.75")},
-		{"/operations", tileOf("Repositories scanned", `1<span class="of"> of 4</span>`)},
+		{"/", `<b>12</b>in no report PR`},
+		{"/?team=alpha", "<b>2</b>critical"},
+		{"/findings?team=alpha", `<span class="l">Unknown</span>`},
+		{"/cost?team=alpha", tileOf("Total", "$1.75")},
+		{"/operations?team=alpha", tileOf("Repositories scanned", `1<span class="of"> of 4</span>`)},
 	} {
 		_, body := get(t, Routes(d), tab.path)
-		if tab.path == "/findings" {
+		if strings.HasPrefix(tab.path, "/findings") {
 			figures, list := cutAt(t, body)
 			for _, m := range []string{markRelated, markProfile, markToken, markWebhook, markAPIKey} {
 				if strings.Contains(list, m) {
@@ -203,7 +136,7 @@ func TestPageLeaksNoPastedSecret(t *testing.T) {
 	}
 	h := Routes(deps(t, []*config.Team{alpha()}, disabled))
 	_, body := get(t, h, "/")
-	if !strings.Contains(body, "<h2>pasted</h2>") || !strings.Contains(body, "is not a variable name") {
+	if !strings.Contains(body, `<span class="name">pasted</span>`) || !strings.Contains(body, "is not a variable name") {
 		t.Fatalf("page lacks the disabled team and its reason: %s", body)
 	}
 	for _, path := range tabPaths {
@@ -213,56 +146,18 @@ func TestPageLeaksNoPastedSecret(t *testing.T) {
 	}
 }
 
-// A repo the team holds but never scanned shows as such, once; a scanned
-// one keeps its scan row whatever the spelling Repos gives.
-func TestNotScannedYet(t *testing.T) {
-	d := deps(t, []*config.Team{alpha()}, nil)
-	s := seeder{t: t, db: d.DB}
-	s.day("alpha", "2026-12-11", t0.Add(-80*time.Hour), store.DayInterrupted, t0.Add(-56*time.Hour))
-	s.ended("alpha", "PAY", "api", "a1b2c3d4e5f60718", store.ScanCompleted, "", t0.Add(-31*time.Hour), t0.Add(-3*time.Hour))
-	s.ended("alpha", "OPS", "gone", "0123456789", store.ScanAbandoned, store.EndBranchGone, t0.Add(-4*time.Hour), t0.Add(-4*time.Hour))
-	d.Repos = func(team string) []store.RepoRef {
-		if team != "alpha" {
-			return nil
-		}
-		return []store.RepoRef{{Project: "pay", Repo: "API"}, {Project: "PAY", Repo: "fresh"}, {Project: "PAY", Repo: "fresh"}}
-	}
-	_, body := get(t, Routes(d), "/")
-	if n := strings.Count(body, "not scanned yet"); n != 1 {
-		t.Errorf("not scanned yet shown %d times, want once (PAY/fresh)", n)
-	}
-	if !strings.Contains(body, `<span class="name">fresh</span>`) {
-		t.Error("PAY/fresh missing")
-	}
-	if strings.Count(body, `<span class="name">api</span>`) != 1 || strings.Contains(body, `<span class="name">API</span>`) {
-		t.Error("PAY/api listed again under Repos' spelling")
-	}
-	for _, want := range []string{">interrupted<", "the branch is gone"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-}
-
-func TestNoTeams(t *testing.T) {
-	_, body := get(t, Routes(deps(t, nil, nil)), "/")
-	if !strings.Contains(body, "No teams are configured.") {
-		t.Errorf("no empty state: %s", body)
-	}
-}
-
 var styleRE = regexp.MustCompile(`(?s)<style>(.*?)</style>`)
 
 var prLinkRE = regexp.MustCompile(`<a href="https://bitbucket\.example\.com/[^"]*"`)
 
-// tabPaths are the four views.
-var tabPaths = []string{"/", "/findings", "/cost", "/operations"}
+// tabPaths are alpha's four tabs.
+var tabPaths = []string{"/?team=alpha", "/findings?team=alpha", "/cost?team=alpha", "/operations?team=alpha"}
 
 func TestHeaders(t *testing.T) {
 	d := deps(t, []*config.Team{alpha(), {Slug: "beta", Language: config.DE}}, nil)
 	seedAlpha(t, &d)
 	seedCosts(seeder{t: t, db: d.DB}, "beta")
-	for _, path := range tabPaths {
+	for _, path := range append([]string{"/", "/?team=beta", "/cost?team=beta"}, tabPaths...) {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, Routes(d), path)
 			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPForm, "'self'")
@@ -275,14 +170,15 @@ func TestHeaders(t *testing.T) {
 func TestNoLoginShowsNothing(t *testing.T) {
 	d := deps(t, []*config.Team{alpha()}, map[string]string{"gamma": "model: unknown"})
 	seedAlpha(t, &d)
-	for _, path := range tabPaths {
+	paths := append([]string{"/"}, tabPaths...)
+	for _, path := range paths {
 		if _, body := get(t, Routes(d), path); !strings.Contains(body, "alpha") {
 			t.Fatalf("%s behind the login lacks the team: nothing to hide", path)
 		}
 	}
 	d.User = nil
 	h := Routes(d)
-	for _, path := range tabPaths {
+	for _, path := range append(paths, "/?team=nope", "/cost") {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, h, path)
 			if res.StatusCode != http.StatusForbidden {
@@ -290,12 +186,12 @@ func TestNoLoginShowsNothing(t *testing.T) {
 			}
 			checkHeaders(t, res, body, CSP, "'none'")
 			wantAll(t, body, "<h1>Login required</h1>", `href="icon.svg?v=`+iconVersion,
-				`src="icon.svg?v=`+iconVersion, `url("fonts/`)
+				`<a class="wordmark" href="./">Maloney</a>`, `url("fonts/`)
 			_, main, _ := strings.Cut(body, "</style>")
 			if regexp.MustCompile(`>[^<]*\d[^<]*<`).MatchString(main) {
 				t.Errorf("a figure: %s", main)
 			}
-			for _, not := range []string{"alpha", "gamma", "gpt-5.5", "1.2.3", "PAY", "BACKEND_", "<nav", "<form", "<section", "<table", "<a "} {
+			for _, not := range []string{"alpha", "gamma", "gpt-5.5", "1.2.3", "PAY", "BACKEND_", "<nav", "<form", "<section", "<table", "<img"} {
 				if strings.Contains(main, not) {
 					t.Errorf("the notice carries %q", not)
 				}
@@ -308,15 +204,15 @@ func TestNoLoginShowsNothing(t *testing.T) {
 }
 
 func TestLoggedIn(t *testing.T) {
-	const form = `<form class="logout" method="post" action="/logout"><button>Logout</button></form>`
+	const form = `<form method="post" action="/logout"><button class="signout">Log out</button></form>`
 	d := deps(t, []*config.Team{alpha()}, nil)
 	seedAlpha(t, &d)
 	d.User = func(r *http.Request) string { return r.Header.Get("X-Test-User") }
 	h := Routes(d)
-	for _, path := range tabPaths {
+	for _, path := range append([]string{"/"}, tabPaths...) {
 		for _, c := range []struct{ user, want string }{
-			{"jane@example.com", "<span><b>jane@example.com</b></span>"},
-			{"<script>x</script>", "<span><b>&lt;script&gt;x&lt;/script&gt;</b></span>"},
+			{"jane@example.com", `<span class="user-name" title="jane@example.com">jane@example.com</span>`},
+			{"<script>x</script>", `">&lt;script&gt;x&lt;/script&gt;</span>`},
 			{"", ""},
 		} {
 			t.Run(path+" "+c.user, func(t *testing.T) {
@@ -332,8 +228,8 @@ func TestLoggedIn(t *testing.T) {
 				if !strings.Contains(body, c.want) {
 					t.Errorf("page lacks %s", c.want)
 				}
-				if strings.Contains(body, "<b></b>") {
-					t.Error("an empty name element")
+				if strings.Contains(body, `class="user-name"`) != (c.user != "") {
+					t.Error("a name element without a name, or none with one")
 				}
 			})
 		}
@@ -370,18 +266,18 @@ func TestLogin(t *testing.T) {
 			if rec.Code != c.page.Status {
 				t.Errorf("status = %d, want %d", rec.Code, c.page.Status)
 			}
-			policy, up := CSPForm, ""
+			policy, up, home := CSPForm, "", "./"
 			if c.page.Nested {
-				policy, up = CSPFormNested, "../"
+				policy, up, home = CSPFormNested, "../", "../"
 			}
 			checkHeaders(t, rec.Result(), body, policy, "'self'")
 			wantAll(t, body, append(c.want, "<h1>Login</h1>", `href="`+up+`icon.svg?v=`+iconVersion,
-				`src="`+up+`icon.svg?v=`+iconVersion)...)
+				`<a class="wordmark" href="`+home+`">Maloney</a>`)...)
 			fonts := strings.Count(body, `url("`+up+`fonts/`)
 			if fonts != len(fontFiles) || strings.Count(body, "url(") != fonts {
 				t.Errorf("%d font URLs under %sfonts/, want all %d", fonts, up, len(fontFiles))
 			}
-			for _, not := range append(c.not, "<nav", `class="meta"`) {
+			for _, not := range append(c.not, "<nav", `class="user"`) {
 				if strings.Contains(body, not) {
 					t.Errorf("the page carries %s", not)
 				}
@@ -476,14 +372,34 @@ func TestNextDay(t *testing.T) {
 	s := config.Scan{DayStartHour: 2, DayStartMinute: 30}
 	for _, c := range []struct {
 		now  time.Time
-		want string
+		want cell
 	}{
-		{time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC), "Mon 2026-12-14 02:30, in 1h 30m"},
-		{time.Date(2026, 12, 14, 2, 30, 0, 0, time.UTC), "Tue 2026-12-15 02:30, in 24h"},
-		{time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC), "Fri 2027-01-01 02:30, in 3h 30m"},
+		{time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC), cell{Text: "today, 02:30", Title: "in 1h 30m, 2026-12-14 02:30 UTC"}},
+		{time.Date(2026, 12, 14, 2, 30, 0, 0, time.UTC), cell{Text: "tomorrow, 02:30", Title: "in 24h, 2026-12-15 02:30 UTC"}},
+		{time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC), cell{Text: "tomorrow, 02:30", Title: "in 3h 30m, 2027-01-01 02:30 UTC"}},
 	} {
-		if got := nextDay(s, c.now).Text; got != c.want {
-			t.Errorf("nextDay(%v) = %q, want %q", c.now, got, c.want)
+		if got := nextDay(s, c.now); got != c.want {
+			t.Errorf("nextDay(%v) = %+v, want %+v", c.now, got, c.want)
+		}
+	}
+}
+
+func TestWhen(t *testing.T) {
+	for back, want := range map[time.Duration]string{0: "Just now", -time.Minute: "Just now", 12 * time.Minute: "12 min ago",
+		3 * time.Hour: "Today, 07:00", 12 * time.Hour: "Yesterday, 22:00", 34*time.Hour + time.Minute: "Dec 12",
+		365 * 24 * time.Hour: "Dec 14, 2025"} {
+		if got := when(t0.Add(-back), t0); got != want {
+			t.Errorf("when(%v ago) = %q, want %q", back, got, want)
+		}
+	}
+}
+
+func TestWordsAndNumbers(t *testing.T) {
+	for _, c := range [][2]string{{thousands(0), "0"}, {thousands(999), "999"}, {thousands(1000), "1,000"},
+		{thousands(1_234_567), "1,234,567"}, {words(0), "no"}, {words(10), "ten"}, {words(11), "11"},
+		{capital(""), ""}, {capital("über"), "Über"}, {capital("PR"), "PR"}} {
+		if c[0] != c[1] {
+			t.Errorf("got %q, want %q", c[0], c[1])
 		}
 	}
 }

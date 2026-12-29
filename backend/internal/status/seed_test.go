@@ -118,12 +118,16 @@ func newScan(team, project, repo, commit string, total int) store.NewScan {
 		OrderHash: "h", FilesTotal: total}
 }
 
-// ended is a scan run and ended with status (reason "" for none).
+// ended is a scan run and ended with status (reason "" for none): one completed
+// without a reason has read all of its 30 files, any other none.
 func (s seeder) ended(team, project, repo, commit, status, reason string, started, finished time.Time) int64 {
 	s.t.Helper()
 	id, err := store.InsertScan(s.t.Context(), s.db, newScan(team, project, repo, commit, 30), started)
 	s.must(err)
 	s.must(store.SetRepoProfile(s.t.Context(), s.db, id, `{"frameworks":["`+markProfile+`"]}`))
+	if status == store.ScanCompleted && reason == "" {
+		s.must(store.AdvanceCursor(s.t.Context(), s.db, id, store.Advance{Done: true, Scanned: 30}, finished))
+	}
 	s.must(store.EndScan(s.t.Context(), s.db, id, status, reason, finished))
 	return id
 }

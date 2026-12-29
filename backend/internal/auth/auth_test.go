@@ -507,7 +507,7 @@ func TestCallback_fails(t *testing.T) {
 
 			assertLoginPage(t, w, http.StatusUnauthorized, "Login did not complete.")
 			// Answered under /auth/: the page's files are one level up.
-			if !strings.Contains(w.Body.String(), `src="../icon.svg`) {
+			if !strings.Contains(w.Body.String(), `href="../icon.svg`) {
 				t.Error("the page's icon is not at ../")
 			}
 			log := h.log.String()

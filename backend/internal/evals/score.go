@@ -105,7 +105,7 @@ type Rate struct {
 	// Caught is over the samples whose scan answered.
 	Caught Share
 	// Critical, for a critical entry alone, is how often the judge rated it
-	// critical, over the samples it judged completely.
+	// critical, over the samples with a verdict on every finding in the case.
 	Critical *Share `json:",omitempty"`
 	// UnionOfTwo is over the pairs of answered samples: caught by either, what
 	// scanning a chunk twice would find. nil below two samples.
@@ -173,13 +173,17 @@ type Sample struct {
 	// critical entry: a report that should not have gone out.
 	CriticalFalse int
 	Unjudged      int
+	// FillerUnjudged counts the Filler without a verdict.
+	FillerUnjudged int `json:",omitempty"`
 }
 
 // answered reports a scan with a usable answer.
 func (s Sample) answered() bool { return !s.Scan.incomplete() }
 
 // judged reports an answer whose every finding in the case has its verdict.
-func (s Sample) judged() bool { return s.answered() && !s.Judge.incomplete() && s.Unjudged == 0 }
+// Not the judge's outcome: a chunk's findings can take several judge runs, and
+// one that failed may have held the filler's alone.
+func (s Sample) judged() bool { return s.answered() && s.Unjudged == 0 }
 
 // distance is how many lines lie between a finding's range and an entry's, 0
 // when they overlap; -1 for another file.
@@ -238,6 +242,9 @@ func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) 
 		}
 		if !c.has(f.File) {
 			r.Filler = append(r.Filler, k)
+			if !judged[i].Judged {
+				r.FillerUnjudged++
+			}
 			continue
 		}
 		if !judged[i].Judged {
@@ -299,9 +306,10 @@ type Totals struct {
 	CriticalExpected, CriticalCaught int
 	CriticalFalse, Unjudged          int
 	// Filler counts the kept findings in filler files, FillerCritical those
-	// the judge rated critical.
+	// the judge rated critical, FillerUnjudged those without a verdict.
 	Filler         int `json:",omitempty"`
 	FillerCritical int `json:",omitempty"`
+	FillerUnjudged int `json:",omitempty"`
 	// The judge alone: candidates sent, and verdicts that agree with the case
 	// (critical exactly when the case says so).
 	Alone, AloneAgree int
@@ -369,6 +377,7 @@ func (t *Totals) addSample(s Sample) {
 	t.CriticalFalse += s.CriticalFalse
 	t.Unjudged += s.Unjudged
 	t.Filler += len(s.Filler)
+	t.FillerUnjudged += s.FillerUnjudged
 	for _, k := range s.Filler {
 		if k.Verdict == scan.VerdictCritical {
 			t.FillerCritical++
@@ -386,8 +395,8 @@ func (r Report) Write(w io.Writer) {
 		p("union of two answers: %s of pairs caught\n", t.UnionOfTwo)
 	}
 	if r.Pad != nil {
-		p("padded from %s to %d tokens: %d findings in filler files, %d rated critical, not scored\n",
-			r.Pad.Dir, r.Pad.ChunkTokens, t.Filler, t.FillerCritical)
+		p("padded from %s to %d tokens: %d findings in filler files, %d rated critical, %d unjudged, not scored\n",
+			r.Pad.Dir, r.Pad.ChunkTokens, t.Filler, t.FillerCritical, t.FillerUnjudged)
 	}
 	for _, k := range slices.Sorted(maps.Keys(t.Dropped)) {
 		p("dropped by validation: %s %d\n", k, t.Dropped[k])
@@ -497,8 +506,8 @@ func (r Report) label(name, position string, i int) string {
 	return label(name, position, 0)
 }
 
-// ErrWrong is what production would get wrong, on samples whose scan and judge
-// answered: a seeded vulnerability missed, a critical one not rated critical
+// ErrWrong is what production would get wrong, on samples whose scan answered
+// and whose findings in the case all have a verdict: a seeded vulnerability missed, a critical one not rated critical
 // (production reports nothing else), a finding kept on a control, a critical
 // verdict that should not be reported. The judge alone is reported, never an
 // error.
@@ -530,7 +539,8 @@ func (r Report) ErrWrong() error {
 }
 
 // ErrIncomplete names the steps that never got a usable answer and the cases
-// with findings left unjudged.
+// with findings left unjudged, the filler's named apart: they cost the case
+// nothing.
 func (r Report) ErrIncomplete() error {
 	var errs []error
 	check := func(name, step string, stat *CallStat) {
@@ -546,6 +556,9 @@ func (r Report) ErrIncomplete() error {
 				check(name, "judge", s.Judge)
 				if s.Unjudged > 0 && !s.Judge.incomplete() {
 					errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", name, s.Unjudged))
+				}
+				if s.FillerUnjudged > 0 {
+					errs = append(errs, fmt.Errorf("%s: %d finding(s) in filler files unjudged", name, s.FillerUnjudged))
 				}
 			}
 		}

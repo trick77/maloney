@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1147,6 +1148,48 @@ func TestKnownRepos(t *testing.T) {
 	if r.Repos("t1")[0].Repo != "a" {
 		t.Error("Repos hands out its own slice")
 	}
+}
+
+// A process started after the day's run finished lists the repos and does
+// nothing else; that failing changes nothing about the day either.
+func TestFinishedDayListsRepos(t *testing.T) {
+	e := newEnv(t, 10)
+	a := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	before, err := store.GetDay(t.Context(), e.db, "t1", day1)
+	if err != nil || before == nil || before.FinishedAt == nil {
+		t.Fatalf("day = %+v, %v; want it finished", before, err)
+	}
+	scans, fetches, calls := len(e.scans("t1")), len(e.fetches("t1", "PRJ", "a")), e.budgetUsed("t1", day1)
+	// Work a day would find.
+	e.commit(a, "new.go", vulnFile("fresh"))
+	e.addRepo("PRJ", "b", goFiles(1))
+	e.clock.Advance(time.Hour)
+	unchanged := func(when string) {
+		t.Helper()
+		if s, f, c := len(e.scans("t1")), len(e.fetches("t1", "PRJ", "a")), e.budgetUsed("t1", day1); s != scans || f != fetches || c != calls {
+			t.Errorf("%s: %d scans, %d fetches, %d calls; want %d, %d, %d", when, s, f, c, scans, fetches, calls)
+		}
+		if after, err := store.GetDay(t.Context(), e.db, "t1", day1); err != nil || !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: day = %+v, %v; want %+v", when, after, err, before)
+		}
+	}
+
+	r := e.runner()
+	e.bb.setFail(failList("PRJ"))
+	e.runDay(r, tm, day1)
+	if got := r.Repos("t1"); got != nil {
+		t.Errorf("listing failed: repos = %v, want no list", got)
+	}
+	unchanged("listing failed")
+
+	e.bb.setFail(nil)
+	e.runDay(r, tm, day1)
+	if got, want := r.Repos("t1"), []store.RepoRef{{Project: "PRJ", Repo: "a"}, {Project: "PRJ", Repo: "b"}}; !slices.Equal(got, want) {
+		t.Errorf("repos = %v, want %v", got, want)
+	}
+	unchanged("listed")
 }
 
 // One team's day failing (a panic here) neither stops the other team's day

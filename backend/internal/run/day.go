@@ -26,7 +26,8 @@ const dayFailed = store.DayFailed
 // scan resumed and repos tried in rotation until the day's calls are used
 // up, its spend reached Scan.MaxNanoUSDPerDay (spent), Scan.MaxReposPerDay
 // repos got scan work or a report PR, or no repo is left, then finished with
-// the matching outcome. A finished day does nothing. ctx ending leaves the day open, for the next start to
+// the matching outcome. A finished day only has its repos listed (Repos), its
+// outcome stands whatever comes of it. ctx ending leaves the day open, for the next start to
 // resume; any other error finishes it as failed and is returned.
 func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) error {
 	ctx = logging.With(ctx, "team", team.Slug)
@@ -42,6 +43,11 @@ func (r *Runner) RunDay(ctx context.Context, team *config.Team, day string) erro
 		return err
 	}
 	if d.FinishedAt != nil {
+		// Finished before a restart: the list is gone with the old process, and
+		// the status page would count the repos given up until the next day.
+		if err := r.listOnly(ctx, team); err != nil && ctx.Err() == nil {
+			r.log.WarnContext(ctx, "repos_unlisted", "day", day, logging.Err(err))
+		}
 		return nil
 	}
 	if created {
@@ -121,6 +127,29 @@ type candidate struct {
 	info *forge.Repo
 }
 
+// listOnly publishes the team's repo list and does nothing else.
+func (r *Runner) listOnly(ctx context.Context, team *config.Team) error {
+	fg, err := r.d.Forge(team)
+	if err != nil {
+		return fmt.Errorf("forge client: %w", err)
+	}
+	w := &dayWork{r: r, team: team, fg: fg, unlisted: map[string]bool{}, whole: map[string][]store.RepoRef{}}
+	if w.repos, err = w.listRepos(ctx); err != nil {
+		return err
+	}
+	w.publish()
+	return nil
+}
+
+// publish hands the day's repo list to the status page.
+func (w *dayWork) publish() {
+	refs := make([]store.RepoRef, 0, len(w.repos))
+	for _, c := range w.repos {
+		refs = append(refs, c.ref)
+	}
+	w.r.setKnown(w.team.Slug, refs, w.whole, w.unlisted)
+}
+
 func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (string, error) {
 	if err := r.sweepClones(ctx, team.Slug); err != nil {
 		return "", err
@@ -145,12 +174,10 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 	for _, ref := range done {
 		w.scanned[keyOf(ref.Project, ref.Repo)] = true
 	}
-	refs := make([]store.RepoRef, 0, len(w.repos))
 	for _, c := range w.repos {
 		w.held[keyOf(c.ref.Project, c.ref.Repo)] = true
-		refs = append(refs, c.ref)
 	}
-	r.setKnown(team.Slug, refs, w.whole, w.unlisted)
+	w.publish()
 	if running, err := store.RunningScan(ctx, r.d.DB, team.Slug); err != nil {
 		return "", err
 	} else if running != nil {

@@ -700,9 +700,9 @@ func (w *dayWork) retryReports(ctx context.Context) error {
 // retryMayOpen is the Gate of a retried report. A new PR is opened only
 // for a scan of the default branch's current head: a PR for a commit the
 // repo moved past reports stale findings and, live, keeps the rotation off
-// the new head. A head that differs from the scan's commit only under
-// forge.MarkerDir counts as the same: merging a report PR lands its marker file
-// there, and the merged PR promised the rest a further one. Another head,
+// the new head. A head that differs from the scan's commit only in marker
+// files (markersOnly) counts as the same: merging a report PR lands its marker
+// file there, and the merged PR promised the rest a further one. Another head,
 // none (the repo or the branch is gone), or one that, or whose changes,
 // cannot be read holds the retry back for today (logged). A new PR counts as
 // one of the day's repos, so it
@@ -746,14 +746,16 @@ func (w *dayWork) retryMayOpen(ctx context.Context, s *store.Scan) bool {
 }
 
 // markersOnly reports whether every path changed between the scan's commit
-// and head lies under forge.MarkerDir (report.open's marker files).
+// and head is a marker file of report.open: under forge.MarkerDir and not the
+// team notes, which live there too but change what a scan and its verdicts
+// rest on.
 func (w *dayWork) markersOnly(ctx context.Context, s *store.Scan, head string) (bool, error) {
 	paths, err := w.fg.ChangedPaths(ctx, s.Project, s.Repo, head, s.CommitID)
 	if err != nil {
 		return false, err
 	}
 	for _, p := range paths {
-		if !strings.HasPrefix(p, forge.MarkerDir) {
+		if p == scan.NotesPath || !strings.HasPrefix(p, forge.MarkerDir) {
 			return false, nil
 		}
 	}

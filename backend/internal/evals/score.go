@@ -185,13 +185,19 @@ func (s Sample) answered() bool { return !s.Scan.incomplete() }
 // one that failed may have held the filler's alone.
 func (s Sample) judged() bool { return s.answered() && s.Unjudged == 0 }
 
-// distance is how many lines lie between a finding's range and an entry's, 0
-// when they overlap; -1 for another file.
+// distance is how many lines lie between a finding's range and the nearest of
+// an entry's places, 0 when they overlap; -1 when none is in its file.
 func distance(f scan.Finding, e Expectation) int {
-	if f.File != e.File {
-		return -1
+	best := -1
+	for _, a := range e.anchors() {
+		if f.File != a.File {
+			continue
+		}
+		if d := max(a.Lines[0]-max(f.EndLine, f.Line), f.Line-a.Lines[1], 0); best < 0 || d < best {
+			best = d
+		}
 	}
-	return max(e.Lines[0]-max(f.EndLine, f.Line), f.Line-e.Lines[1], 0)
+	return best
 }
 
 // nearest is the entry closest to f within LineWindow, nil for none; of one
@@ -212,7 +218,8 @@ func nearest(f scan.Finding, exps []Expectation, category string) *Expectation {
 //
 // A kept finding catches the entry nearest it with its category, or with the
 // category of a finding that repeats it: production folds one flaw reported
-// under two categories into one report, whichever came first.
+// under two categories into one report, whichever came first. Several findings
+// on one entry, each at another of its places, are one catch and no extra.
 //
 // Validation keeps no finding outside the chunk's files, so a kept one in no
 // file of the case is in the filler of a padded chunk.

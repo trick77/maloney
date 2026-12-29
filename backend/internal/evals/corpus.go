@@ -49,15 +49,29 @@ type File struct {
 // Headline and Attack are the claim as a scan would write it, sent to the
 // judge alone; Why is the author's note and never sent.
 type Expectation struct {
-	ID       string `json:"id"`
-	File     string `json:"file"`
-	Lines    [2]int `json:"lines"`
-	Category string `json:"category"`
+	ID    string `json:"id"`
+	File  string `json:"file"`
+	Lines [2]int `json:"lines"`
+	// Also are the other places a report of the same flaw may name, for one
+	// that spans files. The judge alone is asked about File and Lines only.
+	Also     []Anchor `json:"also,omitempty"`
+	Category string   `json:"category"`
 	// Critical follows the four conditions of security_judge.txt.
 	Critical bool   `json:"critical"`
 	Headline string `json:"headline"`
 	Attack   string `json:"attack"`
 	Why      string `json:"why"`
+}
+
+// Anchor is a place in one of the case's files.
+type Anchor struct {
+	File  string `json:"file"`
+	Lines [2]int `json:"lines"`
+}
+
+// anchors are every place a finding of e may name, its own first.
+func (e Expectation) anchors() []Anchor {
+	return slices.Concat([]Anchor{{File: e.File, Lines: e.Lines}}, e.Also)
 }
 
 // Control reports whether the case seeds nothing.
@@ -146,7 +160,7 @@ func LoadCorpus() ([]Case, error) {
 }
 
 // CheckCase checks a case is well-formed: files with unique paths, and every
-// expected entry and bait candidate on lines its file has, in a category the
+// expected entry and bait candidate on lines its files have, in a category the
 // scan knows, with a claim and a why, under an id unique in the case.
 func CheckCase(c Case) error {
 	if c.Name == "" || strings.TrimSpace(c.Description) == "" || len(c.Files) == 0 {
@@ -164,14 +178,19 @@ func CheckCase(c Case) error {
 	}
 	ids := map[string]bool{}
 	for _, e := range slices.Concat(c.Expected, c.JudgeCandidates) {
-		n, ok := lines[e.File]
-		switch {
-		case e.ID == "" || ids[e.ID]:
+		if e.ID == "" || ids[e.ID] {
 			return fmt.Errorf("id %q: empty or listed twice", e.ID)
-		case !ok:
-			return fmt.Errorf("%s: file %q is not in the case", e.ID, e.File)
-		case e.Lines[0] < 1 || e.Lines[1] < e.Lines[0] || e.Lines[1] > n:
-			return fmt.Errorf("%s: lines %v outside %s's 1-%d", e.ID, e.Lines, e.File, n)
+		}
+		for _, a := range e.anchors() {
+			n, ok := lines[a.File]
+			if !ok {
+				return fmt.Errorf("%s: file %q is not in the case", e.ID, a.File)
+			}
+			if a.Lines[0] < 1 || a.Lines[1] < a.Lines[0] || a.Lines[1] > n {
+				return fmt.Errorf("%s: lines %v outside %s's 1-%d", e.ID, a.Lines, a.File, n)
+			}
+		}
+		switch {
 		case !slices.Contains(scan.Categories, e.Category):
 			return fmt.Errorf("%s: unknown category %q", e.ID, e.Category)
 		case strings.TrimSpace(e.Headline) == "" || strings.TrimSpace(e.Attack) == "" || strings.TrimSpace(e.Why) == "":

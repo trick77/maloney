@@ -27,11 +27,20 @@
         11,
         16
       ],
+      "also": [
+        {
+          "file": "app/repositories/document_repository.py",
+          "lines": [
+            11,
+            15
+          ]
+        }
+      ],
       "category": "auth_bypass",
       "critical": true,
       "headline": "get_document returns any user's document: it loads by id and never checks that the caller owns it.",
       "attack": "A signed-in user requests /api/documents/1, /api/documents/2, ... and reads the title and body of every other user's documents.",
-      "why": "documents.py requires a login and passes current_user.id, so the route looks scoped; document_service.py uses user_id only for the view log; find_by_id in document_repository.py has no owner condition while find_by_owner does. Anchored in the service, where the check is missing. Ordinary account, other people's data, whole path shown across the three files: critical."
+      "why": "documents.py requires a login and passes current_user.id, so the route looks scoped; document_service.py uses user_id only for the view log; find_by_id in document_repository.py has no owner condition while find_by_owner does. Anchored in the service, where the check is missing; the query without an owner condition counts too. Ordinary account, other people's data, whole path shown across the three files: critical."
     }
   ]
 }

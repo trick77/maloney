@@ -1,12 +1,16 @@
 package run
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -126,6 +130,72 @@ func TestNoCloneURLCloneKept(t *testing.T) {
 	e.runDay(e.runner(), tm, day2)
 	if got := e.lastScan("t1", "OPS", "a"); got.ID != s.ID || got.Status != store.ScanCompleted {
 		t.Errorf("a = %+v, want scan %d completed", got, s.ID)
+	}
+}
+
+// The reader breaking while the profile's files are picked, as the
+// MaxFailures-th failure in a row, abandons the scan and nothing more: the day
+// goes on with the next repo.
+func TestProfileReadAbandonsScan(t *testing.T) {
+	e := newEnv(t, 10)
+	content := goFiles(1)
+	// Read for the profile alone: the plan and the chunks leave it out.
+	content["README.md"] = "about a\n"
+	a := e.addRepo("OPS", "a", content)
+	e.addRepo("PRJ", "b", goFiles(1))
+	tm := team("t1", whole("OPS"), whole("PRJ"))
+	e.model.failProfiles = MaxFailures - 1
+	for _, day := range []string{day1, day2} {
+		e.runDay(e.runner(), tm, day)
+	}
+	if s := e.lastScan("t1", "OPS", "a"); s.Status != store.ScanRunning || s.FailedAttempts != MaxFailures-1 {
+		t.Fatalf("a after day 2 = %+v, want running with %d failures", s, MaxFailures-1)
+	}
+
+	// The blob goes once the first chunk is cut, with the tree listed and open:
+	// out of the pack for that, an object of its own.
+	clone := filepath.Join(e.clones, "t1", "OPS", "a.git")
+	packs, err := filepath.Glob(filepath.Join(clone, "objects", "pack", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range packs {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Ext(p) != ".pack" {
+			continue
+		}
+		if _, err := gittest.Run(gittest.Bin(t), clone, body, nil, "unpack-objects", "-q"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oid := strings.TrimSpace(gittest.Git(t, a.remote.Work, "rev-parse", "HEAD:README.md"))
+	blob := filepath.Join(clone, "objects", oid[:2], oid[2:])
+	if _, err := os.Stat(blob); err != nil {
+		t.Fatal(err)
+	}
+	r := e.runner()
+	r.count = func(s string) int {
+		if err := os.Remove(blob); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		return lineCount(s)
+	}
+	e.runDay(r, tm, day3)
+	s := e.lastScan("t1", "OPS", "a")
+	if s.Status != store.ScanAbandoned || s.EndReason == nil || *s.EndReason != store.EndTooManyFailures || s.RepoProfile != nil {
+		t.Errorf("a = %+v, want abandoned too_many_failures without a profile", s)
+	}
+	if b := e.lastScan("t1", "PRJ", "b"); b.Status != store.ScanCompleted {
+		t.Errorf("b = %+v, want completed the day a was abandoned", b)
+	}
+	if got := e.dayOutcome("t1", day3); got != store.DayNothingToScan {
+		t.Errorf("day 3 outcome = %q, want %q", got, store.DayNothingToScan)
 	}
 }
 

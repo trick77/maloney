@@ -237,7 +237,9 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			continue
 		}
 		if s.RepoProfile == nil {
-			if err := w.profile(ctx, sr); err != nil {
+			if err := w.profile(ctx, sr); err != nil || s.RepoProfile == nil {
+				// No error and no profile: the tree broke and that failure
+				// abandoned the scan. The day goes on without it.
 				return err
 			}
 			// The profile call may have used up the day: asked again before the
@@ -414,7 +416,8 @@ func countsAsFailure(o llm.Outcome, err error) bool {
 // scan reads only some, and stores it with its call row in one transaction. A failed call stores no profile and
 // ends the day (errModelFailed), so the next day asks again; the
 // MaxFailures-th failure in a row stores the empty profile instead, and the
-// scan goes on without one.
+// scan goes on without one. A read failure that abandoned the scan (gitFailure)
+// returns nil and leaves s.RepoProfile nil.
 func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 	r, s := w.r, sr.scan
 	shown, err := scan.SelectProfileFiles(ctx, sr.plan, sr.tree, max(1, r.d.Scan.ChunkTokens/profileShare), r.count)

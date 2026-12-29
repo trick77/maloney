@@ -40,9 +40,9 @@ func mustReport(t *testing.T, d Deps, scanID int64) Result {
 	return res
 }
 
-func settled(t *testing.T, db *sql.DB, scanID int64) bool {
+func settled(t *testing.T, db *sql.DB) bool {
 	t.Helper()
-	ok, err := store.ReportSettled(t.Context(), db, scanID)
+	ok, err := store.ReportSettled(t.Context(), db, "red", "P", "r")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestCapChain(t *testing.T) {
 		!strings.Contains(desc, "This pull request holds 3 of these 5 findings. The rest follows in a further pull request") {
 		t.Errorf("first PR description = %s", desc)
 	}
-	if settled(t, db, scanID) {
+	if settled(t, db) {
 		t.Error("settled with two findings never posted")
 	}
 
@@ -121,7 +121,7 @@ func TestCapChain(t *testing.T) {
 		strings.Contains(desc, "further pull request") {
 		t.Errorf("second PR description = %s", desc)
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled with every finding posted")
 	}
 }
@@ -166,7 +166,7 @@ func TestCapAboveFindings(t *testing.T) {
 	if desc := bb.created[0].Description; strings.Contains(desc, "further pull request") {
 		t.Errorf("description = %s", desc)
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled")
 	}
 
@@ -215,7 +215,7 @@ func TestCapFailedComment(t *testing.T) {
 	if got := bb.headlines(*livePR(t, db).PRID); strings.Join(got, ",") != "finding 0" {
 		t.Errorf("second PR comments = %v, want the failed one only", got)
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled with every finding posted")
 	}
 }
@@ -253,7 +253,7 @@ func TestCapRefusedCommentCapOne(t *testing.T) {
 	if res := mustReport(t, d, scanID); res != (Result{Posted: 1}) || len(bb.created) != 2 {
 		t.Errorf("next call = %+v, PRs %d; want the refused one posted into the open PR", res, len(bb.created))
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled")
 	}
 }
@@ -296,7 +296,7 @@ func TestCapCommentGivenUp(t *testing.T) {
 		strings.Contains(given[0], "finding 0") || strings.Contains(given[0], "line 0") {
 		t.Errorf("given-up lines = %q, want one ERROR with id and file, no finding text", given)
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled with the refused finding given up")
 	}
 }
@@ -313,8 +313,8 @@ func TestCapGivenUpOpensNothing(t *testing.T) {
 	for range store.MaxCommentFailures {
 		_, _ = Report(t.Context(), d, testTeam(config.EN), scanID)
 	}
-	if len(bb.created) != 1 || !settled(t, db, scanID) {
-		t.Fatalf("PRs = %d, settled %v; want the one PR, settled", len(bb.created), settled(t, db, scanID))
+	if len(bb.created) != 1 || !settled(t, db) {
+		t.Fatalf("PRs = %d, settled %v; want the one PR, settled", len(bb.created), settled(t, db))
 	}
 	bb.prs[0].state = "DECLINED"
 	before := len(bb.writes())
@@ -342,7 +342,7 @@ func TestCommentFailuresCountRefusalsOnly(t *testing.T) {
 			for range store.MaxCommentFailures {
 				_, _ = Report(t.Context(), d, testTeam(config.EN), scanID)
 			}
-			fs, err := store.UnreportedCritical(t.Context(), db, scanID)
+			fs, err := store.UnreportedCritical(t.Context(), db, "red", "P", "r")
 			if err != nil || len(fs) != 1 || fs[0].CommentFailures != 0 {
 				t.Errorf("findings to post = %+v, %v; want the finding, no failure counted", fs, err)
 			}
@@ -454,7 +454,7 @@ func TestNeverPostedFirst(t *testing.T) {
 	if desc := bb.created[1].Description; !strings.Contains(desc, "found 1 critical finding in") {
 		t.Errorf("new PR description = %s", desc)
 	}
-	if !settled(t, db, scanID) {
+	if !settled(t, db) {
 		t.Error("not settled")
 	}
 }

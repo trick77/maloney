@@ -1,6 +1,7 @@
-// Package report posts a scan's critical findings into the repo's report
-// PR: one PR per repo while it is live, one comment per finding, each in the
-// team's language and each muted by a fixed reply phrase.
+// Package report posts a repo's open critical findings into its report PR
+// once a scan of it completed: one PR per repo while it is live, one comment
+// per finding, each in the team's language and each muted by a fixed reply
+// phrase.
 package report
 
 import (
@@ -139,8 +140,9 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 	return p != nil, nil
 }
 
-// Report posts the scan's unreported critical findings (store.
-// UnreportedCritical) into the repo's report PR, opening one when the repo
+// Report posts the unreported critical findings of the completed scan's repo
+// (store.UnreportedCritical), found by this scan or an earlier one and not
+// fixed since, into the repo's report PR, opening one when the repo
 // has none live and its latest PR, declined, was not reopened on the forge
 // (Reopened); a reopened one is recorded open and posted into. A reopen
 // check that fails is logged and counts as not reopened. Nothing to
@@ -223,7 +225,7 @@ func (r *run) report(ctx context.Context) error {
 			return err
 		}
 	}
-	fs, err := store.UnreportedCritical(ctx, r.db, r.scan.ID)
+	fs, err := store.UnreportedCritical(ctx, r.db, r.team.Slug, r.scan.Project, r.scan.Repo)
 	if err != nil {
 		return err
 	}
@@ -271,8 +273,8 @@ func (r *run) report(ctx context.Context) error {
 // closed since) when it holds any finding never posted: under the comment
 // cap the ones posted before would take the next PR's slots again and
 // again, and the rest would never get a turn. The team saw them in the PR
-// it closed; a later scan reports them again as repeats. When every finding
-// was posted before, fs is reported as it is.
+// it closed; the report of a later scan posts them again while they are open.
+// When every finding was posted before, fs is reported as it is.
 func neverPostedFirst(fs []store.Finding) []store.Finding {
 	var fresh []store.Finding
 	for _, f := range fs {
@@ -544,8 +546,12 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 			r.res.Left++
 			continue
 		}
-		link := r.fg.BrowseURL(f.Project, f.Repo, f.File, r.scan.CommitID, f.Line)
-		text := renderComment(r.team.Language, f, link, r.scan.CommitID)
+		commit, err := r.commitOf(ctx, f)
+		if err != nil {
+			return err
+		}
+		link := r.fg.BrowseURL(f.Project, f.Repo, f.File, commit, f.Line)
+		text := renderComment(r.team.Language, f, link, commit)
 		id, _, err := r.fg.PostPRComment(ctx, f.Project, f.Repo, *p.PRID, text)
 		if err != nil {
 			r.log.WarnContext(ctx, "finding_comment_failed", "finding", f.ID, "pr", *p.PRID, logging.Err(err))
@@ -569,6 +575,23 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 		return fmt.Errorf("post findings to PR #%d: %w", *p.PRID, errors.Join(failed...))
 	}
 	return nil
+}
+
+// commitOf is the commit f's line and evidence were read at: that of the
+// scan that stored it, which may be older than the one reported. At a later
+// commit the line may have moved.
+func (r *run) commitOf(ctx context.Context, f store.Finding) (string, error) {
+	if f.ScanID == r.scan.ID {
+		return r.scan.CommitID, nil
+	}
+	s, err := store.GetScan(ctx, r.db, f.ScanID)
+	if err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "", fmt.Errorf("scan %d of finding %d: %w", f.ScanID, f.ID, store.ErrNotFound)
+	}
+	return s.CommitID, nil
 }
 
 // countRefusal counts a failed comment against its finding when the forge

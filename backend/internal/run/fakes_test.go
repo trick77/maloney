@@ -626,8 +626,8 @@ func mustJSON(v any) string {
 
 // --- fake reporter ---------------------------------------------------------
 
-// fakeReporter counts its calls; one that succeeds marks the scan's findings
-// to post reported, as report.Report does, so the runner sees it settled.
+// fakeReporter counts its calls; one that succeeds marks the findings the
+// scan's repo has to post reported, as report.Report does, so the runner sees it settled.
 type fakeReporter struct {
 	mu      sync.Mutex
 	db      *sql.DB
@@ -732,7 +732,11 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64,
 		}
 		return res, f.openPR(ctx, scanID)
 	}
-	fs, err := store.UnreportedCritical(ctx, f.db, scanID)
+	s, err := store.GetScan(ctx, f.db, scanID)
+	if err != nil || s == nil {
+		return report.Result{}, cmp.Or(err, fmt.Errorf("scan %d not found", scanID))
+	}
+	fs, err := store.UnreportedCritical(ctx, f.db, s.TeamSlug, s.Project, s.Repo)
 	if err != nil {
 		return report.Result{}, err
 	}

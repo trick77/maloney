@@ -81,8 +81,9 @@ type Scan struct {
 	StartedAt     time.Time
 	UpdatedAt     time.Time
 	FinishedAt    *time.Time
-	// ReportedAt is set once the completed scan's report posted every
-	// critical finding; nil on a completed scan means the report is retried.
+	// ReportedAt is set once the completed scan's report left no critical
+	// finding of the repo never posted, whichever scan found it; nil on the
+	// repo's newest completed scan means the report is retried.
 	ReportedAt *time.Time
 }
 
@@ -177,7 +178,7 @@ type Finding struct {
 	CreatedAt      time.Time
 }
 
-// PR is the PR a scan reports its critical findings in. PRID is nil while
+// PR is the PR the repo's critical findings are reported in. PRID is nil while
 // opening.
 //
 // Table: prs

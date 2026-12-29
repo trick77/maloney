@@ -175,6 +175,7 @@ Go types:
 Indexes:
 
 - `findings_pr_idx` (`scan_pr_id`, `comment_id`)
+- `findings_repeat_idx` (`repeat_of`) where `repeat_of IS NOT NULL`
 - `findings_repo_file_idx` (`team_slug`, `project_key`, `repo_slug`, `file`)
 - `findings_scan_idx` (`scan_id`)
 - `findings_team_idx` (`team_slug`, `created_at`)
@@ -286,7 +287,7 @@ Checks:
 
 Go types:
 
-- `store.PR` (internal/store): PR is the PR a scan reports its critical findings in. PRID is nil while opening.
+- `store.PR` (internal/store): PR is the PR the repo's critical findings are reported in. PRID is nil while opening.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

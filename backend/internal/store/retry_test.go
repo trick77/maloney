@@ -34,7 +34,7 @@ func TestReportSettledAndRetry(t *testing.T) {
 	}
 	settled := func() bool {
 		t.Helper()
-		ok, err := ReportSettled(ctx, db, scanID)
+		ok, err := ReportSettled(ctx, db, "a", "P", "r")
 		if err != nil {
 			t.Fatal(err)
 		}

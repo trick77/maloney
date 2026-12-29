@@ -240,13 +240,13 @@ func MarkScanReported(ctx context.Context, q Querier, scanID int64, now time.Tim
 		`UPDATE scans SET reported_at = ? WHERE id = ? AND status = ?`, formatTime(now), scanID, ScanCompleted)
 }
 
-// ReportSettled reports whether every finding the scan has to post
+// ReportSettled reports whether every finding the repo has to post
 // (UnreportedCritical) was posted at least once: none is left that never
 // was. A finding posted in a PR that closed since counts as posted; it is
-// the next scan's to report again, not a retry's. A finding given up
-// (MaxCommentFailures) is none to post.
-func ReportSettled(ctx context.Context, q Querier, scanID int64) (bool, error) {
-	fs, err := UnreportedCritical(ctx, q, scanID)
+// the next scan's report's to post again, not a retry's. A finding resolved,
+// muted or given up (MaxCommentFailures) is none to post.
+func ReportSettled(ctx context.Context, q Querier, team, project, repo string) (bool, error) {
+	fs, err := UnreportedCritical(ctx, q, team, project, repo)
 	if err != nil {
 		return false, err
 	}
@@ -260,8 +260,8 @@ func ReportSettled(ctx context.Context, q Querier, scanID int64) (bool, error) {
 
 // UnreportedScans are the team's completed scans whose report never went
 // through (reported_at NULL), oldest first, only the newest completed scan of
-// each repo: an older one's critical findings come back as repeats in the
-// newer one, which reports them.
+// each repo: a report posts the repo's findings, whichever scan found them,
+// so the newer one's covers what an older one left.
 func UnreportedScans(ctx context.Context, q Querier, team string) ([]Scan, error) {
 	rows, err := q.QueryContext(ctx, scanSelect+`
 		WHERE id IN (SELECT max(id) FROM scans WHERE team_slug = ? AND status = ? GROUP BY project_key, repo_slug)

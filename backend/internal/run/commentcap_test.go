@@ -163,7 +163,7 @@ func TestReportGivenUpSettles(t *testing.T) {
 	if a.Status != store.ScanCompleted || a.ReportedAt != nil {
 		t.Fatalf("a after day 1 = %+v, want completed, unreported", a)
 	}
-	fs, err := store.UnreportedCritical(t.Context(), e.db, a.ID)
+	fs, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a")
 	if err != nil || len(fs) == 0 {
 		t.Fatalf("findings to post = %v, %v", fs, err)
 	}
@@ -229,13 +229,13 @@ func TestRetryAfterMergedReportPR(t *testing.T) {
 	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt != nil {
 		t.Errorf("scan = %+v, %v; want it left unreported", s, err)
 	}
-	if got := logs.String(); strings.Contains(got, "report_rest_dropped") {
-		t.Errorf("logs = %s, want the rest kept", got)
+	if got := logs.String(); strings.Contains(got, "report_retry_held") {
+		t.Errorf("logs = %s, want the retry let through", got)
 	}
 }
 
-// A marker file beside any other change is a move: the rest is dropped.
-func TestRetryRestDroppedMarkerAndCode(t *testing.T) {
+// A marker file beside any other change is a move: the retry is held.
+func TestRetryHeldMarkerAndCode(t *testing.T) {
 	e := newEnv(t, 20)
 	tm := team("t1", whole("PRJ"))
 	old := cappedScans(e, tm, "a")[0]
@@ -245,12 +245,15 @@ func TestRetryRestDroppedMarkerAndCode(t *testing.T) {
 	e.commit(repo, "src/.maloney/f02.go", vulnFile("f02"))
 
 	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
-	e.runDay(e.runner(), tm, day2)
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
 	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
 		t.Errorf("PRs of the old scan = %d, want no remainder PR", got)
 	}
-	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt == nil {
-		t.Errorf("old scan = %+v, %v; want it marked reported", s, err)
+	if got := logs.String(); !strings.Contains(got, "reason=head_moved") {
+		t.Errorf("logs = %s, want the retry held as head_moved", got)
 	}
 }
 
@@ -287,10 +290,11 @@ func TestRetryHeldChangesUnreadable(t *testing.T) {
 	}
 }
 
-// The rest of a capped report is dropped once the default branch moved past
-// its scan: no remainder PR, the scan marked reported (logged), and the
-// rotation scans the new head the same day.
-func TestRetryRestDroppedHeadMoved(t *testing.T) {
+// The rest of a capped report is held once the default branch moved past its
+// scan: no remainder PR (logged). The rotation scans the new head the same
+// day, that scan's report posts the rest beside its own findings, and the old
+// scan is retried no more.
+func TestRetryHeldHeadMoved(t *testing.T) {
 	e := newEnv(t, 20)
 	tm := team("t1", whole("PRJ"))
 	old := cappedScans(e, tm, "a")[0]
@@ -306,15 +310,78 @@ func TestRetryRestDroppedHeadMoved(t *testing.T) {
 	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
 		t.Errorf("PRs of the old scan = %d, want no remainder PR", got)
 	}
-	if s, err := store.GetScan(t.Context(), e.db, old.ID); err != nil || s == nil || s.ReportedAt == nil {
-		t.Errorf("old scan = %+v, %v; want it marked reported", s, err)
-	}
-	if got := logs.String(); !strings.Contains(got, "level=INFO msg=report_rest_dropped") ||
+	if got := logs.String(); !strings.Contains(got, "level=INFO msg=report_retry_held") ||
+		!strings.Contains(got, "reason=head_moved") ||
 		!strings.Contains(got, "old_head="+shortSHA(old.CommitID)) || !strings.Contains(got, "new_head="+shortSHA(repo.head)) {
-		t.Errorf("logs = %s, want report_rest_dropped with both heads", got)
+		t.Errorf("logs = %s, want the retry held as head_moved with both heads", got)
 	}
-	if s := e.lastScan("t1", "PRJ", "a"); s.ID == old.ID || s.CommitID != repo.head {
-		t.Errorf("last scan = %+v, want a new one at the new head", s)
+	s := e.lastScan("t1", "PRJ", "a")
+	if s.ID == old.ID || s.CommitID != repo.head || s.ReportedAt == nil {
+		t.Errorf("last scan = %+v, want a new one at the new head, reported", s)
+	}
+	if ok, err := store.ReportSettled(t.Context(), e.db, "t1", "PRJ", "a"); err != nil || !ok {
+		t.Errorf("settled = %v, %v; want the rest posted by the new scan's report", ok, err)
+	}
+	retries := e.reporter.counts()[old.ID]
+	e.runDay(e.runner(), tm, day3)
+	if got := e.reporter.counts()[old.ID]; got != retries {
+		t.Errorf("reports of the old scan = %d, want no more than the %d before", got, retries)
+	}
+}
+
+// A branch that moved past the scan and was reset to its commit before
+// another scan completed is not scanned again: the held retry posts the rest.
+func TestRetryAfterHeadReset(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePR("PRJ", "a")
+	repo := e.bb.repos[keyOf("PRJ", "a")]
+	e.commit(repo, "f02.go", vulnFile("f02"))
+	e.bb.setNoHTTPClone(repo, true) // the new head cannot be scanned
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	e.runDay(e.runner(), tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Fatalf("PRs of the scan = %d, want no remainder PR for the moved head", got)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.ID != old.ID || s.ReportedAt != nil {
+		t.Fatalf("last scan = %+v, want the old one, unreported", s)
+	}
+
+	e.bb.mu.Lock()
+	repo.head = old.CommitID
+	e.bb.mu.Unlock()
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	e.runDay(e.runner(), tm, day3)
+	if got := e.reporter.openedPRs()[old.ID]; got != 2 {
+		t.Errorf("PRs of the scan = %d, want the remainder PR", got)
+	}
+}
+
+// A default branch gone from the forge holds the retry back too.
+func TestRetryHeldBranchGone(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := team("t1", whole("PRJ"))
+	old := cappedScans(e, tm, "a")[0]
+	e.closeLivePR("PRJ", "a")
+	e.bb.setFail(func(method, project, repo string) error {
+		if method == "BranchHead" {
+			return notFound(project + "/" + repo)
+		}
+		return nil
+	})
+
+	e.reporter.capped = []report.Result{{Opened: true, Posted: 1, Left: 1}}
+	r := e.runner()
+	var logs bytes.Buffer
+	r.log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.runDay(r, tm, day2)
+	if got := e.reporter.openedPRs()[old.ID]; got != 1 {
+		t.Errorf("PRs of the scan = %d, want none opened", got)
+	}
+	if got := logs.String(); !strings.Contains(got, "reason=head_gone") {
+		t.Errorf("logs = %s, want the retry held as head_gone", got)
 	}
 }
 

@@ -148,6 +148,53 @@ func TestSecondScanSamePR(t *testing.T) {
 	}
 }
 
+// A later scan's report posts what is still open from an earlier one, linked
+// at the commit its line was read at; one found again is linked at the line
+// and commit of the scan that saw it last. One comment each.
+func TestReportOfEarlierScansFindings(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	first := newScan(t, db, "aaaaaaaaaaaa")
+	ids := insert(t, db, finding(first, "a.go", "found again", "q := a + b"), finding(first, "b.go", "seen once", "eval(x)"))
+	second := newScan(t, db, "bbbbbbbbbbbb")
+	again := finding(second, "a.go", "found again", "q := a + b")
+	again.Status, again.RepeatOf, again.Line, again.EndLine = store.FindingRepeat, &ids[0], 40, 40
+	insert(t, db, again)
+	third := newScan(t, db, "cccccccccccc")
+
+	if res := mustReport(t, deps(db, bb), third); res != (Result{Opened: true, Posted: 2}) {
+		t.Fatalf("report = %+v, want both findings posted once", res)
+	}
+	for i, want := range []struct{ headline, link, line string }{
+		{"seen once", bb.BrowseURL("P", "r", "b.go", "aaaaaaaaaaaa", 10), "lines 10-12"},
+		{"found again", bb.BrowseURL("P", "r", "a.go", "bbbbbbbbbbbb", 40), "line 40"},
+	} {
+		got := bb.comments[i].text
+		if !strings.Contains(got, "**"+want.headline+"**") || !strings.Contains(got, want.link) || !strings.Contains(got, want.line) {
+			t.Errorf("comment %d = %s\nwant %+v", i, got, want)
+		}
+	}
+	if !settled(t, db) {
+		t.Error("not settled with every finding posted")
+	}
+
+	// Declined: the next scan's report posts again what it did not find
+	// fixed.
+	bb.prs[0].state = "DECLINED"
+	fourth, err := store.InsertScan(t.Context(), db, store.NewScan{TeamSlug: "red", Project: "P", Repo: "r", Branch: "main",
+		CommitID: "dddddddddddd", OrderHash: "h", FilesTotal: 1, Fixed: ids[1:]}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EndScan(t.Context(), db, fourth, store.ScanCompleted, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	mustReport(t, deps(db, bb), fourth)
+	if got := bb.headlines(*livePR(t, db).PRID); strings.Join(got, ",") != "found again" {
+		t.Errorf("second PR comments = %v, want the open one, not the fixed one", got)
+	}
+}
+
 func TestExistingBranchGetsSuffix(t *testing.T) {
 	db := openTestDB(t)
 	bb := newFakeBB()

@@ -190,11 +190,11 @@ func findingIDs(fs []Finding) []int64 {
 }
 
 func TestReportAndMute(t *testing.T) {
-	sqlDB, scanID, crit := reportFixture(t)
+	sqlDB, _, crit := reportFixture(t)
 	var db Querier = sqlDB
 	ctx := t.Context()
 
-	got, err := UnreportedCritical(ctx, db, scanID)
+	got, err := UnreportedCritical(ctx, db, "a", "P", "r")
 	if err != nil || !slices.Equal(findingIDs(got), crit) {
 		t.Fatalf("to report = %v, %v; want %v", findingIDs(got), err, crit)
 	}
@@ -211,7 +211,7 @@ func TestReportAndMute(t *testing.T) {
 	if err := MarkReported(ctx, db, 999, row, 502, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("mark of a missing finding: %v", err)
 	}
-	if got, _ := UnreportedCritical(ctx, db, scanID); !slices.Equal(findingIDs(got), crit[1:]) {
+	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r"); !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("after one posted = %v", findingIDs(got))
 	}
 	in, err := PRFindings(ctx, db, row)
@@ -259,15 +259,15 @@ func TestReportAndMute(t *testing.T) {
 		t.Errorf("muted finding's status = %s", fs[0].Status)
 	}
 
-	// Declined: the scan's critical findings go to its next PR again, the
-	// muted one not.
+	// Declined: the open critical findings go to the repo's next PR again,
+	// the muted one not.
 	if err := SetPRState(ctx, sqlDB, row, PRDeclined, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := MarkReported(ctx, db, crit[1], row, 503, t0); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := UnreportedCritical(ctx, db, scanID); !slices.Equal(findingIDs(got), crit[1:]) {
+	if got, _ := UnreportedCritical(ctx, db, "a", "P", "r"); !slices.Equal(findingIDs(got), crit[1:]) {
 		t.Errorf("after decline = %v, want %v", findingIDs(got), crit[1:])
 	}
 }
@@ -322,8 +322,8 @@ func TestInsertMutesCoversEveryFindingOfAComment(t *testing.T) {
 
 // A finding whose comment was refused MaxCommentFailures times is given up:
 // no longer to post, and no longer keeping the scan unsettled. A later
-// scan's repeat of it has its own count; given up too, it takes its earlier
-// row's turn in that scan with it, a sibling repeat does not step in.
+// scan's repeat of it has its own count; given up too, it takes the flaw's
+// turn with it, a sibling repeat does not step in.
 func TestCommentGivenUp(t *testing.T) {
 	db, first, crit := reportFixture(t)
 	ctx := t.Context()
@@ -335,21 +335,21 @@ func TestCommentGivenUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	for want := 1; want <= MaxCommentFailures; want++ {
-		got, err := UnreportedCritical(ctx, db, first)
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
 		if err != nil || !slices.Equal(findingIDs(got), []int64{crit[0]}) {
 			t.Fatalf("before refusal %d: to report = %v, %v", want, findingIDs(got), err)
 		}
-		if ok, err := ReportSettled(ctx, db, first); err != nil || ok {
+		if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || ok {
 			t.Fatalf("before refusal %d: settled = %v, %v; want not", want, ok, err)
 		}
 		if n, err := FailComment(ctx, db, crit[0]); err != nil || n != want {
 			t.Fatalf("FailComment = %d, %v; want %d", n, err, want)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, first); err != nil || len(got) != 0 {
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || len(got) != 0 {
 		t.Errorf("given up: to report = %v, %v; want none", findingIDs(got), err)
 	}
-	if ok, err := ReportSettled(ctx, db, first); err != nil || !ok {
+	if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || !ok {
 		t.Errorf("given up: settled = %v, %v; want settled", ok, err)
 	}
 	if _, err := FailComment(ctx, db, 9999); !errors.Is(err, ErrNotFound) {
@@ -378,16 +378,16 @@ func TestCommentGivenUp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, second); err != nil || !slices.Equal(findingIDs(got), ids.Kept[:1]) {
-		t.Fatalf("later scan: to report = %v, %v; want its first repeat", findingIDs(got), err)
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || !slices.Equal(findingIDs(got), []int64{crit[1], ids.Kept[0]}) {
+		t.Fatalf("later scan: to report = %v, %v; want its first repeat beside the one declined", findingIDs(got), err)
 	}
 	for range MaxCommentFailures {
 		if _, err := FailComment(ctx, db, ids.Kept[0]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, err := UnreportedCritical(ctx, db, second); err != nil || len(got) != 0 {
-		t.Errorf("repeat given up: to report = %v, %v; want none, no sibling stepping in", findingIDs(got), err)
+	if got, err := UnreportedCritical(ctx, db, "a", "P", "r"); err != nil || !slices.Equal(findingIDs(got), crit[1:]) {
+		t.Errorf("repeat given up: to report = %v, %v; want no sibling stepping in", findingIDs(got), err)
 	}
 }
 
@@ -433,7 +433,7 @@ func TestUnreportedCriticalAcrossScans(t *testing.T) {
 	rep1, rep2 := ids.Kept[0], ids.Kept[1]
 	check := func(step string, want ...int64) {
 		t.Helper()
-		got, err := UnreportedCritical(ctx, db, second)
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
 		if err != nil || !slices.Equal(findingIDs(got), append([]int64{}, want...)) {
 			t.Errorf("%s: to report = %v, %v; want %v", step, findingIDs(got), err, want)
 		}
@@ -455,6 +455,88 @@ func TestUnreportedCriticalAcrossScans(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a repeat of it posted")
+}
+
+// repeatIn stores a scan at commit whose one finding, at line and quoting
+// evidence, repeats the row of; returns the repeat.
+func repeatIn(t *testing.T, db *sql.DB, commit string, of int64, line int, evidence ...string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	id, err := InsertScan(ctx, db, newScan("a", "r", commit), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := CommitChunk(ctx, db, ChunkWrite{
+		Site: FindingSite{ScanID: id, TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-15"},
+		Call: CallOf(CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &id, Day: "2026-12-15", Kind: CallScan},
+			llm.OutcomeOK, llm.CallCost{}),
+		Answer: scan.Answer{Kept: []scan.Finding{idor("injection", line, evidence...)}},
+		Marks:  AnswerMarks{RepeatOf: map[int]int64{0: of}}}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EndScan(ctx, db, id, ScanCompleted, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	return ids.Kept[0]
+}
+
+// What the repo has to post outlives the scan that found it: a critical
+// finding a later scan did not find again is still to post, until one finds
+// it fixed; one found again is posted once, as the newest scan saw it.
+func TestUnreportedCriticalOfTheRepo(t *testing.T) {
+	db, first, crit := reportFixture(t)
+	ctx := t.Context()
+	if err := EndScan(ctx, db, first, ScanCompleted, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, want ...int64) []Finding {
+		t.Helper()
+		got, err := UnreportedCritical(ctx, db, "a", "P", "r")
+		if err != nil || !slices.Equal(findingIDs(got), append([]int64{}, want...)) {
+			t.Fatalf("%s: to report = %v, %v; want %v", step, findingIDs(got), err, want)
+		}
+		return got
+	}
+	check("found", crit...)
+
+	repeatIn(t, db, "c2", crit[0], 7, "x1")
+	newest := repeatIn(t, db, "c3", crit[0], 9, "x1", "more")
+	got := check("the first found again twice", crit[1], newest)
+	if got[1].Line != 9 || got[1].ScanID == first {
+		t.Errorf("finding = %+v, want the newest scan's line and scan", got[1])
+	}
+	for _, other := range [][3]string{{"b", "P", "r"}, {"a", "Q", "r"}, {"a", "P", "q"}} {
+		if got, err := UnreportedCritical(ctx, db, other[0], other[1], other[2]); err != nil || len(got) != 0 {
+			t.Errorf("%v: to report = %v, %v; want none", other, findingIDs(got), err)
+		}
+	}
+
+	next := newScan("a", "r", "c4")
+	next.Fixed = crit[1:]
+	fourth, err := InsertScan(ctx, db, next, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EndScan(ctx, db, fourth, ScanCompleted, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	check("the second fixed", newest)
+	back := repeatIn(t, db, "c5", crit[1], 5, "x3")
+	check("the second back", newest, back)
+
+	// Posted for the repeat, muted there: the judged row keeps its verdict
+	// and is not posted in its place, nor is a later critical finding of its
+	// own that quotes a muted line.
+	if _, _, err := InsertMute(ctx, db, newest, 17, 1, "alice", t0); err != nil {
+		t.Fatal(err)
+	}
+	check("the first muted", back)
+	judged(t, db, "c6", t0, map[string]string{"more": FindingCritical})
+	check("another flaw on the muted line", back)
+	if ok, err := ReportSettled(ctx, db, "a", "P", "r"); err != nil || ok {
+		t.Errorf("settled = %v, %v; want not, the second was never posted", ok, err)
+	}
 }
 
 func TestNotices(t *testing.T) {

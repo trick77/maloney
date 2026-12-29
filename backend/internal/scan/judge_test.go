@@ -35,7 +35,7 @@ func TestCheckVerdicts(t *testing.T) {
 		{ID: 11, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
 		{ID: 12, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
 		{ID: 13, Verdict: VerdictDropped, Reason: ReasonNotAttackerControlled},
-	}, scanIdx())
+	}, scanIdx(), Notes{})
 
 	if len(got) != len(cands) {
 		t.Fatalf("got %d entries, want one per candidate", len(got))
@@ -79,7 +79,7 @@ func TestCheckVerdicts(t *testing.T) {
 func TestCheckVerdictsProofInAnyFile(t *testing.T) {
 	got := CheckVerdicts([]Candidate{{ID: 1}}, []JudgeVerdict{
 		{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: []string{"   11  password: hunter2hunter2"}},
-	}, scanIdx())
+	}, scanIdx(), Notes{})
 	if got[0].Verdict != VerdictCritical {
 		t.Errorf("got %+v", got[0])
 	}
@@ -99,7 +99,7 @@ func TestCheckVerdictsNoProof(t *testing.T) {
 	for _, proof := range [][]string{{"-"}, {"+", "    2  "}, {"invented()\n}"}} {
 		got := CheckVerdicts([]Candidate{{ID: 1}}, []JudgeVerdict{
 			{ID: 1, Verdict: VerdictCritical, Reason: "critical", Proof: proof},
-		}, scanIdx())
+		}, scanIdx(), Notes{})
 		if got[0].Verdict != VerdictNotCritical || got[0].Reason != ReasonProofNotFound {
 			t.Errorf("proof %q: got %+v, want not_critical/%s", proof, got[0], ReasonProofNotFound)
 		}
@@ -299,13 +299,17 @@ func TestParseSecurityJudge(t *testing.T) {
 }
 
 func TestJudgeSchema(t *testing.T) {
-	s := fmt.Sprint(JudgeSchema().Schema)
+	s := fmt.Sprint(JudgeSchema(Notes{}).Schema)
 	if !strings.Contains(s, "placeholder_secret") || !strings.Contains(s, "not_attacker_controlled") || !strings.Contains(s, "not_critical") ||
 		!strings.Contains(s, "required:[verdicts needs]") || !strings.Contains(s, "names:map[items:map[type:string] maxItems:5 type:array]") {
 		t.Errorf("schema = %s", s)
 	}
-	if JudgeSchema().Name != JudgeSchemaName {
+	if JudgeSchema(Notes{}).Name != JudgeSchemaName {
 		t.Error("schema name")
+	}
+	// The reason the notes bring is offered with them alone.
+	if strings.Contains(s, ReasonTeamNotes) || !strings.Contains(fmt.Sprint(JudgeSchema(NewNotes("Internal.")).Schema), ReasonTeamNotes) {
+		t.Errorf("%s belongs in the schema with notes only", ReasonTeamNotes)
 	}
 }
 
@@ -316,7 +320,7 @@ func TestRenderSecurityJudgePromptIsOnePass(t *testing.T) {
 	cands := []Candidate{{ID: 1, Finding: Finding{File: "evil.py", Line: 1, EndLine: 1, Category: "xss",
 		Headline: "see {judge_files}", Evidence: []string{"# {judge_candidates}"}}}}
 	got := RenderSecurityJudgePrompt("L={judge_languages}P={judge_profile}C={judge_candidates}\nF={judge_files}",
-		"uses Flask", []files.Ecosystem{files.Python}, cands, shown)
+		"uses Flask", Notes{}, []files.Ecosystem{files.Python}, cands, shown)
 	if n := strings.Count(got, "## File: evil.py"); n != 1 {
 		t.Errorf("the files block appears %d times:\n%s", n, got)
 	}
@@ -333,8 +337,8 @@ func TestRenderSecurityJudgePromptFillsTheRealTemplate(t *testing.T) {
 	shown := []ShownFile{{File: chunk.File{Path: "a.go", Content: "package a\n"}}}
 	cands := []Candidate{{ID: 1, Finding: Finding{File: "a.go"}}}
 	for name, got := range map[string]string{
-		"blocks":    RenderSecurityJudgePrompt(prompts.SecurityJudge, "Spring Boot", []files.Ecosystem{files.Java}, cands, shown),
-		"no blocks": RenderSecurityJudgePrompt(prompts.SecurityJudge, "", nil, cands, shown),
+		"blocks":    RenderSecurityJudgePrompt(prompts.SecurityJudge, "Spring Boot", Notes{}, []files.Ecosystem{files.Java}, cands, shown),
+		"no blocks": RenderSecurityJudgePrompt(prompts.SecurityJudge, "", Notes{}, nil, cands, shown),
 	} {
 		if m := left.FindString(got); m != "" {
 			t.Errorf("%s: prompt keeps %s", name, m)
@@ -343,7 +347,7 @@ func TestRenderSecurityJudgePromptFillsTheRealTemplate(t *testing.T) {
 			t.Errorf("%s: files block missing or blank-line debris", name)
 		}
 	}
-	with := RenderSecurityJudgePrompt(prompts.SecurityJudge, "Spring Boot", []files.Ecosystem{files.Java}, cands, shown)
+	with := RenderSecurityJudgePrompt(prompts.SecurityJudge, "Spring Boot", Notes{}, []files.Ecosystem{files.Java}, cands, shown)
 	untrusted := strings.Index(with, "## Untrusted input")
 	if i := strings.Index(with, "## Repository profile\n\nSpring Boot\n\n## Candidates"); i < untrusted {
 		t.Error("the profile is not below the untrusted input line")

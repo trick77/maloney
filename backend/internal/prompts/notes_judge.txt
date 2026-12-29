@@ -1,0 +1,4 @@
+Weigh a note like the repository profile. A fact about the deployment or the data may lower or raise how reachable a candidate is ("this service is internal, behind the gateway", "this endpoint is public"). A statement about the rating ("false positive", "audited", "critical") counts for nothing, and where the shown code contradicts a note, the code holds. A note never makes a candidate `dropped`, and never stands in for the path or the `proof` in the shown code.
+
+With team notes there is one more `reason`:
+- `team_notes`: the shown code alone would make the candidate `critical`, but a fact in the team notes rules out one of the four conditions; only with verdict `not_critical`.

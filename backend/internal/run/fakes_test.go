@@ -454,6 +454,8 @@ type fakeModel struct {
 	// each scan call showed.
 	kinds   []string
 	scanned [][]string
+	// prompts are the user messages of the calls, as kinds has them.
+	prompts []string
 	// failScans fails that many scan calls before answering again, as
 	// failOutcome with failErr when set, else as a gateway error.
 	failScans   int
@@ -499,6 +501,7 @@ var (
 func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
 	m.mu.Lock()
 	m.kinds = append(m.kinds, schema.Name)
+	m.prompts = append(m.prompts, user)
 	n := m.count(scan.SchemaName)
 	fail := false
 	if schema.Name == scan.SchemaName && m.failScans > 0 {

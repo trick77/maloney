@@ -33,7 +33,7 @@ func TestLoadEnvDefaults(t *testing.T) {
 		t.Errorf("defaults = %q %q %q %q", c.Addr, c.DataDir, c.TeamsPath, c.LogLevel)
 	}
 	want := Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1, MaxNanoUSDPerDay: 3_000_000_000,
-		MaxChunksPerRepo: 10, MaxCommentsPerPR: 10, ChunkTokens: 150000, CloneMaxBytes: 2147483648}
+		MaxChunksPerRepo: 10, MaxCommentsPerPR: 10, ChunkTokens: 150000, RescanAfterDays: 90, CloneMaxBytes: 2147483648}
 	if c.Scan != want {
 		t.Errorf("scan = %+v, want %+v", c.Scan, want)
 	}
@@ -55,13 +55,14 @@ func TestLoadEnvValues(t *testing.T) {
 		EnvScanMaxChunks:   "25",
 		EnvScanMaxComments: "3",
 		EnvScanChunkTokens: "50000",
+		EnvScanRescanAfter: "30",
 		EnvCloneMaxBytes:   "1048576",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Scan{DayStartHour: 23, DayStartMinute: 59, MaxCallsPerDay: 10, MaxReposPerDay: 4, MaxNanoUSDPerDay: 2_500_000_000,
-		MaxChunksPerRepo: 25, MaxCommentsPerPR: 3, ChunkTokens: 50000, CloneMaxBytes: 1048576}
+		MaxChunksPerRepo: 25, MaxCommentsPerPR: 3, ChunkTokens: 50000, RescanAfterDays: 30, CloneMaxBytes: 1048576}
 	if c.Scan != want {
 		t.Errorf("scan = %+v, want %+v", c.Scan, want)
 	}
@@ -126,6 +127,9 @@ func TestLoadEnvInvalid(t *testing.T) {
 		{EnvScanMaxComments, "ten"},
 		{EnvScanChunkTokens, "0"},
 		{EnvScanChunkTokens, "1.5"},
+		{EnvScanRescanAfter, "0"},
+		{EnvScanRescanAfter, "-1"},
+		{EnvScanRescanAfter, "90d"},
 		{EnvCloneMaxBytes, "0"},
 		{EnvCloneMaxBytes, "2GiB"},
 		{EnvPublicFQDN, "https://maloney.example.com"},

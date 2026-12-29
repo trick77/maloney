@@ -38,6 +38,7 @@ const (
 	EnvScanMaxChunks       = "BACKEND_SCAN_MAX_CHUNKS_PER_REPO"
 	EnvScanMaxComments     = "BACKEND_SCAN_MAX_COMMENTS_PER_PR"
 	EnvScanChunkTokens     = "BACKEND_SCAN_CHUNK_TOKENS" //nolint:gosec // G101: a variable name, not a credential
+	EnvScanRescanAfter     = "BACKEND_SCAN_RESCAN_AFTER_DAYS"
 	EnvCloneMaxBytes       = "BACKEND_CLONE_MAX_BYTES"
 	EnvGitCAFile           = "BACKEND_GIT_CA_FILE"
 	EnvPublicFQDN          = "BACKEND_PUBLIC_FQDN"
@@ -55,6 +56,7 @@ const (
 	DefaultScanMaxChunks   = 10
 	DefaultScanMaxComments = 10
 	DefaultChunkTokens     = 150000
+	DefaultRescanAfterDays = 90
 	DefaultCloneMaxBytes   = 2 << 30 // 2 GiB
 )
 
@@ -89,9 +91,10 @@ type Scan struct {
 	// one call on a large chunk or an expensive model costs many cheap ones.
 	MaxNanoUSDPerDay int64
 	// MaxChunksPerRepo is the chunks one scan has answered before it ends
-	// with the files left unscanned (store.EndChunkLimit): a large repo
-	// would otherwise hold the team's only scan slot for days. The file
-	// order puts entry points first, so the cut takes the tail.
+	// with files left unread (store.EndChunkLimit): a large repo would
+	// otherwise hold the team's only scan slot for days. The file order puts
+	// entry points first, so the cut takes the tail; the repo's next scan
+	// reads it.
 	MaxChunksPerRepo int
 	// MaxCommentsPerPR is the finding comments one report PR holds: a team
 	// cannot work through an unbounded PR. The findings over it wait for the
@@ -101,6 +104,10 @@ type Scan struct {
 	MaxCommentsPerPR int
 	// ChunkTokens is the repository content per scan call.
 	ChunkTokens int
+	// RescanAfterDays is how long a file that did not change counts as read,
+	// and a repository profile is reused: prompts change and a model's answers
+	// vary, so an old answer is asked for again.
+	RescanAfterDays int
 	// CloneMaxBytes is the largest clone kept on disk; a repo over it is
 	// skipped with a fixed status.
 	CloneMaxBytes int64
@@ -261,6 +268,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 			MaxChunksPerRepo: positive(r, EnvScanMaxChunks, DefaultScanMaxChunks),
 			MaxCommentsPerPR: positive(r, EnvScanMaxComments, DefaultScanMaxComments),
 			ChunkTokens:      positive(r, EnvScanChunkTokens, DefaultChunkTokens),
+			RescanAfterDays:  positive(r, EnvScanRescanAfter, DefaultRescanAfterDays),
 			CloneMaxBytes:    int64(positive(r, EnvCloneMaxBytes, DefaultCloneMaxBytes)),
 		},
 		Disabled: map[string]string{},

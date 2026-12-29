@@ -144,11 +144,9 @@ func TestNotFoundAgain(t *testing.T) {
 		"changed, not found":   {body: touched, blind: true, want: true},
 		"changed, found again": {body: touched},
 		"unchanged":            {blind: true},
-		"no blob id stored": {blind: true, want: true, setup: func(e *env) {
-			if _, err := e.db.ExecContext(e.t.Context(), `UPDATE findings SET file_oid = NULL`); err != nil {
-				e.t.Fatal(err)
-			}
-		}},
+		// Whether the file changed is unknown, even when it did.
+		"no blob id stored, unchanged": {blind: true, setup: (*env).dropFileOIDs},
+		"no blob id stored, changed":   {body: touched, blind: true, setup: (*env).dropFileOIDs},
 		// One file per chunk, f01 first: the cap leaves f02 unread.
 		"behind the chunk limit": {body: touched, blind: true, setup: func(e *env) { e.scan.MaxChunksPerRepo = 1 }},
 		"last before the chunk limit": {body: touched, blind: true, want: true,
@@ -194,6 +192,70 @@ func TestNotFoundAgain(t *testing.T) {
 	}
 }
 
+// dropFileOIDs leaves the stored findings as rows from before file_oid.
+func (e *env) dropFileOIDs() {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(e.t.Context(), `UPDATE findings SET file_oid = NULL`); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// A critical finding stored without a blob id stays open and to post when a
+// scan does not repeat it. Once one did, the repeat's blob id tells a changed
+// file, and the next miss resolves it.
+func TestNotFoundAgainWithoutBlobID(t *testing.T) {
+	const file, day4 = "f02.go", "2026-12-17"
+	e := newEnv(t, 20)
+	e.model.critical = true
+	repo := e.addRepo("PRJ", "a", goFiles(3))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	e.dropFileOIDs()
+
+	// scanned runs a day whose scan must complete, and returns the file's rows
+	// and whether the finding is still to post.
+	scanned := func(day string) ([]store.Finding, bool) {
+		t.Helper()
+		before := len(e.scans("t1"))
+		e.runDay(e.runner(), tm, day)
+		if s := e.lastScan("t1", "PRJ", "a"); len(e.scans("t1")) != before+1 || s.Status != store.ScanCompleted {
+			t.Fatalf("%s: last scan = %+v, want a new one, completed", day, s)
+		}
+		rows, err := store.FileFindings(t.Context(), e.db, "t1", "PRJ", "a", file)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("%s: %s's findings = %+v, %v", day, file, rows, err)
+		}
+		post, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows, slices.ContainsFunc(post, func(f store.Finding) bool { return f.File == file })
+	}
+
+	e.commit(repo, "f03.go", vulnFile("f03")+"// moves the head\n")
+	e.model.blind = []string{file}
+	if rows, post := scanned(day2); len(rows) != 1 || rows[0].ResolvedAt != nil || !post {
+		t.Fatalf("not repeated: rows = %+v, to post %v; want the one, open and to post", rows, post)
+	}
+
+	e.commit(repo, "f03.go", vulnFile("f03")+"// moves it again\n")
+	e.model.blind = nil
+	rows, post := scanned(day3)
+	if len(rows) != 2 || rows[0].ResolvedAt != nil || !post {
+		t.Fatalf("repeated: rows = %+v, to post %v; want the finding, open and to post, and its repeat", rows, post)
+	}
+	if r := rows[1]; r.RepeatOf == nil || *r.RepeatOf != rows[0].ID || r.FileOID == nil {
+		t.Fatalf("repeat = %+v, want one of %d with a blob id", r, rows[0].ID)
+	}
+
+	e.commit(repo, file, vulnFile("f02")+"// checked by the caller now\n")
+	e.model.blind = []string{file}
+	rows, post = scanned(day4)
+	if r := rows[0].ResolvedReason; len(rows) != 2 || r == nil || *r != store.ResolvedNotFoundAgain || post {
+		t.Errorf("changed, not repeated: rows = %+v, to post %v; want resolved %q", rows, post, store.ResolvedNotFoundAgain)
+	}
+}
+
 // What a file's rows say about one of its open findings.
 func TestMissed(t *testing.T) {
 	const now = 9 // the completing scan
@@ -207,6 +269,8 @@ func TestMissed(t *testing.T) {
 		return r
 	}
 	other := int64(2)
+	noOID := f
+	noOID.FileOID = nil
 	for name, tc := range map[string]struct {
 		rows []store.Finding
 		oid  string
@@ -216,7 +280,9 @@ func TestMissed(t *testing.T) {
 		"unchanged":                        {[]store.Finding{f}, "old", false},
 		"seen since, unchanged since then": {[]store.Finding{f, row(2, oid("new"), &of, "z()")}, "new", false},
 		"seen since, back to the first":    {[]store.Finding{f, row(2, oid("new"), &of, "z()")}, "old", true},
-		"seen since without a blob id":     {[]store.Finding{f, row(2, nil, &of, "x()")}, "old", true},
+		"seen since without a blob id":     {[]store.Finding{f, row(2, nil, &of, "x()")}, "new", false},
+		"no blob id":                       {[]store.Finding{noOID}, "new", false},
+		"no blob id, seen since, changed":  {[]store.Finding{noOID, row(2, oid("old"), &of, "z()")}, "new", true},
 		// Its line is in a repeat that names another row it overlaps too.
 		"seen since as another's repeat": {[]store.Finding{f, row(2, oid("new"), &other, "y()")}, "new", false},
 		"repeated now":                   {[]store.Finding{f, row(now, oid("new"), &of, "z()")}, "new", false},

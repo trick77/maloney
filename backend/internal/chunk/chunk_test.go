@@ -273,6 +273,44 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+// Shown agrees with what Build does with the file alone: shown to its last
+// line, or skipped.
+func TestShown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"empty":                 {"", true},
+		"whole":                 {"abcd\n", true},
+		"window by window":      {numbered(9), true},
+		"one line over":         {"ab\n" + strings.Repeat("x", 30) + "\n", false},
+		"the last line over":    {numbered(5) + strings.Repeat("x", 30), false},
+		"a line at the budget":  {numbered(5) + strings.Repeat("x", 19) + "\n", true},
+		"a line one over it":    {numbered(5) + strings.Repeat("x", 20) + "\n", false},
+		"no newline at the end": {"abcd", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const budget = 20
+			cost := RawCost(bytesCount)
+			if got := Shown("a.go", tc.content, budget, cost); got != tc.want {
+				t.Errorf("Shown = %v, want %v", got, tc.want)
+			}
+			skipped := false
+			for cur, done := (Cursor{}), false; !done; {
+				ch, err := Build(t.Context(), []string{"a.go"}, cur, budget, cost, mapReader(map[string]string{"a.go": tc.content}, nil), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				skipped = skipped || len(ch.Skipped) > 0
+				cur, done = ch.Next, ch.Done
+			}
+			if skipped == tc.want {
+				t.Errorf("Build skipped the file: %v, Shown wants %v", skipped, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuild_errors(t *testing.T) {
 	files := map[string]string{"a.go": "x\n", "b.go": "y\n"}
 	paths := []string{"a.go", "b.go"}

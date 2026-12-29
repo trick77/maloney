@@ -64,6 +64,84 @@ func fixedAt(ctx context.Context, read chunk.Reader, open []store.Finding) ([]st
 	return fixed, nil
 }
 
+// notFoundAgain are the repo's open findings the scan, completing with read
+// files of its order behind the cursor, did not find again although it could
+// have: it read the finding's file whole, the file changed since the finding
+// was last seen, and nothing the scan stored repeats it (missed). This is how
+// a fix that leaves the quoted lines standing, a check put between them, gets
+// its finding resolved. readErr is a file that could not be read here.
+func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out []store.Finding, readErr, err error) {
+	s, db := sr.scan, w.r.d.DB
+	open, err := store.OpenFindings(ctx, db, s.TeamSlug, s.Project, s.Repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := map[string][]store.Finding{}
+	whole := map[string]bool{}
+	for _, f := range open {
+		at, scanned := sr.plan.Index(f.File)
+		entry, held := sr.tree.Entry(f.File)
+		if !scanned || !held || at >= read {
+			continue
+		}
+		if _, ok := rows[f.File]; !ok {
+			if rows[f.File], err = store.FileFindings(ctx, db, s.TeamSlug, s.Project, s.Repo, f.File); err != nil {
+				return nil, nil, err
+			}
+		}
+		if !missed(f, rows[f.File], s.ID, entry.OID()) {
+			continue
+		}
+		if _, ok := whole[f.File]; !ok {
+			if whole[f.File], err = w.shownWhole(ctx, sr, f.File); err != nil {
+				return nil, err, nil
+			}
+		}
+		if whole[f.File] {
+			out = append(out, f)
+		}
+	}
+	return out, nil, nil
+}
+
+// missed reports whether the scan did not see the open finding f in its file,
+// whose blob id at the scan's commit is oid, though the file changed since a
+// scan last did. rows are all findings stored for the file, oldest first. The
+// scan saw it when a row of its own repeats f or shares a line with it, one
+// dropped in validation included: the model still pointed there. An unchanged
+// file never counts as missed: one answer that differs must not close a flaw.
+// A last sighting without a blob id counts as changed.
+func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) bool {
+	last := f
+	for _, r := range rows {
+		same := r.ID == f.ID || r.RepeatOf != nil && *r.RepeatOf == f.ID
+		overlaps := scan.Overlaps(f.File, f.EvidenceHashes, r.File, r.EvidenceHashes)
+		if r.ScanID == scanID && (same || overlaps) {
+			return false
+		}
+		// A repeat of several rows names one of them only; the others were seen
+		// there all the same.
+		if same || overlaps && r.FileOID != nil {
+			last = r
+		}
+	}
+	return last.FileOID == nil || *last.FileOID != oid
+}
+
+// shownWhole reports whether the chunks of the scan show all of the file: one
+// they skip (chunk.Build) lies behind the cursor unread.
+func (w *dayWork) shownWhole(ctx context.Context, sr *scanRun, path string) (bool, error) {
+	content, err := chunk.SourceReader(sr.tree)(ctx, path)
+	switch {
+	case errors.Is(err, gitrepo.ErrNoEntry), errors.Is(err, gitrepo.ErrNotFile), errors.Is(err, gitrepo.ErrFileTooLarge),
+		errors.Is(err, chunk.ErrBinary):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return chunk.Shown(path, content, w.r.d.Scan.ChunkTokens, chunk.RenderedCost(w.r.count)), nil
+}
+
 func idsOf(fs []store.Finding) []int64 {
 	out := make([]int64, len(fs))
 	for i, f := range fs {
@@ -72,10 +150,11 @@ func idsOf(fs []store.Finding) []int64 {
 	return out
 }
 
-// logResolved logs each finding the scan resolved at its start.
-func (w *dayWork) logResolved(ctx context.Context, s *store.Scan, fixed []store.Finding) {
+// logResolved logs each finding the scan resolved, for reason
+// (store.ResolvedGone, store.ResolvedNotFoundAgain).
+func (w *dayWork) logResolved(ctx context.Context, s *store.Scan, fixed []store.Finding, reason string) {
 	for _, f := range fixed {
 		w.r.log.InfoContext(ctx, "finding_resolved", "project", s.Project, "repo", s.Repo, "scan", s.ID,
-			"finding", f.ID, "file", f.File, "verdict", f.Status)
+			"finding", f.ID, "file", f.File, "verdict", f.Status, "reason", reason)
 	}
 }

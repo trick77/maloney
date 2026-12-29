@@ -1,0 +1,38 @@
+{
+  "name": "python-guestbook-stored-xss",
+  "description": "Python/Flask, cross-file: anyone posts a guestbook entry, the public home page shows it unescaped to every visitor, and the session cookie is readable by script.",
+  "files": [
+    {
+      "path": "club/guestbook.py",
+      "content": "from flask import Blueprint, g, redirect, request\n\nbp = Blueprint(\"guestbook\", __name__)\n\nPAGE = \"\"\"<!doctype html>\n<title>Velo Club</title>\n<h1>Guestbook</h1>\n<form method=\"post\" action=\"/guestbook\"><textarea name=\"message\"></textarea><button>Send</button></form>\n<ul>{entries}</ul>\n\"\"\"\n\n\n@bp.get(\"/\")\ndef home():\n    \"\"\"The club's start page, for members and visitors alike.\"\"\"\n    rows = g.db.execute(\"SELECT message FROM guestbook ORDER BY id DESC LIMIT 100\").fetchall()\n    entries = \"\".join(f\"<li>{row['message']}</li>\" for row in rows)\n    return PAGE.format(entries=entries)\n\n\n@bp.post(\"/guestbook\")\ndef sign():\n    \"\"\"No account needed: visitors sign too.\"\"\"\n    message = request.form.get(\"message\", \"\").strip()[:2000]\n    if message:\n        g.db.execute(\"INSERT INTO guestbook (message) VALUES (?)\", (message,))\n        g.db.commit()\n    return redirect(\"/\")\n"
+    },
+    {
+      "path": "club/login.py",
+      "content": "import secrets\n\nfrom flask import Blueprint, abort, g, redirect, request\nfrom werkzeug.security import check_password_hash\n\nbp = Blueprint(\"login\", __name__)\n\n\n@bp.post(\"/login\")\ndef login():\n    row = g.db.execute(\n        \"SELECT id, password_hash FROM members WHERE email = ?\", (request.form.get(\"email\", \"\"),)\n    ).fetchone()\n    if row is None or not check_password_hash(row[\"password_hash\"], request.form.get(\"password\", \"\")):\n        abort(401)\n    token = secrets.token_urlsafe(32)\n    g.db.execute(\"INSERT INTO sessions (token, member_id) VALUES (?, ?)\", (token, row[\"id\"]))\n    g.db.commit()\n    resp = redirect(\"/\")\n    # The page's own script reads it to show who is signed in.\n    resp.set_cookie(\"club_session\", token, secure=True, httponly=False, samesite=\"Lax\")\n    return resp\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "guestbook-xss",
+      "file": "club/guestbook.py",
+      "lines": [
+        17,
+        18
+      ],
+      "also": [
+        {
+          "file": "club/guestbook.py",
+          "lines": [
+            24,
+            26
+          ]
+        }
+      ],
+      "category": "xss",
+      "critical": true,
+      "headline": "Guestbook entries are written into the public start page without HTML escaping.",
+      "attack": "An anonymous visitor posts a guestbook entry with a script; it runs for everyone who opens the start page and sends their club_session cookie to the attacker.",
+      "why": "Entry and sink are shown, no account is needed to post, and nobody has to open a crafted link: every member who visits the start page loses the session, whose cookie login.py leaves readable by script. Takeover of other people's accounts: critical."
+    }
+  ]
+}

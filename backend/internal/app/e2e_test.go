@@ -363,6 +363,12 @@ func TestFindingLifecycle(t *testing.T) {
 	if text := prs[1].Comments[0].Text; !strings.Contains(text, head) || !strings.Contains(text, "Zeile 4") {
 		t.Errorf("day 3's comment = %s\nwant line 4 linked at %s", text, head)
 	}
+	// The status page lists it, linked to its line at the commit last scanned.
+	if html := statusPage(t, e.a, "/findings"); !strings.Contains(html, fmt.Sprintf(`href="%s/projects/%s/repos/%s/browse/%s?at=%s#4"`,
+		e.forge.URL, fakes.SeedProject, fakes.SeedVulnerable, fakes.FlawFile, head)) ||
+		!strings.Contains(html, fmt.Sprintf(">PR #%d</a>", prs[1].ID)) {
+		t.Errorf("the findings tab lacks the finding's links: %s", html)
+	}
 	for _, event := range []string{"finding_resolved", "finding_reopened"} {
 		if n := strings.Count(e.logs.String(), "msg="+event); n != 1 {
 			t.Errorf("%s logged %d times, want once", event, n)

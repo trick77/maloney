@@ -136,6 +136,7 @@ type findingsStats struct {
 	CriticalSub string
 	PRs         []tile
 	PRStates    split
+	List        listView
 }
 
 type costStats struct {
@@ -243,7 +244,11 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 	if err != nil {
 		return findingsStats{}, err
 	}
-	var v findingsStats
+	list, err := listOf(ctx, d, t, now)
+	if err != nil {
+		return findingsStats{}, err
+	}
+	v := findingsStats{List: list}
 	v.funnel(f)
 	v.critical(f)
 	v.reportPRs(p, now)

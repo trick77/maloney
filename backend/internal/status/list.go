@@ -1,0 +1,201 @@
+package status
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/report"
+	"github.com/trick77/maloney/internal/scan"
+	"github.com/trick77/maloney/internal/store"
+)
+
+// The findings list of the Findings tab. Its texts come from a model that read
+// untrusted repository content, and from reviewers: they reach the template as
+// plain strings, which html/template escapes, never as template.HTML or a URL.
+// Evidence and proof are masked as in the PR comments (report.QuotedLines).
+
+// ListLimit is the most findings a team's list shows.
+const ListLimit = 200
+
+// choice is a value of a list filter: what it is called in the query and on
+// the page, and what the store is asked to keep, nil for all.
+type choice struct {
+	value, label string
+	keep         []string
+}
+
+// The filters' values, the default first.
+var (
+	stateChoices = []choice{
+		{"open", "open", []string{store.StateOpen}},
+		{"resolved", "resolved", []string{store.StateResolved}},
+		{"muted", "muted", []string{store.StateMuted}},
+		{"all", "all", nil},
+	}
+	verdictChoices = []choice{
+		{"all", "all", nil},
+		{"critical", "critical", []string{store.FindingCritical}},
+		{"not_critical", "not critical", []string{store.FindingNotCritical}},
+	}
+)
+
+// listFilter is what the request asks the lists for.
+type listFilter struct {
+	state, verdict choice
+}
+
+// filterOf reads the filter off a query; a value that is none of the choices
+// is the default.
+func filterOf(q url.Values) listFilter {
+	pick := func(from []choice, value string) choice {
+		for _, c := range from {
+			if c.value == value {
+				return c
+			}
+		}
+		return from[0]
+	}
+	return listFilter{state: pick(stateChoices, q.Get("state")), verdict: pick(verdictChoices, q.Get("verdict"))}
+}
+
+// href is the Findings tab under f, relative as the tabs' links are, at the
+// team's list. Defaults are left out.
+func (f listFilter) href(team string) string {
+	q := url.Values{}
+	if f.state.value != stateChoices[0].value {
+		q.Set("state", f.state.value)
+	}
+	if f.verdict.value != verdictChoices[0].value {
+		q.Set("verdict", f.verdict.value)
+	}
+	u := url.URL{Path: "findings", RawQuery: q.Encode(), Fragment: "findings-" + team}
+	return u.String()
+}
+
+// filterView is one filter as a row of links.
+type filterView struct {
+	Label   string
+	Choices []tabView
+}
+
+func (f listFilter) view(team string) []filterView {
+	state, verdict := filterView{Label: "State"}, filterView{Label: "Verdict"}
+	for _, c := range stateChoices {
+		to := listFilter{state: c, verdict: f.verdict}
+		state.Choices = append(state.Choices, tabView{Label: c.label, Href: to.href(team), Current: c.value == f.state.value})
+	}
+	for _, c := range verdictChoices {
+		to := listFilter{state: f.state, verdict: c}
+		verdict.Choices = append(verdict.Choices, tabView{Label: c.label, Href: to.href(team), Current: c.value == f.verdict.value})
+	}
+	return []filterView{state, verdict}
+}
+
+// listView is a team's list; Cut says that it was cut, "" when it was not.
+type listView struct {
+	Filters []filterView
+	Rows    []findingView
+	Cut     string
+}
+
+// findingView is one finding. File links to URL, "" for no link.
+type findingView struct {
+	Headline, Category  string
+	Explanation, Attack string
+	Evidence, Proof     string
+	Masked              bool
+	Verdict             cell
+	Reason              string
+	Project, Repo       string
+	Place, Commit, URL  string
+	Age                 cell
+	State               cell
+	Notes               []string
+	PR                  prView
+	Reported            string
+}
+
+func listOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (listView, error) {
+	fs, err := store.ListFindings(ctx, d.DB, store.FindingFilter{Team: t.Slug, States: d.filter.state.keep,
+		Verdicts: d.filter.verdict.keep, Limit: ListLimit + 1})
+	if err != nil {
+		return listView{}, err
+	}
+	v := listView{Filters: d.filter.view(t.Slug)}
+	if len(fs) > ListLimit {
+		fs = fs[:ListLimit]
+		v.Cut = fmt.Sprintf("Only the newest %d are shown.", ListLimit)
+	}
+	for _, f := range fs {
+		v.Rows = append(v.Rows, d.findingRow(t, f, now))
+	}
+	return v, nil
+}
+
+func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) findingView {
+	f := l.Finding
+	at := func(t time.Time) string { return abs(t.In(now.Location())) }
+	v := findingView{Headline: oneLine(f.Headline), Category: oneLine(f.Category),
+		Explanation: strings.TrimSpace(report.Clean(f.Explanation)), Attack: strings.TrimSpace(report.Clean(f.Attack)),
+		Project: f.Project, Repo: f.Repo, Commit: shortSHA(l.Seen.CommitID),
+		Age: cell{Text: compact(now.Sub(f.CreatedAt)), Title: "first found " + at(f.CreatedAt)}}
+
+	evidence, hidEvidence := report.QuotedLines(f.Evidence, f.HasSecret)
+	proof, hidProof := report.QuotedLines(f.Proof, f.HasSecret)
+	v.Evidence, v.Proof = strings.Join(evidence, "\n"), strings.Join(proof, "\n")
+	v.Masked = hidEvidence || hidProof
+
+	v.Verdict = cell{Text: "not critical"}
+	if l.Verdict == store.FindingCritical {
+		v.Verdict = cell{Text: "critical", Class: "bad"}
+	}
+	// A critical verdict's reason is always "critical".
+	if f.JudgeReason != nil && *f.JudgeReason != scan.VerdictCritical {
+		v.Reason = strings.ReplaceAll(oneLine(*f.JudgeReason), "_", " ")
+	}
+
+	v.Place = oneLine(f.File) + ":" + strconv.Itoa(l.Seen.Line)
+	if l.Seen.EndLine > l.Seen.Line {
+		v.Place += "-" + strconv.Itoa(l.Seen.EndLine)
+	}
+	if d.BrowseURL != nil && l.Seen.CommitID != "" {
+		v.URL = d.BrowseURL(t, f.Project, f.Repo, f.File, l.Seen.CommitID, l.Seen.Line)
+	}
+
+	switch {
+	case l.State == store.StateMuted:
+		v.State = cell{Text: "muted", Class: "off", Title: "marked a false positive in a report PR"}
+		if m := l.Mute; m != nil {
+			v.Notes = append(v.Notes, "by "+oneLine(m.MutedBy)+", "+ago(m.CreatedAt, now))
+			if m.Reason != nil {
+				v.Notes = append(v.Notes, strings.TrimSpace(report.Clean(*m.Reason)))
+			}
+		}
+	case l.State == store.StateResolved:
+		v.State = cell{Text: "resolved", Class: "on", Title: "a later scan found its lines gone"}
+		if f.ResolvedAt != nil {
+			v.Notes = append(v.Notes, ago(*f.ResolvedAt, now))
+			v.State.Title += ", " + at(*f.ResolvedAt)
+		}
+	case l.Report != nil:
+		v.State = cell{Text: "reported", Class: "run"}
+	default:
+		v.State = cell{Text: "not reported", Class: "off"}
+		if l.Verdict != store.FindingCritical {
+			v.State.Title = "only critical findings are reported"
+		}
+	}
+	if r := l.Report; r != nil && r.PR.PRID != nil {
+		v.PR = prView{Text: "PR #" + strconv.Itoa(*r.PR.PRID), URL: t.Forge.PRURL(f.Project, f.Repo, *r.PR.PRID)}
+		v.Reported = "reported " + at(r.At) + ", pull request " + r.PR.State
+	}
+	return v
+}
+
+// oneLine is untrusted text on one line, cleaned; the template escapes it.
+func oneLine(s string) string { return strings.Join(strings.Fields(report.Clean(s)), " ") }

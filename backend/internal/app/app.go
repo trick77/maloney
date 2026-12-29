@@ -211,6 +211,14 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	pageDeps := status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
 		Now: now, Repos: runner.Repos,
+		BrowseURL: func(t *config.Team, project, repo, path, commit string, line int) string {
+			// The page lists findings without links rather than not at all.
+			client, err := forges.get(t)
+			if err != nil {
+				return ""
+			}
+			return client.BrowseURL(project, repo, path, commit, line)
+		},
 	}
 	// Without a sign-in User stays nil: the tabs then show no team's data.
 	if signIn != nil {

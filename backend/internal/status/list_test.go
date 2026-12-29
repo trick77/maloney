@@ -138,6 +138,31 @@ func TestFindingsList(t *testing.T) {
 	}
 }
 
+// The lifecycle figures: what is open by age, whenever it was found, and what
+// was fixed in the period, per verdict. A muted finding is in neither.
+func TestLifecycleFigures(t *testing.T) {
+	d, s := listDeps(t)
+	s.flaw(1, store.FindingNotCritical, "limited_impact", t0.AddDate(0, 0, -100), store.Finding{Headline: "Old flaw"})
+	figures, _ := cutAt(t, page(t, d, "/findings"))
+	bar := func(label, width, value string) string {
+		return `<span class="l">` + label + `</span><svg class="hb" aria-hidden="true" focusable="false"><rect width="` + width +
+			`" height="12" rx="4"/><rect width="4" height="12"/></svg><b>` + value + `</b>`
+	}
+	wantAll(t, figures,
+		tileOf("Critical", "1"), tileOf("Not critical", "2"),
+		bar("under 7 days", "100.00%", `1<span class="of">0 critical</span>`), bar("7 to 30 days", "100.00%", `1<span class="of">1 critical</span>`),
+		`<span class="l">30 to 90 days</span><svg class="hb" aria-hidden="true" focusable="false"></svg><b>0<span class="of">0 critical</span></b>`,
+		bar("90 days and more", "100.00%", `1<span class="of">0 critical</span>`),
+		// Found seven days ago, fixed two days ago.
+		tileOf("Fixed, critical", "1"), tileOf("Median time to fix, critical", "5d"),
+		tileOf("Fixed, not critical", "0"), naTile("Median time to fix, not critical", "none fixed"))
+
+	// Fixed before the period: no figure.
+	d.Now = func() time.Time { return t0.AddDate(0, 0, 60) }
+	figures, _ = cutAt(t, page(t, d, "/findings"))
+	wantAll(t, figures, tileOf("Fixed, critical", "0"), naTile("Median time to fix, critical", "none fixed"))
+}
+
 // Without a link's parts the place stands as text.
 func TestFindingsListWithoutLink(t *testing.T) {
 	d, _ := listDeps(t)

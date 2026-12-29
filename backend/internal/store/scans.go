@@ -66,8 +66,8 @@ const (
 	// EndBranchGone: the scanned branch is no longer on the forge.
 	EndBranchGone = "branch_gone"
 	// EndChunkLimit: a completed scan that reached the per-repo chunk cap
-	// (config.Scan.MaxChunksPerRepo) with files left; those were never
-	// scanned, files_scanned < files_total shows the gap.
+	// (config.Scan.MaxChunksPerRepo) with files left, files_scanned <
+	// files_total shows the gap; the repo's next scan reads them.
 	EndChunkLimit = "chunk_limit"
 )
 
@@ -172,14 +172,16 @@ func endScan(ctx context.Context, q Querier, scanID int64, status, reason string
 }
 
 // ResetCursor restarts a running scan from index 0 at the same commit: the
-// recomputed file order hashes differently (a release changed the ordering
-// rules). File counters, chunks_scanned and failed_attempts restart too; the
-// repository profile and the findings stay.
-func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal int, now time.Time) error {
+// recomputed list of its files hashes differently (a release changed the
+// ordering rules). File counters, chunks_scanned and failed_attempts restart
+// too; the repository profile and the findings stay, and so do the rows of the
+// files it read, which are among the list's again.
+func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal, filesUnchanged int,
+	now time.Time) error {
 	return execOne(ctx, q, fmt.Sprintf("reset scan %d", scanID), `
-		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_scanned = 0,
-		       files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
-		WHERE id = ? AND status = ?`, orderHash, filesTotal, formatTime(now), scanID, ScanRunning)
+		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_unchanged = ?,
+		       files_scanned = 0, files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
+		WHERE id = ? AND status = ?`, orderHash, filesTotal, filesUnchanged, formatTime(now), scanID, ScanRunning)
 }
 
 // ChunkWrite is one scanned chunk as CommitChunk commits it: the answer's
@@ -404,19 +406,12 @@ func LastScan(ctx context.Context, q Querier, team, project, repo string) (*Scan
 		ORDER BY id DESC LIMIT 1`, team, project, repo)
 }
 
-// LastCompletedScan is the repo's newest completed scan, nil when none
-// completed: a head equal to its CommitID means nothing changed, skip.
-func LastCompletedScan(ctx context.Context, q Querier, team, project, repo string) (*Scan, error) {
-	return oneScan(ctx, q, scanSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ? AND status = ?
-		ORDER BY id DESC LIMIT 1`, team, project, repo, ScanCompleted)
-}
-
 // RotationOrder sorts the candidate repos (the team's repos the caller
 // listed, exclusions applied) into the order to try them: repos never
 // scanned first, then by the last activity of their newest scan (its
 // updated_at), oldest first; ties by project key without case, then repo
 // slug. Project keys match the stored scans without case. The caller still
-// skips the ones whose head is unchanged or whose report PR is open.
+// skips the ones with nothing new to read or whose report PR is open.
 func RotationOrder(ctx context.Context, q Querier, team string, candidates []RepoRef) ([]RepoRef, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT upper(project_key), repo_slug, max(updated_at) FROM scans WHERE team_slug = ?

@@ -11,7 +11,6 @@ import (
 	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/maloney/internal/config"
-	"github.com/trick77/maloney/internal/files"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/onboarding"
@@ -479,11 +478,13 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 	w.r.log.WarnContext(ctx, "repo_failed", "project", project, "repo", repo, "step", what, logging.Err(err))
 }
 
-// start tries a repo for a new scan: skipped when its default branch is
-// unchanged since its last completed scan (or since it was found too large),
-// or while it has a live report PR (a declined one reopened on the forge
-// included); else fetched, ordered, its open findings checked against the new
-// commit (fixedAt) and scanned.
+// start tries a repo for a new scan: skipped when its last scan left nothing
+// to read at its default branch's head (nothingNew) or found it too large
+// there, or while it has a live report PR (a declined one reopened on the
+// forge included); else fetched, ordered, its open findings checked against
+// the new commit (fixedAt) and what is to read of it (newList) scanned. That
+// may be no file: the scan then completes at once, so that the next day skips
+// the repo without a clone.
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
 	db := r.d.DB
@@ -522,15 +523,17 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 	if last, err := store.LastScan(ctx, db, w.team.Slug, project, slug); err != nil {
 		return err
-	} else if last != nil && last.Status == store.ScanTooLarge && last.CommitID == head {
-		w.skip(ctx, project, slug, "too_large_unchanged")
-		return nil
-	}
-	if done, err := store.LastCompletedScan(ctx, db, w.team.Slug, project, slug); err != nil {
-		return err
-	} else if done != nil && done.CommitID == head {
-		w.skip(ctx, project, slug, "unchanged")
-		return nil
+	} else if last != nil {
+		if last.Status == store.ScanTooLarge && last.CommitID == head {
+			w.skip(ctx, project, slug, "too_large_unchanged")
+			return nil
+		}
+		if done, err := r.nothingNew(ctx, last, head); err != nil {
+			return err
+		} else if done {
+			w.skip(ctx, project, slug, "unchanged")
+			return nil
+		}
 	}
 	if pr, err := store.LivePR(ctx, db, w.team.Slug, project, slug); err != nil {
 		return err
@@ -578,8 +581,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		w.removeClone(ctx, repo)
 		return nil
 	}
-	id, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch,
-		CommitID: commit, OrderHash: files.HashPaths(sr.plan.Paths()), FilesTotal: len(sr.plan.Files), Fixed: idsOf(fixed)}, r.now())
+	id, err := store.InsertScan(ctx, db, sr.newScan(branch, commit, fixed), r.now())
 	if err != nil {
 		w.recordFetch(ctx, repo, nil, st, nil)
 		sr.close()
@@ -592,7 +594,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		return cmp.Or(err, fmt.Errorf("scan %d vanished", id))
 	}
 	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
-		"files", len(sr.plan.Files))
+		"files", len(sr.list), "unchanged", sr.scan.FilesUnchanged)
 	w.logResolved(ctx, sr.scan, fixed, store.ResolvedGone)
 	return w.work(ctx, sr)
 }

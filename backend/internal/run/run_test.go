@@ -136,7 +136,9 @@ func TestHeadMovedScanFinishes(t *testing.T) {
 	if old.Status != store.ScanRunning || old.NextIndex != 1 {
 		t.Fatalf("day 1 scan = %+v", old)
 	}
-	e.commit(r, "f03.go", vulnFile("f03"))
+	for _, name := range []string{"f03", "f04", "f05"} {
+		e.commit(r, name+".go", vulnFile(name))
+	}
 
 	e.runDay(e.runner(), tm, day2)
 	scans := e.scans("t1")
@@ -158,8 +160,8 @@ func TestHeadMovedScanFinishes(t *testing.T) {
 	if len(scans) != 2 {
 		t.Fatalf("scans = %+v, want a new one at the new head", scans)
 	}
-	if n := scans[1]; n.Status != store.ScanRunning || n.CommitID != r.head || n.FilesTotal != 3 {
-		t.Errorf("new scan = %+v, want running at %s over 3 files", n, r.head)
+	if n := scans[1]; n.Status != store.ScanRunning || n.CommitID != r.head || n.FilesTotal != 3 || n.FilesUnchanged != 2 {
+		t.Errorf("new scan = %+v, want running at %s over the 3 new files", n, r.head)
 	}
 }
 

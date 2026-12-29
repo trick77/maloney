@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
@@ -30,21 +32,29 @@ func write(t *testing.T, dir, name, content string) {
 	}
 }
 
-// checkout is a directory of n small Go files, more than one chunk of
+func TestMain(m *testing.M) {
+	gittest.Isolate()
+	os.Exit(m.Run())
+}
+
+// checkout is a git checkout tracking n small Go files, more than one chunk of
 // padTokens, beside files production does not scan.
 func checkout(t *testing.T, n int) string {
 	t.Helper()
+	gittest.Bin(t)
 	dir := filepath.Join(t.TempDir(), "service")
 	for i := range n {
 		write(t, dir, fmt.Sprintf("pkg/f%03d.go", i),
 			fmt.Sprintf("package pkg\n\nfunc f%03d(in string) string {\n\treturn decorate%03d(in, %d)\n}\n", i, i, i))
 	}
 	for name, content := range map[string]string{
-		".git/config.yaml": "a: b\n", "node_modules/x.js": "x()\n", "README.md": "prose\n", "pkg/f_test.go": "package pkg\n",
+		"node_modules/x.js": "x()\n", "README.md": "prose\n", "pkg/f_test.go": "package pkg\n",
 		"pkg/empty.go": "", "pkg/bom.go": "\ufeff", "pkg/nul.go": "package\x00pkg\n",
 	} {
 		write(t, dir, name, content)
 	}
+	gittest.Git(t, dir, "init", "-q")
+	gittest.Git(t, dir, "add", ".")
 	return dir
 }
 
@@ -79,18 +89,68 @@ func shownNames(ch shownChunk) []string {
 	return out
 }
 
+func fillerNames(p *Pad) []string {
+	var out []string
+	for _, f := range p.filler {
+		out = append(out, f.file.Path)
+	}
+	return out
+}
+
 func TestLoadPad_onlyScannedFiles(t *testing.T) {
 	t.Parallel()
 	p := loadPad(t, checkout(t, 3), padTokens)
-	var got []string
-	for _, f := range p.filler {
-		got = append(got, f.file.Path)
-	}
-	if want := []string{"lib/pkg/f000.go", "lib/pkg/f001.go", "lib/pkg/f002.go"}; !slices.Equal(got, want) {
+	if got, want := fillerNames(p), []string{"lib/pkg/f000.go", "lib/pkg/f001.go", "lib/pkg/f002.go"}; !slices.Equal(got, want) {
 		t.Errorf("filler %v, want %v", got, want)
 	}
 	if p.Dir != "service" {
 		t.Errorf("dir %q, want the base name alone", p.Dir)
+	}
+}
+
+func TestLoadPad_onlyTrackedFiles(t *testing.T) {
+	t.Parallel()
+	dir := checkout(t, 2)
+	write(t, dir, "config/tracked.env", "PORT=8080\n")
+	write(t, dir, ".gitignore", "ignored.go\n")
+	outside := t.TempDir()
+	write(t, outside, "outside.go", "package outside\n")
+	if err := os.Symlink(filepath.Join(outside, "outside.go"), filepath.Join(dir, "pkg", "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, dir, "add", ".")
+	write(t, dir, ".env", "TOKEN=x\n")
+	write(t, dir, "pkg/new.go", "package pkg\n")
+	write(t, dir, "pkg/ignored.go", "package pkg\n")
+	if err := os.Remove(filepath.Join(dir, "pkg", "f001.go")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"lib/config/tracked.env", "lib/pkg/f000.go"}
+	if got := fillerNames(loadPad(t, dir, padTokens)); !slices.Equal(got, want) {
+		t.Errorf("filler %v, want %v", got, want)
+	}
+	// The untracked .env is of a kind that is filler once tracked.
+	gittest.Git(t, dir, "add", ".env")
+	if got := fillerNames(loadPad(t, dir, padTokens)); !slices.Contains(got, "lib/.env") {
+		t.Errorf("filler %v, want the tracked .env too", got)
+	}
+}
+
+func TestLoadPad_noCheckout(t *testing.T) {
+	t.Parallel()
+	gittest.Bin(t)
+	dir := t.TempDir()
+	write(t, dir, "a.go", "package a\n")
+	if _, err := LoadPad(t.Context(), dir, padTokens, options(nil).Count); err == nil || !strings.Contains(err.Error(), "a git checkout is needed") {
+		t.Errorf("error %v, want one that asks for a git checkout", err)
+	}
+}
+
+func TestLoadPad_noGit(t *testing.T) {
+	dir := checkout(t, 1)
+	t.Setenv("PATH", t.TempDir())
+	if _, err := LoadPad(t.Context(), dir, padTokens, options(nil).Count); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("error %v, want %v", err, exec.ErrNotFound)
 	}
 }
 

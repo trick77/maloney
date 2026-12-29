@@ -19,9 +19,11 @@ counts. Each case is then scanned three times, its files at the start, in the mi
 other filler each time. Controls stay unpadded, the judge alone too. Case, position, directory and size fix the chunk,
 so a rerun on the same checkout sends the same prompts.
 
-- **The checkout goes to the model**, untracked files included, and the findings in it into the JSON: use a fresh clone
-  of a public repository. Name it and its commit in the row's notes, the JSON holds only the directory's name.
-- Not maloney's own: its tree holds the corpus with the answers.
+- **The checkout goes to the model**, and the findings in it into the JSON. Only files git tracks are filler, an untracked
+  or ignored `.env` never is; a directory that is no git checkout is refused. Tracked files go as they are on disk, local
+  edits included.
+- Up to you: use a clean clone of a public repository, nothing checks that. Name it and its commit in the row's notes, the
+  JSON holds only the directory's name. Not maloney's own: its tree holds the corpus with the answers.
 - The whole corpus is 48 scans, about 7 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 

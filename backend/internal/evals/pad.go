@@ -1,14 +1,17 @@
 package evals
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/files"
@@ -51,9 +54,10 @@ type fillerFile struct {
 	cost int
 }
 
-// LoadPad reads the filler from dir: the files production would scan of it
-// (files.Order), .git left out, sorted by path. It reads the directory, not a
-// commit: untracked files are filler too.
+// LoadPad reads the filler from dir, a git checkout: the tracked files
+// production would scan of it (files.Order), sorted by path, as they are on
+// disk. The filler goes to the model, and an untracked file is where a
+// checkout keeps its credentials.
 func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string) int) (*Pad, error) {
 	if chunkTokens <= 0 {
 		return nil, fmt.Errorf("chunk size %d: must be positive", chunkTokens)
@@ -67,7 +71,11 @@ func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	src, err := newDirSource(root)
+	tracked, err := trackedFiles(ctx, abs)
+	if err != nil {
+		return nil, err
+	}
+	src, err := newDirSource(root, tracked)
 	if err != nil {
 		return nil, err
 	}
@@ -93,38 +101,50 @@ func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string
 	return p, nil
 }
 
-// dirSource is a directory as the tree production reads from.
+// trackedFiles are the paths git tracks under dir, relative to it. An error
+// when dir is in no git checkout.
+func trackedFiles(ctx context.Context, dir string) ([]string, error) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("git lists the files to pad with: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, git, "-C", dir, "ls-files", "-z") //nolint:gosec // G204: argv without a shell, dir is the operator's own flag
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("a git checkout is needed: git ls-files: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	// A path in a merge conflict is listed once per side.
+	return slices.Compact(strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })), nil
+}
+
+// dirSource is a checkout's tracked files as the tree production reads from.
 type dirSource struct {
 	root    *os.Root
 	entries []gitrepo.Entry
 }
 
-// newDirSource lists root's files and symlinks. .git is a file in a worktree,
-// so it is skipped by name, whatever it is.
-func newDirSource(root *os.Root) (dirSource, error) {
+// newDirSource is the files and symlinks among root's tracked paths. One
+// deleted on disk is left out, as is a submodule, a directory.
+func newDirSource(root *os.Root, tracked []string) (dirSource, error) {
 	s := dirSource{root: root}
-	err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case d.Name() == ".git" && d.IsDir():
-			return fs.SkipDir
-		case d.Name() == ".git" || d.IsDir():
-			return nil
+	for _, p := range tracked {
+		info, err := root.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
-		info, err := d.Info()
 		if err != nil {
-			return err
+			return s, err
 		}
-		switch d.Type() {
+		switch info.Mode().Type() {
 		case 0:
 			s.entries = append(s.entries, gitrepo.Entry{Path: p, Mode: "100644", Size: info.Size()})
 		case fs.ModeSymlink:
 			s.entries = append(s.entries, gitrepo.Entry{Path: p, Mode: "120000", Size: info.Size()})
 		}
-		return nil
-	})
-	return s, err
+	}
+	return s, nil
 }
 
 func (s dirSource) Entries() []gitrepo.Entry { return s.entries }

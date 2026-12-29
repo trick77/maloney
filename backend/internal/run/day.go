@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/trick77/ship/kit/logging"
@@ -86,6 +84,9 @@ type dayWork struct {
 	// their repos are unknown, not unheld, so their running scan is not
 	// ended as gone.
 	unlisted map[string]bool
+	// whole are the repos of each project listed today, by key (upper case);
+	// one gone from the forge has none.
+	whole map[string][]store.RepoRef
 	// tried are the repos worked or passed over today: each at most once.
 	tried map[repoKey]bool
 	// scanned are the repos that got scan work today (work ran on their
@@ -133,7 +134,7 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		return "", fmt.Errorf("model client: %w", err)
 	}
 	w := &dayWork{r: r, team: team, day: day, fg: fg, asker: asker, held: map[repoKey]bool{}, tried: map[repoKey]bool{},
-		scanned: map[repoKey]bool{}, unlisted: map[string]bool{}}
+		scanned: map[repoKey]bool{}, unlisted: map[string]bool{}, whole: map[string][]store.RepoRef{}}
 	if w.repos, err = w.listRepos(ctx); err != nil {
 		return "", err
 	}
@@ -149,7 +150,7 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 		w.held[keyOf(c.ref.Project, c.ref.Repo)] = true
 		refs = append(refs, c.ref)
 	}
-	r.setKnown(team.Slug, refs, slices.Sorted(maps.Keys(w.unlisted)))
+	r.setKnown(team.Slug, refs, w.whole, w.unlisted)
 	if running, err := store.RunningScan(ctx, r.d.DB, team.Slug); err != nil {
 		return "", err
 	} else if running != nil {
@@ -352,20 +353,23 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 			}
 			continue
 		}
+		key := strings.ToUpper(s.Key)
 		listed, err := w.fg.ListProjectRepos(ctx, s.Key)
 		if err != nil {
 			if forge.Status(err) == http.StatusNotFound {
+				w.whole[key] = nil
 				w.r.log.WarnContext(ctx, "project_gone", "project", s.Key)
 				continue
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			w.unlisted[strings.ToUpper(s.Key)] = true
+			w.unlisted[key] = true
 			errs = append(errs, fmt.Errorf("list project %s: %w", s.Key, err))
 			w.r.log.WarnContext(ctx, "project_unlisted", "project", s.Key, logging.Err(err))
 			continue
 		}
+		w.whole[key] = nil
 		for _, br := range listed {
 			project := cmp.Or(br.Project, s.Key)
 			if br.Archived {
@@ -376,7 +380,9 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 				continue
 			}
 			info := br
-			add(candidate{ref: store.RepoRef{Project: project, Repo: br.Slug}, info: &info})
+			ref := store.RepoRef{Project: project, Repo: br.Slug}
+			w.whole[key] = append(w.whole[key], ref)
+			add(candidate{ref: ref, info: &info})
 		}
 	}
 	if len(errs) > 0 && len(errs) == len(scopes) {

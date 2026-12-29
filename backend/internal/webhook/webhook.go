@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/onboarding"
+	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -67,8 +68,9 @@ type Deps struct {
 	// Forge is the client on team's bot account. Asked on every delivery, so
 	// it should keep its clients.
 	Forge func(team *config.Team) (Forge, error)
-	// IsMute tells a mute reply; nil is DefaultIsMute.
-	IsMute func(text string) bool
+	// MuteReply tells a mute reply and the reason it gives, "" for none; nil
+	// is report.MuteReply.
+	MuteReply func(text string) (reason string, mute bool)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// PostTimeout bounds the confirmation reply; 0 is DefaultPostTimeout.
@@ -91,8 +93,8 @@ func Handler(d Deps) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
-	if d.IsMute == nil {
-		d.IsMute = DefaultIsMute
+	if d.MuteReply == nil {
+		d.MuteReply = report.MuteReply
 	}
 	if d.Now == nil {
 		d.Now = time.Now
@@ -248,11 +250,12 @@ func (d Deps) prClosed(w http.ResponseWriter, r *http.Request, ev event) {
 }
 
 // commentAdded mutes a finding when the comment is a reply with the mute
-// phrase directly under the finding's comment, then confirms once per
-// thread. The bot's own comments are skipped first, so its confirmation
+// phrase directly under the finding's comment, keeping the reason the reply
+// gives, then confirms once per thread. The bot's own comments are skipped first, so its confirmation
 // never triggers anything.
 func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	ctx := r.Context()
+	reason, mute := d.MuteReply(ev.Text)
 	switch {
 	case isBot(ev.Event, ev.team.Forge.Username):
 		httpx.WriteJSON(w, http.StatusOK, ignored("own comment"))
@@ -260,7 +263,7 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	case ev.ParentID <= 0:
 		httpx.WriteJSON(w, http.StatusOK, ignored("not a reply"))
 		return
-	case !d.IsMute(ev.Text):
+	case !mute:
 		httpx.WriteJSON(w, http.StatusOK, ignored("not a mute reply"))
 		return
 	}
@@ -288,7 +291,7 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	for i, f := range fs {
 		ids[i] = f.ID
 	}
-	created, err := store.InsertMutes(ctx, d.DB, ids, ev.PRID, ev.CommentID, mutedBy, now)
+	created, err := store.InsertMutes(ctx, d.DB, ids, ev.PRID, ev.CommentID, mutedBy, reason, now)
 	if err != nil {
 		httpx.ServerError(w, r, fmt.Errorf("webhook: mute findings of comment %d: %w", ev.ParentID, err), "Internal Server Error")
 		return

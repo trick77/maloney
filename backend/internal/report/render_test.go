@@ -287,19 +287,34 @@ func TestMaskLine(t *testing.T) {
 	}
 }
 
-func TestIsMuteReply(t *testing.T) {
+func TestMuteReply(t *testing.T) {
 	yes := []string{"false positive", "False Positive", "  false positive.  ", "FALSE POSITIVE.\n",
 		"Fehlalarm", "fehlalarm.", "\tFEHLALARM "}
 	no := []string{"", "false", "false  positive", "false positive!", "false positive..", "is this a false positive?",
-		"**false positive**", "`false positive`", "Fehlalarm, sorry", "false-positive", "kein Fehlalarm"}
+		"**false positive**", "`false positive`", "Fehlalarm, sorry", "false-positive", "kein Fehlalarm",
+		"Fehlalarm:", "false positive: \n", "Fehlalarm:\u202e", ":", ": reason", "not a false positive: see line 3",
+		"Is it a false positive: yes or no?", "Frage: Fehlalarm", "Fehlalarm? Grund: Proxy"}
 	for _, s := range yes {
-		if !IsMuteReply(s) {
-			t.Errorf("IsMuteReply(%q) = false", s)
+		if reason, ok := MuteReply(s); !ok || reason != "" {
+			t.Errorf("MuteReply(%q) = %q, %v; want a mute without a reason", s, reason, ok)
 		}
 	}
 	for _, s := range no {
-		if IsMuteReply(s) {
-			t.Errorf("IsMuteReply(%q) = true", s)
+		if reason, ok := MuteReply(s); ok || reason != "" {
+			t.Errorf("MuteReply(%q) = %q, %v; want no mute", s, reason, ok)
+		}
+	}
+	for s, want := range map[string]string{
+		"Fehlalarm: der Proxy prüft die Rolle":     "der Proxy prüft die Rolle",
+		" FALSE POSITIVE:public on purpose. ":      "public on purpose.",
+		"false positive: see: https://wiki/x":      "see: https://wiki/x",
+		"Fehlalarm:\r\nerste Zeile\r\nzweite":      "erste Zeile\nzweite",
+		"Fehlalarm: a\x00b\u202ec\u2066d":          "abcd",
+		"Fehlalarm: " + strings.Repeat("ü", 501):   strings.Repeat("ü", 500),
+		"Fehlalarm: " + strings.Repeat("a b", 200): strings.TrimSpace(strings.Repeat("a b", 200)[:500]),
+	} {
+		if reason, ok := MuteReply(s); !ok || reason != want {
+			t.Errorf("MuteReply(%q) = %q, %v; want %q", s, reason, ok, want)
 		}
 	}
 	if MutePhrase(config.DE) != MutePhraseDE || MutePhrase(config.EN) != MutePhraseEN || MutePhrase("") != MutePhraseDE {

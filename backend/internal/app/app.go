@@ -203,7 +203,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		Forge: func(t *config.Team) (api.Forge, error) { return forges.get(t) },
 	}))
 	mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
-		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims, IsMute: report.IsMuteReply,
+		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims,
 		Now: now, Log: log,
 		Forge: func(t *config.Team) (webhook.Forge, error) { return forges.get(t) },
 	}))

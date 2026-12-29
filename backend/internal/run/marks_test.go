@@ -130,7 +130,7 @@ func TestRepeatTarget(t *testing.T) {
 func TestMuteWinsOverCriticalRepeat(t *testing.T) {
 	e := newEnv(t, 10)
 	muted := e.judgedScan("q := \"SELECT \" + id", store.FindingCritical, day1)
-	if _, _, err := store.InsertMute(t.Context(), e.db, muted, 17, 1, "alice", e.clock.Now()); err != nil {
+	if _, _, err := store.InsertMute(t.Context(), e.db, muted, 17, 1, "alice", "", e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	e.judgedScan("db.Query(q)", store.FindingCritical, day2)

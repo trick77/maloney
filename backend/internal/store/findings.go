@@ -16,6 +16,9 @@ type FindingSite struct {
 	Project  string
 	Repo     string
 	Day      string
+	// FileOIDs are the git blob ids of the files the answer was shown, by
+	// path (Finding.FileOID).
+	FileOIDs map[string]string
 }
 
 // AnswerIDs are the row ids InsertAnswer wrote, in the answer's order.
@@ -131,6 +134,7 @@ func insertAnswer(ctx context.Context, q Querier, site FindingSite, ans scan.Ans
 	}
 	for i, f := range ans.Kept {
 		row := FindingOf(site, f, FindingUnjudged)
+		row.FileOID = nonEmpty(site.FileOIDs[f.File])
 		switch of, repeat := marks.RepeatOf[i]; {
 		case muted[i]:
 			row.Status = FindingMuted
@@ -158,7 +162,7 @@ func insertAnswer(ctx context.Context, q Querier, site FindingSite, ans scan.Ans
 			return AnswerIDs{}, fmt.Errorf("repeat of kept finding %d: the answer keeps %d", r.Of, len(ids.Kept))
 		}
 		row := FindingOf(site, r.Finding, FindingRepeat)
-		row.RepeatOf = &ids.Kept[r.Of]
+		row.RepeatOf, row.FileOID = &ids.Kept[r.Of], nonEmpty(site.FileOIDs[r.Finding.File])
 		id, err := insertFinding(ctx, q, row)
 		if err != nil {
 			return AnswerIDs{}, err
@@ -219,11 +223,12 @@ func insertFinding(ctx context.Context, q Querier, f Finding) (int64, error) {
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO findings (scan_id, team_slug, project_key, repo_slug, day, file, line, end_line,
 		       category, headline, explanation, attack, evidence, evidence_hashes, related, fingerprint, has_secret, status,
-		       drop_reason, judge_reason, proof, repeat_of, scan_pr_id, comment_id, reported_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		       drop_reason, judge_reason, proof, repeat_of, scan_pr_id, comment_id, reported_at, file_oid)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.ScanID, f.TeamSlug, f.Project, f.Repo, f.Day, f.File, f.Line, f.EndLine,
 		f.Category, f.Headline, f.Explanation, f.Attack, evidence, hashes, related, f.Fingerprint, f.HasSecret, f.Status,
-		f.DropReason, f.JudgeReason, proof, f.RepeatOf, f.ScanPRID, f.CommentID, formatTimePtr(f.ReportedAt))
+		f.DropReason, f.JudgeReason, proof, f.RepeatOf, f.ScanPRID, f.CommentID, formatTimePtr(f.ReportedAt),
+		f.FileOID)
 	if err != nil {
 		return 0, fmt.Errorf("insert finding: %w", err)
 	}
@@ -236,7 +241,8 @@ const findingSelect = `
 	SELECT f.id, f.scan_id, f.team_slug, f.project_key, f.repo_slug, f.day, f.file, f.line, f.end_line,
 	       f.category, f.headline, f.explanation, f.attack, f.evidence, f.evidence_hashes, f.related, f.fingerprint,
 	       f.has_secret, f.status, f.drop_reason, f.judge_reason, f.proof, f.repeat_of, f.scan_pr_id, f.comment_id,
-	       f.reported_at, f.comment_failures, f.resolved_at, f.resolved_scan_id, f.created_at
+	       f.reported_at, f.comment_failures, f.file_oid, f.resolved_at, f.resolved_scan_id, f.resolved_reason,
+	       f.created_at
 	FROM findings f`
 
 // statusFilter keeps rows whose status is in the JSON array argument
@@ -263,7 +269,7 @@ func readFindings(rows *sql.Rows) ([]Finding, error) {
 		if err := rows.Scan(&f.ID, &f.ScanID, &f.TeamSlug, &f.Project, &f.Repo, &f.Day, &f.File, &f.Line, &f.EndLine,
 			&f.Category, &f.Headline, &f.Explanation, &f.Attack, &evidence, &hashes, &related, &f.Fingerprint, &f.HasSecret,
 			&f.Status, &f.DropReason, &f.JudgeReason, &proof, &f.RepeatOf, &f.ScanPRID, &f.CommentID,
-			&reported, &f.CommentFailures, &resolved, &f.ResolvedScanID, &created); err != nil {
+			&reported, &f.CommentFailures, &f.FileOID, &resolved, &f.ResolvedScanID, &f.ResolvedReason, &created); err != nil {
 			return nil, fmt.Errorf("scan finding: %w", err)
 		}
 		var err error

@@ -18,6 +18,12 @@ const (
 	FindingCritical          = "critical"
 	FindingMuted             = "muted"
 
+	// ResolvedGone: at the start of a scan its file was gone or held none of
+	// its lines. ResolvedNotFoundAgain: a completed scan read its file, changed
+	// since it was last seen, and did not find it.
+	ResolvedGone          = "gone"
+	ResolvedNotFoundAgain = "not_found_again"
+
 	PROpening  = "opening"
 	PROpen     = "open"
 	PRDeclined = "declined"
@@ -170,11 +176,16 @@ type Finding struct {
 	// CommentFailures counts the times the forge refused its comment as a bad
 	// request (FailComment); at MaxCommentFailures it is given up.
 	CommentFailures int
-	// ResolvedAt is when a scan's start found a judged finding fixed,
-	// ResolvedScanID that scan; nil while it is open, and again once it is
-	// found again. Never set on a repeat: the row it repeats carries it.
+	// FileOID is the git blob id of File at the scan's commit; nil on a row
+	// dropped in validation or stored before the column.
+	FileOID *string
+	// ResolvedAt is when a scan found a judged finding fixed, ResolvedScanID
+	// that scan, ResolvedReason how (ResolvedGone, ResolvedNotFoundAgain); nil
+	// while it is open, and again once it is found again. Never set on a
+	// repeat: the row it repeats carries it.
 	ResolvedAt     *time.Time
 	ResolvedScanID *int64
+	ResolvedReason *string
 	CreatedAt      time.Time
 }
 

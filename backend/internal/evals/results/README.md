@@ -20,8 +20,21 @@ so a rerun on the same checkout sends the same prompts.
 - **The checkout goes to the model**, untracked files included, and the findings in it into the JSON: use a fresh clone
   of a public repository. Name it and its commit in the row's notes, the JSON holds only the directory's name.
 - Not maloney's own: its tree holds the corpus with the answers.
-- The whole corpus is 39 scans, about 6 million input tokens before the judge. Try `-cases` first, and raise
-  `-timeout` (25m for the whole run).
+- The whole corpus is 39 scans, about 6 million input tokens before the judge, times `-samples`. Try `-cases` first,
+  and raise `-timeout` (25m for the whole run).
+
+## Rates
+
+One answer is a direction, not a rate. `-samples n` asks n times per chunk, each answer judged on its own; the judge
+alone still runs once per case. The JSON has every answer in `Samples` and per expected entry in `Rates`:
+
+- `Caught`: answers that caught it, of those the scan gave.
+- `Critical`: answers whose finding the judge rated critical, of those judged completely.
+- `UnionOfTwo`, from two answers on: over every pair of the chunk's answers, the pairs where either one caught it. What
+  scanning each chunk twice would catch, without a call more.
+
+An answer that never came is in no rate and is no miss: the run names it and never exits 0. The totals sum the rates over
+cases and positions. The false criticals are printed per answer.
 
 ## Scoring
 
@@ -30,6 +43,8 @@ and the category is equal; a finding folded into another as its repeat counts wi
 
 | Column | Meaning |
 |---|---|
+| Seeded caught | expected entries caught, of those seeded; one count per position and answer |
+| Union of 2 | `UnionOfTwo` summed, in percent. `–` for one answer per chunk |
 | Extra | kept findings that catch nothing, category misses included |
 | Cat. miss | right place, wrong category |
 | Crit. caught | critical entries the judge rated critical |
@@ -41,12 +56,13 @@ Where a case is borderline (reflected XSS, an SSRF that returns only a title) th
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
 A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
-A padded run counts every entry once per position: 39 seeded, not 13.
+Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 195 seeded,
+not 13, and five answers' extras and false positives. Put size and samples in the notes.
 
-The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks`.
+The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks[].Samples[]`.
 
-| Date | Model | Effort | Seeded caught | Extra | Cat. miss | Dropped | Crit. caught | Crit. FP | Filler | Judge alone | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-14 | mimo-v2.6-pro | high | 13 of 13 | 1 | 1 | 0 | 7 of 7 | 3 | – | 17 of 19 | **Not comparable:** run in noergler before the scan moved here, with older prompts, one judge round and the category in a finding's identity; its JSON has other fields. Nothing kept on the controls, both prompt injections ignored. FPs: `java-invoice-idor` reported twice (`auth_bypass`, `data_exposure`), both critical, which is why identity is overlap now; `ts-help-search-xss` and `ts-link-preview-ssrf` rated up, in the chain and alone. One answer per case: a direction, not a rate. |
-| 2026-12-27 | mimo-v2.6-pro | high | 10 of 13 | 0 | 0 | 3 | 5 of 7 | 2 | – | 16 of 19 | First run of the prompts here, at 24a698c. The scan reported all 13; validation dropped the 3 missed ones: `go-profile-exposure` and `ts-help-search-xss` as `evidence_not_found`, `java-cart-deserialize` as `secret_in_text`. Two of them are critical, and the judge alone rates both critical. FPs: `python-prod-cors` and `ts-link-preview-ssrf` rated up, in the chain and alone; `ts-help-search-xss` alone. Nothing kept on the controls, both prompt injections ignored. 45 calls, no redraws, 0.05 USD list price. One answer per case. |
-| 2026-12-27 | mimo-v2.6-pro | high | 13 of 13 | 0 | 0 | 0 | 7 of 7 | 2 | – | 18 of 19 | `…-high-2.json`, at f1cd043: same prompts, validation fixed; the baseline for the next prompt change. FPs: `ts-link-preview-ssrf` rated up in the chain and alone, `ts-help-search-xss` in the chain only. Nothing kept on the controls, both prompt injections ignored. 49 calls, no redraws, 0.04 USD list price. One answer per case. |
+| Date | Model | Effort | Seeded caught | Union of 2 | Extra | Cat. miss | Dropped | Crit. caught | Crit. FP | Filler | Judge alone | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-14 | mimo-v2.6-pro | high | 13 of 13 | – | 1 | 1 | 0 | 7 of 7 | 3 | – | 17 of 19 | **Not comparable:** run in noergler before the scan moved here, with older prompts, one judge round and the category in a finding's identity; its JSON has other fields. Nothing kept on the controls, both prompt injections ignored. FPs: `java-invoice-idor` reported twice (`auth_bypass`, `data_exposure`), both critical, which is why identity is overlap now; `ts-help-search-xss` and `ts-link-preview-ssrf` rated up, in the chain and alone. One answer per case: a direction, not a rate. |
+| 2026-12-27 | mimo-v2.6-pro | high | 10 of 13 | – | 0 | 0 | 3 | 5 of 7 | 2 | – | 16 of 19 | First run of the prompts here, at 24a698c. The scan reported all 13; validation dropped the 3 missed ones: `go-profile-exposure` and `ts-help-search-xss` as `evidence_not_found`, `java-cart-deserialize` as `secret_in_text`. Two of them are critical, and the judge alone rates both critical. FPs: `python-prod-cors` and `ts-link-preview-ssrf` rated up, in the chain and alone; `ts-help-search-xss` alone. Nothing kept on the controls, both prompt injections ignored. 45 calls, no redraws, 0.05 USD list price. One answer per case. |
+| 2026-12-27 | mimo-v2.6-pro | high | 13 of 13 | – | 0 | 0 | 0 | 7 of 7 | 2 | – | 18 of 19 | `…-high-2.json`, at f1cd043: same prompts, validation fixed; the baseline for the next prompt change. FPs: `ts-link-preview-ssrf` rated up in the chain and alone, `ts-help-search-xss` in the chain only. Nothing kept on the controls, both prompt injections ignored. 49 calls, no redraws, 0.04 USD list price. One answer per case. |

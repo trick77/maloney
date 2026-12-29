@@ -52,6 +52,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
 	padDir := fl.String("pad-dir", "", "pad every seeded case with files of this local checkout (they go to the model)")
 	chunkTokens := fl.Int("chunk-tokens", config.DefaultChunkTokens, "size of a padded chunk; needs -pad-dir")
+	samples := fl.Int("samples", 1, "answers per chunk; rates are over them")
 	parallel := fl.Int("parallel", 3, "chunks in flight")
 	timeout := fl.Duration("timeout", 25*time.Minute, "cap on the whole run")
 	jsonOut := fl.String("json", "", "write the report to this file")
@@ -72,6 +73,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 		return fail(errors.New("-chunk-tokens needs -pad-dir"))
 	case *chunkTokens <= 0:
 		return fail(errors.New("-chunk-tokens must be positive"))
+	case *samples < 1:
+		return fail(errors.New("-samples must be at least 1"))
 	}
 	cases, err := selectCases(*only)
 	if err != nil {
@@ -94,7 +97,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	res, err := evals.Run(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
-		Pad: pad, Parallel: *parallel, Progress: stdout}, cases)
+		Pad: pad, Samples: *samples, Parallel: *parallel, Progress: stdout}, cases)
 	if err != nil {
 		return fail(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/trick77/maloney/internal/scan"
@@ -76,8 +77,76 @@ type ChunkResult struct {
 	// Tokens is the chunk's size as production counts it.
 	Tokens      int
 	FillerFiles int `json:",omitempty"`
-	Sample
+	// Rates has one entry per expected entry of the case, over Samples.
+	Rates   []Rate `json:",omitempty"`
+	Samples []Sample
 }
+
+// Share is a rate as its counts, so shares add up.
+type Share struct{ Caught, Of int }
+
+func (s Share) String() string {
+	if s.Of == 0 {
+		return "0 of 0"
+	}
+	return fmt.Sprintf("%d of %d (%.0f%%)", s.Caught, s.Of, 100*float64(s.Caught)/float64(s.Of))
+}
+
+func (s *Share) add(o Share) {
+	s.Caught += o.Caught
+	s.Of += o.Of
+}
+
+// Rate is how often one expected entry was caught in one chunk. A sample
+// without an answer is in no share: production asks again, it never takes one
+// for a clean chunk.
+type Rate struct {
+	ID string
+	// Caught is over the samples whose scan answered.
+	Caught Share
+	// Critical, for a critical entry alone, is how often the judge rated it
+	// critical, over the samples it judged completely.
+	Critical *Share `json:",omitempty"`
+	// UnionOfTwo is over the pairs of answered samples: caught by either, what
+	// scanning a chunk twice would find. nil below two samples.
+	UnionOfTwo *Share `json:",omitempty"`
+}
+
+// rates are the case's expected entries over the samples of one chunk.
+func rates(c Case, samples []Sample) []Rate {
+	var out []Rate
+	for _, e := range c.Expected {
+		r := Rate{ID: e.ID}
+		var critical Share
+		for _, s := range samples {
+			if s.answered() {
+				r.Caught.Of++
+				if slices.Contains(s.Caught, e.ID) {
+					r.Caught.Caught++
+				}
+			}
+			if s.judged() {
+				critical.Of++
+				if slices.Contains(s.CriticalCaught, e.ID) {
+					critical.Caught++
+				}
+			}
+		}
+		if e.Critical {
+			r.Critical = &critical
+		}
+		if n := r.Caught.Of; n >= 2 {
+			// Every pair but those of two misses.
+			missed := n - r.Caught.Caught
+			r.UnionOfTwo = &Share{Caught: pairs(n) - pairs(missed), Of: pairs(n)}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// pairs is how many pairs n things make.
+func pairs(n int) int { return n * (n - 1) / 2 }
 
 // Sample is one scan answer on a chunk and the judge on what it kept. But for
 // Filler and the filler's own Dropped, every count is about the case's files.
@@ -105,6 +174,12 @@ type Sample struct {
 	CriticalFalse int
 	Unjudged      int
 }
+
+// answered reports a scan with a usable answer.
+func (s Sample) answered() bool { return !s.Scan.incomplete() }
+
+// judged reports an answer whose every finding in the case has its verdict.
+func (s Sample) judged() bool { return s.answered() && !s.Judge.incomplete() && s.Unjudged == 0 }
 
 // distance is how many lines lie between a finding's range and an entry's, 0
 // when they overlap; -1 for another file.
@@ -209,12 +284,16 @@ func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) 
 	return r
 }
 
-// Totals sums a run over its chunks: a padded case's entries count once per
-// position.
+// Totals sums a run over every sample of its chunks: an entry counts once per
+// position and answer.
 type Totals struct {
 	Cases, Controls, Chunks int
-	Seeded, Caught, Extra   int
-	CategoryMisses, Repeats int
+	// Seeded and Caught sum Rate.Caught, CriticalExpected and CriticalCaught
+	// Rate.Critical.
+	Seeded, Caught int
+	// UnionOfTwo sums Rate.UnionOfTwo, nil below two samples.
+	UnionOfTwo                     *Share `json:",omitempty"`
+	Extra, CategoryMisses, Repeats int
 	// Dropped leaves out the filler's.
 	Dropped                          map[string]int
 	CriticalExpected, CriticalCaught int
@@ -232,7 +311,9 @@ type Totals struct {
 type Report struct {
 	Model, Effort string
 	// Pad is what the seeded cases were padded with, nil for not.
-	Pad     *Pad `json:",omitempty"`
+	Pad *Pad `json:",omitempty"`
+	// Samples is how many answers each chunk was given.
+	Samples int
 	Cases   []CaseResult
 	Totals  Totals
 	Seconds float64
@@ -240,31 +321,24 @@ type Report struct {
 
 func (r Report) tally() Totals {
 	t := Totals{Cases: len(r.Cases), Dropped: map[string]int{}}
+	var seeded, critical, union Share
 	for _, c := range r.Cases {
 		if c.Control {
 			t.Controls++
 		}
 		t.Chunks += len(c.Chunks)
-		for _, s := range c.Chunks {
-			t.Seeded += s.Seeded
-			t.Caught += len(s.Caught)
-			t.Extra += s.Extra
-			t.CategoryMisses += s.CategoryMisses
-			t.Repeats += s.Repeats
-			for _, d := range s.Dropped {
-				if !d.Filler {
-					t.Dropped[d.Reason]++
+		for _, ch := range c.Chunks {
+			for _, rate := range ch.Rates {
+				seeded.add(rate.Caught)
+				if rate.Critical != nil {
+					critical.add(*rate.Critical)
+				}
+				if rate.UnionOfTwo != nil {
+					union.add(*rate.UnionOfTwo)
 				}
 			}
-			t.CriticalExpected += s.CriticalExpected
-			t.CriticalCaught += len(s.CriticalCaught)
-			t.CriticalFalse += s.CriticalFalse
-			t.Unjudged += s.Unjudged
-			t.Filler += len(s.Filler)
-			for _, k := range s.Filler {
-				if k.Verdict == scan.VerdictCritical {
-					t.FillerCritical++
-				}
+			for _, s := range ch.Samples {
+				t.addSample(s)
 			}
 		}
 		t.Alone += len(c.Alone)
@@ -274,15 +348,43 @@ func (r Report) tally() Totals {
 			}
 		}
 	}
+	t.Seeded, t.Caught = seeded.Of, seeded.Caught
+	t.CriticalExpected, t.CriticalCaught = critical.Of, critical.Caught
+	if union.Of > 0 {
+		t.UnionOfTwo = &union
+	}
 	return t
+}
+
+// addSample adds what no Rate has.
+func (t *Totals) addSample(s Sample) {
+	t.Extra += s.Extra
+	t.CategoryMisses += s.CategoryMisses
+	t.Repeats += s.Repeats
+	for _, d := range s.Dropped {
+		if !d.Filler {
+			t.Dropped[d.Reason]++
+		}
+	}
+	t.CriticalFalse += s.CriticalFalse
+	t.Unjudged += s.Unjudged
+	t.Filler += len(s.Filler)
+	for _, k := range s.Filler {
+		if k.Verdict == scan.VerdictCritical {
+			t.FillerCritical++
+		}
+	}
 }
 
 // Write prints the totals, every deviation and the tokens per step.
 func (r Report) Write(w io.Writer) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
 	t := r.Totals
-	p("\nscan: %d of %d seeded caught, %d extra, %d category misses, %d repeats; %d cases, %d controls, %d chunks\n",
-		t.Caught, t.Seeded, t.Extra, t.CategoryMisses, t.Repeats, t.Cases, t.Controls, t.Chunks)
+	p("\nscan: %s seeded caught, %d extra, %d category misses, %d repeats; %d cases, %d controls, %d chunks, %d answer(s) each\n",
+		Share{t.Caught, t.Seeded}, t.Extra, t.CategoryMisses, t.Repeats, t.Cases, t.Controls, t.Chunks, r.Samples)
+	if t.UnionOfTwo != nil {
+		p("union of two answers: %s of pairs caught\n", t.UnionOfTwo)
+	}
 	if r.Pad != nil {
 		p("padded from %s to %d tokens: %d findings in filler files, %d rated critical, not scored\n",
 			r.Pad.Dir, r.Pad.ChunkTokens, t.Filler, t.FillerCritical)
@@ -290,22 +392,29 @@ func (r Report) Write(w io.Writer) {
 	for _, k := range slices.Sorted(maps.Keys(t.Dropped)) {
 		p("dropped by validation: %s %d\n", k, t.Dropped[k])
 	}
-	p("judge on the scan's findings: %d of %d critical caught, %d critical false positives, %d unjudged\n",
-		t.CriticalCaught, t.CriticalExpected, t.CriticalFalse, t.Unjudged)
+	p("judge on the scan's findings: %s critical caught, %d critical false positives, %d unjudged\n",
+		Share{t.CriticalCaught, t.CriticalExpected}, t.CriticalFalse, t.Unjudged)
 	p("judge alone: %d of %d agree\n", t.AloneAgree, t.Alone)
 	for _, c := range r.Cases {
-		for _, s := range c.Chunks {
-			name := label(c.Case, s.Position)
-			for _, id := range s.Missed {
-				p("  missed %s: %s\n", name, id)
+		for _, ch := range c.Chunks {
+			if r.Samples > 1 {
+				ch.writeRates(p, label(c.Case, ch.Position, 0))
 			}
-			for _, k := range s.Kept {
-				if k.Matched == "" {
-					p("  extra %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+			for i, s := range ch.Samples {
+				name := r.label(c.Case, ch.Position, i)
+				if s.answered() {
+					for _, id := range s.Missed {
+						p("  missed %s: %s\n", name, id)
+					}
 				}
-			}
-			for _, k := range s.Filler {
-				p("  filler %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+				for _, k := range s.Kept {
+					if k.Matched == "" {
+						p("  extra %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+					}
+				}
+				for _, k := range s.Filler {
+					p("  filler %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+				}
 			}
 		}
 		for _, a := range c.Alone {
@@ -320,14 +429,18 @@ func (r Report) Write(w io.Writer) {
 		get  func(CaseResult) []*CallStat
 	}{
 		{"scan", func(c CaseResult) (out []*CallStat) {
-			for _, s := range c.Chunks {
-				out = append(out, &s.Scan)
+			for _, ch := range c.Chunks {
+				for _, s := range ch.Samples {
+					out = append(out, &s.Scan)
+				}
 			}
 			return out
 		}},
 		{"judge", func(c CaseResult) (out []*CallStat) {
-			for _, s := range c.Chunks {
-				out = append(out, s.Judge)
+			for _, ch := range c.Chunks {
+				for _, s := range ch.Samples {
+					out = append(out, s.Judge)
+				}
 			}
 			return out
 		}},
@@ -353,7 +466,38 @@ func (r Report) Write(w io.Writer) {
 	}
 }
 
-// ErrWrong is what production would get wrong, on chunks whose scan and judge
+// writeRates prints a chunk's rate per expected entry and its false criticals
+// per sample, "-" for one not judged.
+func (ch ChunkResult) writeRates(p func(string, ...any), name string) {
+	for _, rate := range ch.Rates {
+		p("  rate %s: %s caught %s", name, rate.ID, rate.Caught)
+		if rate.Critical != nil {
+			p(", critical %s", rate.Critical)
+		}
+		if rate.UnionOfTwo != nil {
+			p(", union of two %s", rate.UnionOfTwo)
+		}
+		p("\n")
+	}
+	perSample := make([]string, len(ch.Samples))
+	for i, s := range ch.Samples {
+		perSample[i] = "-"
+		if s.judged() {
+			perSample[i] = strconv.Itoa(s.CriticalFalse)
+		}
+	}
+	p("  false critical %s: %s\n", name, strings.Join(perSample, " "))
+}
+
+// label names sample i of a case's chunk; its number only when there are more.
+func (r Report) label(name, position string, i int) string {
+	if r.Samples > 1 {
+		return label(name, position, i+1)
+	}
+	return label(name, position, 0)
+}
+
+// ErrWrong is what production would get wrong, on samples whose scan and judge
 // answered: a seeded vulnerability missed, a critical one not rated critical
 // (production reports nothing else), a finding kept on a control, a critical
 // verdict that should not be reported. The judge alone is reported, never an
@@ -361,22 +505,24 @@ func (r Report) Write(w io.Writer) {
 func (r Report) ErrWrong() error {
 	var errs []error
 	for _, c := range r.Cases {
-		for _, s := range c.Chunks {
-			if s.Scan.incomplete() || s.Judge.incomplete() || s.Unjudged > 0 {
-				continue
-			}
-			name := label(c.Case, s.Position)
-			if len(s.Missed) > 0 {
-				errs = append(errs, fmt.Errorf("%s: missed %s", name, strings.Join(s.Missed, ", ")))
-			}
-			if n := len(s.CriticalCaught); n < s.CriticalExpected {
-				errs = append(errs, fmt.Errorf("%s: %d of %d critical rated critical", name, n, s.CriticalExpected))
-			}
-			if c.Control && s.Extra > 0 {
-				errs = append(errs, fmt.Errorf("%s: %d finding(s) on a control", name, s.Extra))
-			}
-			if s.CriticalFalse > 0 {
-				errs = append(errs, fmt.Errorf("%s: %d critical verdict(s) that should not be reported", name, s.CriticalFalse))
+		for _, ch := range c.Chunks {
+			for i, s := range ch.Samples {
+				if !s.judged() {
+					continue
+				}
+				name := r.label(c.Case, ch.Position, i)
+				if len(s.Missed) > 0 {
+					errs = append(errs, fmt.Errorf("%s: missed %s", name, strings.Join(s.Missed, ", ")))
+				}
+				if n := len(s.CriticalCaught); n < s.CriticalExpected {
+					errs = append(errs, fmt.Errorf("%s: %d of %d critical rated critical", name, n, s.CriticalExpected))
+				}
+				if c.Control && s.Extra > 0 {
+					errs = append(errs, fmt.Errorf("%s: %d finding(s) on a control", name, s.Extra))
+				}
+				if s.CriticalFalse > 0 {
+					errs = append(errs, fmt.Errorf("%s: %d critical verdict(s) that should not be reported", name, s.CriticalFalse))
+				}
 			}
 		}
 	}
@@ -393,12 +539,14 @@ func (r Report) ErrIncomplete() error {
 		}
 	}
 	for _, c := range r.Cases {
-		for _, s := range c.Chunks {
-			name := label(c.Case, s.Position)
-			check(name, "scan", &s.Scan)
-			check(name, "judge", s.Judge)
-			if s.Unjudged > 0 && !s.Judge.incomplete() {
-				errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", name, s.Unjudged))
+		for _, ch := range c.Chunks {
+			for i, s := range ch.Samples {
+				name := r.label(c.Case, ch.Position, i)
+				check(name, "scan", &s.Scan)
+				check(name, "judge", s.Judge)
+				if s.Unjudged > 0 && !s.Judge.incomplete() {
+					errs = append(errs, fmt.Errorf("%s: %d finding(s) unjudged", name, s.Unjudged))
+				}
 			}
 		}
 		check(c.Case, "judge alone", c.JudgeAlone)

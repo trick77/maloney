@@ -52,7 +52,7 @@ func TestDispatch_exitCodes(t *testing.T) {
 func TestDispatch_badFlagsBuildNoClient(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{}, {"-model", "m", "-cases", "nope"}, {"-model", "m", "extra"}, {"-bogus"},
-		{"-model", "m", "-chunk-tokens", "1000"}, {"-model", "m", "-pad-dir", t.TempDir(), "-chunk-tokens", "0"},
+		{"-model", "m", "-samples", "0"}, {"-model", "m", "-chunk-tokens", "1000"}, {"-model", "m", "-pad-dir", t.TempDir(), "-chunk-tokens", "0"},
 		{"-model", "m", "-pad-dir", filepath.Join(t.TempDir(), "nope")}} {
 		got := dispatch(t.Context(), args, io.Discard, io.Discard, func(string, string) (scan.Asker, error) {
 			t.Errorf("%v: client built", args)

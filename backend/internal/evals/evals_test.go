@@ -240,7 +240,7 @@ func TestRun_perfect(t *testing.T) {
 	}
 	var out strings.Builder
 	r.Write(&out)
-	if !strings.Contains(out.String(), fmt.Sprintf("scan: %d of %d seeded caught", tt.Seeded, tt.Seeded)) {
+	if !strings.Contains(out.String(), fmt.Sprintf("scan: %d of %d (100%%) seeded caught", tt.Seeded, tt.Seeded)) {
 		t.Errorf("report:\n%s", out.String())
 	}
 }
@@ -267,7 +267,7 @@ func TestRun_noAnswerIsIncompleteNotWrong(t *testing.T) {
 		t.Errorf("incomplete %v, wrong %v", r.ErrIncomplete(), r.ErrWrong())
 	}
 	c := r.Cases[0]
-	if s := c.Chunks[0]; s.Scan.Calls != 1+maxRedraws || s.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
+	if s := c.Chunks[0].Samples[0]; s.Scan.Calls != 1+maxRedraws || s.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
 		t.Errorf("scan %+v, judge %+v, alone %+v", s.Scan, s.Judge, c.JudgeAlone)
 	}
 }
@@ -326,7 +326,7 @@ func TestRun_cancelledKeepsResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r, err := Run(ctx, options(fakeAsker{outcome: llm.OutcomeTimedOut}), []Case{toy()})
-	if err != nil || r.Cases[0].Chunks[0].Scan.Calls != 1 || r.ErrIncomplete() == nil {
+	if err != nil || r.Cases[0].Chunks[0].Samples[0].Scan.Calls != 1 || r.ErrIncomplete() == nil {
 		t.Errorf("Run() = %+v, %v; want an incomplete case, no error", r, err)
 	}
 }
@@ -349,11 +349,11 @@ func TestReport_loweredCriticalIsWrong(t *testing.T) {
 	low := scan.JudgedCandidate{Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}
 	s := score(c, false, ans, []scan.JudgedCandidate{low, low})
 	s.Scan.Outcome = llm.OutcomeOK.String()
-	r := Report{Cases: []CaseResult{{Chunks: []ChunkResult{{Sample: s}}}}}
+	r := Report{Cases: []CaseResult{{Chunks: []ChunkResult{{Samples: []Sample{s}}}}}}
 	if r.ErrWrong() == nil || r.ErrIncomplete() != nil {
 		t.Errorf("wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
 	}
-	r.Cases[0].Chunks[0].Unjudged = 1
+	r.Cases[0].Chunks[0].Samples[0].Unjudged = 1
 	if r.ErrWrong() != nil || r.ErrIncomplete() == nil {
 		t.Errorf("unjudged: wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
 	}

@@ -129,13 +129,26 @@ func TestFindingsList(t *testing.T) {
 			`<a href="https://bitbucket.example.com/bb/projects/PAY/repos/api/pull-requests/42/overview" rel="noopener noreferrer">PR #42</a></span>`,
 		`<span class="pill off" title="only critical findings are reported">not reported</span>`,
 		`muted</span><span class="why">by alice, 3d ago</span><span class="why">the proxy checks the role</span>`,
-		`resolved</span><span class="why">2d ago</span>`,
+		`<span class="pill on" title="a later scan found its file or its lines gone, 2026-12-12 10:00 UTC">resolved</span>`+
+			`<span class="why">lines gone</span><span class="why">2d ago</span>`,
 		// The filters keep each other's value and lead back to the list.
 		`<a href="findings#findings-alpha">open</a>`, `<a href="findings?state=all#findings-alpha" aria-current="true">all</a>`,
 		`<a href="findings?state=all&amp;verdict=critical#findings-alpha">critical</a>`)
 	if strings.Contains(list, "masked") {
 		t.Error("masking said without a secret")
 	}
+}
+
+// A finding a completed scan did not find again says so.
+func TestFindingsListNotFoundAgain(t *testing.T) {
+	d, s := statsDeps(t)
+	id := s.flaw(1, store.FindingCritical, "critical", t0.Add(-48*time.Hour), store.Finding{Headline: "Checked now"})
+	scan, err := store.InsertScan(t.Context(), s.db, newScan("alpha", "PAY", "api", listCommit, 30), t0.Add(-time.Hour))
+	s.must(err)
+	s.must(store.CompleteScan(t.Context(), s.db, scan, "", []int64{id}, t0.Add(-time.Hour)))
+	_, list := cutAt(t, page(t, d, "/findings?state=resolved"))
+	wantAll(t, list, `<span class="pill on" title="its file changed, and the scan that read it did not find it again, 2026-12-14 09:00 UTC">`+
+		`resolved</span><span class="why">not found again</span><span class="why">1h ago</span>`)
 }
 
 // The lifecycle figures: what is open by age, whenever it was found, and what

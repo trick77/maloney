@@ -1,8 +1,8 @@
 // Package app builds the service from its configuration: the store, the
 // boot checks, one forge client (Bitbucket or GitHub) and one model client
 // per team, the daily scan runner and the HTTP surface (onboarding, webhook,
-// status page, probes, and with BACKEND_AUTH_MODE=oidc the sign-in in front
-// of the status page). main serves it; the end-to-end tests build it the
+// probes, and the status page behind its sign-in; without
+// BACKEND_AUTH_MODE=oidc the page shows nothing). main serves it; the end-to-end tests build it the
 // same way.
 package app
 
@@ -90,7 +90,8 @@ type App struct {
 	DB     *sql.DB
 	Runner *run.Runner
 	// Handler is the one mux: probes, onboarding, webhook, status page. With
-	// config.AuthOIDC also the sign-in, and the page's tabs need a session.
+	// config.AuthOIDC also the sign-in, and the page's tabs need a session;
+	// without it they show a notice only.
 	Handler http.Handler
 	log     *slog.Logger
 }
@@ -211,6 +212,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
 		Now: now, Repos: runner.Repos,
 	}
+	// Without a sign-in User stays nil: the tabs then show no team's data.
 	if signIn != nil {
 		pageDeps.User, pageDeps.LogoutPath = auth.Username, auth.PathLogout
 	}

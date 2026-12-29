@@ -236,10 +236,10 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 func TestRoutes(t *testing.T) {
 	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
 	for path, want := range map[string]int{
-		"/":           http.StatusOK,
-		"/findings":   http.StatusOK,
-		"/cost":       http.StatusOK,
-		"/operations": http.StatusOK,
+		"/":           http.StatusForbidden,
+		"/findings":   http.StatusForbidden,
+		"/cost":       http.StatusForbidden,
+		"/operations": http.StatusForbidden,
 		"/icon.svg":   http.StatusOK,
 		"/healthz":    http.StatusOK,
 		"/readyz":     http.StatusOK,
@@ -261,8 +261,14 @@ func TestRoutes(t *testing.T) {
 		if got := w.Header().Get("Content-Security-Policy"); got != status.CSP {
 			t.Errorf("GET %s: CSP = %q, want status.CSP", path, got)
 		}
-		if strings.Contains(w.Body.String(), "<form") {
-			t.Errorf("GET %s shows a form without sign-in", path)
+		if !strings.Contains(w.Body.String(), config.EnvAuthMode+"="+config.AuthOIDC) {
+			t.Errorf("GET %s does not name the setting: %s", path, w.Body)
+		}
+		// The team served and the disabled one.
+		for _, not := range []string{"<form", "good", ">old<", "mimo-v2.6-pro", "<section"} {
+			if strings.Contains(w.Body.String(), not) {
+				t.Errorf("GET %s shows %q without sign-in", path, not)
+			}
 		}
 	}
 	_ = a.DB.Close()

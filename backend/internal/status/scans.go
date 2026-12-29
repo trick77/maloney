@@ -152,7 +152,7 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	if err != nil {
 		return scansView{}, nil, err
 	}
-	live := d.live(t, days, now)
+	live := live(t, days)
 
 	var v scansView
 	reads := make([]reading, len(repos))

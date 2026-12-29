@@ -306,26 +306,41 @@ func TestOutcomeLabels(t *testing.T) {
 	}
 }
 
-// Only the current scan day of a team that scans is a run going on: a day left
-// open otherwise is what a shutdown cut off.
+// The newest open day of a team that scans is the run going on, past the next
+// day's start too: the runner stops no run there. Closed by the runner, or left
+// by a team switched off, it is interrupted.
 func TestOpenDay(t *testing.T) {
 	d, s := statsDeps(t)
 	s.day("alpha", "2026-12-13", t0.Add(-32*time.Hour), "", time.Time{})
 	s.running("alpha", "PAY", "web", "c", 40, 10, 0, t0.Add(-32*time.Hour), t0.Add(-31*time.Hour))
 	const live, cut, reading = `>In progress<`, `<span class="pill warn">Interrupted</span><span class="ex">Cut off by a shutdown</span>`, "reading now"
-	body := page(t, d, "/?team=alpha")
-	wantAll(t, body, cut, "Continues with the next run")
-	if strings.Contains(body, live) || strings.Contains(body, reading) {
-		t.Error("yesterday's day is shown as running")
+	const today = `<td data-label="Today's run">`
+	start := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	for _, now := range []time.Time{start.Add(-time.Minute), start, start.Add(30 * time.Minute), t0} {
+		d.Now = func() time.Time { return now }
+		body := page(t, d, "/?team=alpha")
+		wantAll(t, body, live, reading, "Being read now, stays on this commit")
+		if strings.Contains(body, "Interrupted") || strings.Contains(body, "Continues with the next run") {
+			t.Errorf("at %s the open day is shown as cut off", now)
+		}
+		wantAll(t, page(t, d, "/"), today+`<span class="pill run">In progress</span></td>`, `1 <span class="of">/ 3</span>`)
 	}
-	// Before today's start it is still the current one.
-	d.Now = func() time.Time { return t0.Add(-9 * time.Hour) }
-	wantAll(t, page(t, d, "/?team=alpha"), live, reading, "Next run <b>today, 02:00</b>")
-	wantAll(t, page(t, d, "/"), `<td data-label="Today's run"><span class="pill run">In progress</span></td>`)
+
 	d.Teams[0].SecurityScan = false
-	body = page(t, d, "/?team=alpha")
+	body := page(t, d, "/?team=alpha")
 	wantAll(t, body, cut, "On hold while scanning is off", `<span class="pill off">Scanning off</span>`, "Scanning is off for this team")
 	if strings.Contains(body, live) || strings.Contains(body, "Next run") {
 		t.Error("a team switched off is shown as running, or with a next run")
+	}
+	wantAll(t, page(t, d, "/"), today+`<span class="na">None</span></td>`)
+
+	// The next day's run closes it before it claims its own.
+	d.Teams[0].SecurityScan = true
+	_, err := store.FinishDaysBefore(t.Context(), s.db, "alpha", "2026-12-14", store.DayInterrupted, t0)
+	s.must(err)
+	body = page(t, d, "/?team=alpha")
+	wantAll(t, body, `>Interrupted<`, "Continues with the next run")
+	if strings.Contains(body, live) || strings.Contains(body, reading) {
+		t.Error("a day the runner closed is shown as running")
 	}
 }

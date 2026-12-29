@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/trick77/maloney/internal/evals"
@@ -49,7 +51,9 @@ func TestDispatch_exitCodes(t *testing.T) {
 
 func TestDispatch_badFlagsBuildNoClient(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{}, {"-model", "m", "-cases", "nope"}, {"-model", "m", "extra"}, {"-bogus"}} {
+	for _, args := range [][]string{{}, {"-model", "m", "-cases", "nope"}, {"-model", "m", "extra"}, {"-bogus"},
+		{"-model", "m", "-chunk-tokens", "1000"}, {"-model", "m", "-pad-dir", t.TempDir(), "-chunk-tokens", "0"},
+		{"-model", "m", "-pad-dir", filepath.Join(t.TempDir(), "nope")}} {
 		got := dispatch(t.Context(), args, io.Discard, io.Discard, func(string, string) (scan.Asker, error) {
 			t.Errorf("%v: client built", args)
 			return nil, errors.New("no")
@@ -57,6 +61,39 @@ func TestDispatch_badFlagsBuildNoClient(t *testing.T) {
 		if got != 2 {
 			t.Errorf("%v: exit %d, want 2", args, got)
 		}
+	}
+}
+
+func TestDispatch_paddedReport(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "service")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d.go", i)), []byte("package service\n\nvar a = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "r.json")
+	var stderr strings.Builder
+	dispatch(t.Context(), []string{"-model", "m", "-cases", "go-search-sqli", "-pad-dir", dir, "-chunk-tokens", "3000", "-json", out},
+		io.Discard, &stderr, func(string, string) (scan.Asker, error) {
+			return asker{content: `{"findings": [], "verdicts": [], "needs": []}`}, nil
+		})
+	blob, err := os.ReadFile(out) //nolint:gosec // G304: the test's own temp file
+	if err != nil {
+		t.Fatalf("%v: %s", err, stderr.String())
+	}
+	var r evals.Report
+	if err := json.Unmarshal(blob, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Pad == nil || r.Pad.Dir != "service" || r.Pad.ChunkTokens != 3000 || len(r.Cases[0].Chunks) != len(evals.Positions) {
+		t.Errorf("report %+v", r)
+	}
+	if strings.Contains(string(blob), filepath.Dir(dir)) {
+		t.Error("the report holds the pad directory's path")
 	}
 }
 

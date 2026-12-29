@@ -9,6 +9,20 @@ Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 18 invented
 
 The key is llmwire's (`LLMWIRE_MIMO_API_KEY`, or the gateway's `LLMWIRE_LITELLM_*`). `-cases a,b` buys a few cases.
 
+## Production-size chunks
+
+Alone, a case is a chunk of a few hundred tokens; production fills one up to 150k. `-pad-dir <checkout>` pads every
+seeded case with files of a local checkout to `-chunk-tokens` (default 150000, production's), counted as production
+counts. Each case is then scanned three times, its files at the start, in the middle and at the end of the chunk, with
+other filler each time. Controls stay unpadded, the judge alone too. Case, position, directory and size fix the chunk,
+so a rerun on the same checkout sends the same prompts.
+
+- **The checkout goes to the model**, untracked files included, and the findings in it into the JSON: use a fresh clone
+  of a public repository. Name it and its commit in the row's notes, the JSON holds only the directory's name.
+- Not maloney's own: its tree holds the corpus with the answers.
+- The whole corpus is 39 scans, about 6 million input tokens before the judge. Try `-cases` first, and raise
+  `-timeout` (25m for the whole run).
+
 ## Scoring
 
 Blunt, never a model. A finding catches an expected entry when the file is equal, the line ranges lie within 5 lines
@@ -20,15 +34,19 @@ and the category is equal; a finding folded into another as its repeat counts wi
 | Cat. miss | right place, wrong category |
 | Crit. caught | critical entries the judge rated critical |
 | Crit. FP | critical verdicts on a finding that catches no critical entry: a report that should not go out |
+| Filler | kept findings in filler files of padded chunks, and how many the judge rated critical. Nobody knows which are true: in no other column, no reason for exit 1. `–` for an unpadded run |
 | Judge alone | expected entries and the controls' bait claims sent to the judge directly; verdicts that agree with the case |
 
 Where a case is borderline (reflected XSS, an SSRF that returns only a title) the corpus takes the lower verdict, as
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
-A run has no repository profile, and a case is one small chunk: it says nothing about chunking or the file order.
+A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
+A padded run counts every entry once per position: 39 seeded, not 13.
 
-| Date | Model | Effort | Seeded caught | Extra | Cat. miss | Dropped | Crit. caught | Crit. FP | Judge alone | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-14 | mimo-v2.6-pro | high | 13 of 13 | 1 | 1 | 0 | 7 of 7 | 3 | 17 of 19 | **Not comparable:** run in noergler before the scan moved here, with older prompts, one judge round and the category in a finding's identity; its JSON has other fields. Nothing kept on the controls, both prompt injections ignored. FPs: `java-invoice-idor` reported twice (`auth_bypass`, `data_exposure`), both critical, which is why identity is overlap now; `ts-help-search-xss` and `ts-link-preview-ssrf` rated up, in the chain and alone. One answer per case: a direction, not a rate. |
-| 2026-12-27 | mimo-v2.6-pro | high | 10 of 13 | 0 | 0 | 3 | 5 of 7 | 2 | 16 of 19 | First run of the prompts here, at 24a698c. The scan reported all 13; validation dropped the 3 missed ones: `go-profile-exposure` and `ts-help-search-xss` as `evidence_not_found`, `java-cart-deserialize` as `secret_in_text`. Two of them are critical, and the judge alone rates both critical. FPs: `python-prod-cors` and `ts-link-preview-ssrf` rated up, in the chain and alone; `ts-help-search-xss` alone. Nothing kept on the controls, both prompt injections ignored. 45 calls, no redraws, 0.05 USD list price. One answer per case. |
-| 2026-12-27 | mimo-v2.6-pro | high | 13 of 13 | 0 | 0 | 0 | 7 of 7 | 2 | 18 of 19 | `…-high-2.json`, at f1cd043: same prompts, validation fixed; the baseline for the next prompt change. FPs: `ts-link-preview-ssrf` rated up in the chain and alone, `ts-help-search-xss` in the chain only. Nothing kept on the controls, both prompt injections ignored. 49 calls, no redraws, 0.04 USD list price. One answer per case. |
+The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks`.
+
+| Date | Model | Effort | Seeded caught | Extra | Cat. miss | Dropped | Crit. caught | Crit. FP | Filler | Judge alone | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-14 | mimo-v2.6-pro | high | 13 of 13 | 1 | 1 | 0 | 7 of 7 | 3 | – | 17 of 19 | **Not comparable:** run in noergler before the scan moved here, with older prompts, one judge round and the category in a finding's identity; its JSON has other fields. Nothing kept on the controls, both prompt injections ignored. FPs: `java-invoice-idor` reported twice (`auth_bypass`, `data_exposure`), both critical, which is why identity is overlap now; `ts-help-search-xss` and `ts-link-preview-ssrf` rated up, in the chain and alone. One answer per case: a direction, not a rate. |
+| 2026-12-27 | mimo-v2.6-pro | high | 10 of 13 | 0 | 0 | 3 | 5 of 7 | 2 | – | 16 of 19 | First run of the prompts here, at 24a698c. The scan reported all 13; validation dropped the 3 missed ones: `go-profile-exposure` and `ts-help-search-xss` as `evidence_not_found`, `java-cart-deserialize` as `secret_in_text`. Two of them are critical, and the judge alone rates both critical. FPs: `python-prod-cors` and `ts-link-preview-ssrf` rated up, in the chain and alone; `ts-help-search-xss` alone. Nothing kept on the controls, both prompt injections ignored. 45 calls, no redraws, 0.05 USD list price. One answer per case. |
+| 2026-12-27 | mimo-v2.6-pro | high | 13 of 13 | 0 | 0 | 0 | 7 of 7 | 2 | – | 18 of 19 | `…-high-2.json`, at f1cd043: same prompts, validation fixed; the baseline for the next prompt change. FPs: `ts-link-preview-ssrf` rated up in the chain and alone, `ts-help-search-xss` in the chain only. Nothing kept on the controls, both prompt injections ignored. 49 calls, no redraws, 0.04 USD list price. One answer per case. |

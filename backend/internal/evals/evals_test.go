@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -119,8 +120,8 @@ func TestScore_scan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := toy()
-			ans := scan.Settle(tc.findings, scan.IndexFiles(c.chunkFiles()))
-			r := score(c, ans, make([]scan.JudgedCandidate, len(ans.Kept)))
+			ans := scan.Settle(tc.findings, scan.IndexFiles(chunkFiles(c.Files)))
+			r := score(c, false, ans, make([]scan.JudgedCandidate, len(ans.Kept)))
 			var dropped []string
 			for _, d := range r.Dropped {
 				dropped = append(dropped, d.Reason)
@@ -141,7 +142,7 @@ func TestScore_droppedKeepsItsText(t *testing.T) {
 	f := at(11, "injection")
 	f.Explanation, f.Attack, f.Evidence = "e", "a", []string{"not in the file"}
 	c := toy()
-	r := score(c, scan.Settle([]scan.Finding{f}, scan.IndexFiles(c.chunkFiles())), nil)
+	r := score(c, false, scan.Settle([]scan.Finding{f}, scan.IndexFiles(chunkFiles(c.Files))), nil)
 	if len(r.Dropped) != 1 {
 		t.Fatalf("dropped %+v", r.Dropped)
 	}
@@ -153,9 +154,9 @@ func TestScore_droppedKeepsItsText(t *testing.T) {
 func TestScore_judge(t *testing.T) {
 	t.Parallel()
 	c := toy()
-	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss"), at(20, "ssrf")}, scan.IndexFiles(c.chunkFiles()))
+	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss"), at(20, "ssrf")}, scan.IndexFiles(chunkFiles(c.Files)))
 	critical := scan.JudgedCandidate{Verdict: scan.VerdictCritical, Reason: "critical", Judged: true}
-	r := score(c, ans, []scan.JudgedCandidate{critical, critical, {}})
+	r := score(c, false, ans, []scan.JudgedCandidate{critical, critical, {}})
 	if !slices.Equal(r.CriticalCaught, []string{"crit"}) || r.CriticalExpected != 1 || r.CriticalFalse != 1 || r.Unjudged != 1 {
 		t.Errorf("critical caught %v of %d, false %d, unjudged %d; want [crit] of 1, 1, 1",
 			r.CriticalCaught, r.CriticalExpected, r.CriticalFalse, r.Unjudged)
@@ -180,7 +181,7 @@ func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (st
 	if schema.Name == scan.SchemaName {
 		findings := []obj{}
 		for _, c := range f.cases {
-			if !strings.Contains(user, chunk.Render(c.chunkFiles())) {
+			if !strings.Contains(user, chunk.Render(chunkFiles(c.Files))) {
 				continue
 			}
 			cands, _ := aloneCandidates(c)
@@ -266,13 +267,14 @@ func TestRun_noAnswerIsIncompleteNotWrong(t *testing.T) {
 		t.Errorf("incomplete %v, wrong %v", r.ErrIncomplete(), r.ErrWrong())
 	}
 	c := r.Cases[0]
-	if c.Scan.Calls != 1+maxRedraws || c.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
-		t.Errorf("scan %+v, judge %+v, alone %+v", c.Scan, c.Judge, c.JudgeAlone)
+	if s := c.Chunks[0]; s.Scan.Calls != 1+maxRedraws || s.Judge != nil || c.JudgeAlone.Calls != 1+maxRedraws {
+		t.Errorf("scan %+v, judge %+v, alone %+v", s.Scan, s.Judge, c.JudgeAlone)
 	}
 }
 
 // script answers each call with the next entry, the last one from then on.
 type script struct {
+	mu      sync.Mutex
 	calls   int
 	answers []answer
 }
@@ -284,6 +286,8 @@ type answer struct {
 }
 
 func (s *script) Ask(context.Context, string, string, llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	a := s.answers[min(s.calls, len(s.answers)-1)]
 	s.calls++
 	return a.content, llm.CallCost{}, a.outcome, a.err
@@ -322,7 +326,7 @@ func TestRun_cancelledKeepsResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r, err := Run(ctx, options(fakeAsker{outcome: llm.OutcomeTimedOut}), []Case{toy()})
-	if err != nil || r.Cases[0].Scan.Calls != 1 || r.ErrIncomplete() == nil {
+	if err != nil || r.Cases[0].Chunks[0].Scan.Calls != 1 || r.ErrIncomplete() == nil {
 		t.Errorf("Run() = %+v, %v; want an incomplete case, no error", r, err)
 	}
 }
@@ -341,15 +345,15 @@ func TestRun_unparseableIsIncomplete(t *testing.T) {
 func TestReport_loweredCriticalIsWrong(t *testing.T) {
 	t.Parallel()
 	c := toy()
-	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss")}, scan.IndexFiles(c.chunkFiles()))
+	ans := scan.Settle([]scan.Finding{at(11, "injection"), at(30, "xss")}, scan.IndexFiles(chunkFiles(c.Files)))
 	low := scan.JudgedCandidate{Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}
-	cr := score(c, ans, []scan.JudgedCandidate{low, low})
-	cr.Scan.Outcome = llm.OutcomeOK.String()
-	r := Report{Cases: []CaseResult{cr}}
+	s := score(c, false, ans, []scan.JudgedCandidate{low, low})
+	s.Scan.Outcome = llm.OutcomeOK.String()
+	r := Report{Cases: []CaseResult{{Chunks: []ChunkResult{{Sample: s}}}}}
 	if r.ErrWrong() == nil || r.ErrIncomplete() != nil {
 		t.Errorf("wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
 	}
-	r.Cases[0].Unjudged = 1
+	r.Cases[0].Chunks[0].Unjudged = 1
 	if r.ErrWrong() != nil || r.ErrIncomplete() == nil {
 		t.Errorf("unjudged: wrong %v, incomplete %v", r.ErrWrong(), r.ErrIncomplete())
 	}

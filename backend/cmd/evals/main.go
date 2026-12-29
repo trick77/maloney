@@ -5,6 +5,9 @@
 //
 //	go run ./cmd/evals -model mimo-v2.6-pro -effort high -json out.json
 //
+// -pad-dir fills the seeded cases up to a production-size chunk with files of
+// a local checkout, which are sent to the model.
+//
 // Exit 0: as the corpus says. 1: production would have got a case wrong. 2: a
 // bad flag, or a call that never answered.
 package main
@@ -47,7 +50,9 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	model := fl.String("model", "", "llmwire profile id (required)")
 	effort := fl.String("effort", "", "reasoning effort; empty is the model's balanced level")
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
-	parallel := fl.Int("parallel", 3, "cases in flight")
+	padDir := fl.String("pad-dir", "", "pad every seeded case with files of this local checkout (they go to the model)")
+	chunkTokens := fl.Int("chunk-tokens", config.DefaultChunkTokens, "size of a padded chunk; needs -pad-dir")
+	parallel := fl.Int("parallel", 3, "chunks in flight")
 	timeout := fl.Duration("timeout", 25*time.Minute, "cap on the whole run")
 	jsonOut := fl.String("json", "", "write the report to this file")
 	if err := fl.Parse(args); err != nil {
@@ -60,6 +65,14 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	if *model == "" || fl.NArg() > 0 {
 		return fail(errors.New("-model is required, and nothing but flags"))
 	}
+	sized := false
+	fl.Visit(func(f *flag.Flag) { sized = sized || f.Name == "chunk-tokens" })
+	switch {
+	case sized && *padDir == "":
+		return fail(errors.New("-chunk-tokens needs -pad-dir"))
+	case *chunkTokens <= 0:
+		return fail(errors.New("-chunk-tokens must be positive"))
+	}
 	cases, err := selectCases(*only)
 	if err != nil {
 		return fail(err)
@@ -68,6 +81,12 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	if err != nil {
 		return fail(err)
 	}
+	var pad *evals.Pad
+	if *padDir != "" {
+		if pad, err = evals.LoadPad(ctx, *padDir, *chunkTokens, counter.Count); err != nil {
+			return fail(fmt.Errorf("-pad-dir: %w", err))
+		}
+	}
 	client, err := newClient(*model, *effort)
 	if err != nil {
 		return fail(err)
@@ -75,7 +94,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	res, err := evals.Run(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
-		Parallel: *parallel, Progress: stdout}, cases)
+		Pad: pad, Parallel: *parallel, Progress: stdout}, cases)
 	if err != nil {
 		return fail(err)
 	}

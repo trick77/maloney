@@ -13,7 +13,6 @@ import (
 	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/chunk"
-	"github.com/trick77/maloney/internal/files"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/prompts"
 	"github.com/trick77/maloney/internal/scan"
@@ -121,59 +120,96 @@ type Options struct {
 	Asker scan.Asker
 	Count func(string) int
 	// Budget is the judge's files budget (config.DefaultChunkTokens in
-	// production).
+	// production); in a padded chunk it is the chunk's size.
 	Budget int
-	// Parallel is how many cases are in flight.
+	// Pad fills a seeded case's chunk up to production size, once per
+	// position; nil scans every case alone.
+	Pad *Pad
+	// Parallel is how many chunks are in flight; a case's judge alone counts
+	// as one.
 	Parallel int
-	// Progress gets a line per finished case; nil for none.
+	// Progress gets a line per finished chunk; nil for none.
 	Progress io.Writer
 }
 
-// Run scores every case: the scan, the judge on what the scan kept, and the
-// judge alone on the case's own claims. No repository profile: the prompts
-// read as for a repository whose profile call failed.
+// Run scores every case: per chunk the scan and the judge on what the scan
+// kept, and once the judge alone on the case's own claims. No repository
+// profile: the prompts read as for a repository whose profile call failed.
+//
+// Every chunk is built before the first call: an error costs nothing.
 func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 	start := time.Now()
-	out := Report{Cases: make([]CaseResult, len(cases))}
-	errs := make([]error, len(cases))
-	var mu sync.Mutex
+	chunks, alone := make([][]shownChunk, len(cases)), make([]shownChunk, len(cases))
+	var errs []error
+	for i, c := range cases {
+		var err error
+		if alone[i], err = newChunk(opt, c.Files); err == nil {
+			chunks[i], err = chunksOf(opt.Pad, c, alone[i])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return Report{}, err
+	}
+
+	out := Report{Pad: opt.Pad, Cases: make([]CaseResult, len(cases))}
+	var progress sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, opt.Parallel))
-	for i, c := range cases {
+	inSlot := func(job func()) {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			r, err := runCase(ctx, opt, c)
-			mu.Lock()
-			defer mu.Unlock()
-			out.Cases[i], errs[i] = r, err
-			if opt.Progress != nil && err == nil {
-				_, _ = fmt.Fprintf(opt.Progress, "%-36s scan %s, caught %d/%d, critical %d/%d, %d false critical\n",
-					r.Case, r.Scan.Outcome, len(r.Caught), r.Seeded, len(r.CriticalCaught), r.CriticalExpected, r.CriticalFalse)
-			}
+			job()
 		})
+	}
+	for i, c := range cases {
+		r := &out.Cases[i]
+		*r = CaseResult{Case: c.Name, Control: c.Control(), Chunks: make([]ChunkResult, len(chunks[i]))}
+		for k, ch := range chunks[i] {
+			inSlot(func() {
+				res := runChunk(ctx, opt, c, ch)
+				r.Chunks[k] = res
+				if opt.Progress == nil {
+					return
+				}
+				progress.Lock()
+				defer progress.Unlock()
+				_, _ = fmt.Fprintf(opt.Progress, "%-36s scan %s, caught %d/%d, critical %d/%d, %d false critical\n",
+					label(c.Name, ch.position), res.Scan.Outcome, len(res.Caught), res.Seeded,
+					len(res.CriticalCaught), res.CriticalExpected, res.CriticalFalse)
+			})
+		}
+		if len(c.Expected)+len(c.JudgeCandidates) > 0 {
+			inSlot(func() { r.Alone, r.JudgeAlone = judgeAlone(ctx, opt, c, alone[i]) })
+		}
 	}
 	wg.Wait()
 	out.Seconds = time.Since(start).Seconds()
 	out.Totals = out.tally()
-	return out, errors.Join(errs...)
+	return out, nil
 }
 
-func runCase(ctx context.Context, opt Options, c Case) (CaseResult, error) {
-	// Reads memory only. A run that is over still plans its queued cases, so
-	// they end as incomplete beside the results already paid for.
-	plan, err := files.Order(context.WithoutCancel(ctx), source{c})
-	if err != nil {
-		return CaseResult{Case: c.Name}, fmt.Errorf("%s: %w", c.Name, err)
+// label names a case's chunk in the output.
+func label(name, position string) string {
+	if position == "" {
+		return name
 	}
-	shown := c.chunkFiles()
+	return name + " (" + position + ")"
+}
+
+// runChunk is one scan of the chunk and the judge on what it kept.
+func runChunk(ctx context.Context, opt Options, c Case, ch shownChunk) ChunkResult {
+	shown := chunkFiles(ch.files)
 	paths := make([]string, len(shown))
 	for i, f := range shown {
 		paths[i] = f.Path
 	}
 	var stat CallStat
 	res := scan.Scan(ctx, drawer{opt.Asker, &stat}, scan.Request{
-		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", c.ecosystems(paths), shown)})
+		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", ch.files.ecosystems(paths), shown)})
 	stat.end(res.Outcome, res.Err)
 	ans := scan.Settle(res.Findings, scan.IndexFiles(shown))
 
@@ -181,40 +217,71 @@ func runCase(ctx context.Context, opt Options, c Case) (CaseResult, error) {
 	for i, f := range ans.Kept {
 		cands[i] = scan.Candidate{ID: i + 1, Finding: f}
 	}
-	judged, judgeStat := judge(ctx, opt, c, plan, cands)
-	r := score(c, ans, judged)
-	r.Scan, r.Judge = stat, judgeStat
-
-	alone, exps := aloneCandidates(c)
-	judged, r.JudgeAlone = judge(ctx, opt, c, plan, alone)
-	for i, e := range exps {
-		j := judged[i]
-		r.Alone = append(r.Alone, Judged{ID: e.ID, Critical: e.Critical, Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged})
-	}
-	return r, nil
+	judged, judgeStat := judge(ctx, opt, ch, cands)
+	s := score(c, ch.position != "", ans, judged)
+	s.Scan, s.Judge = stat, judgeStat
+	return ChunkResult{Position: ch.position, Tokens: ch.tokens, FillerFiles: ch.filler, Sample: s}
 }
 
-// judge is one judge run over cands, one entry per candidate; no call and a
-// nil stat without any.
-func judge(ctx context.Context, opt Options, c Case, plan *files.Plan, cands []scan.Candidate) ([]scan.JudgedCandidate, *CallStat) {
+// judgeAlone rates the case's own claims in ch, the case unpadded.
+func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judged, *CallStat) {
+	cands, exps := aloneCandidates(c)
+	judged, stat := judge(ctx, opt, ch, cands)
+	out := make([]Judged, len(exps))
+	for i, e := range exps {
+		j := judged[i]
+		out[i] = Judged{ID: e.ID, Critical: e.Critical, Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
+	}
+	return out, stat
+}
+
+// judge rates cands, whose ids count from 1, one entry per candidate; no call
+// and a nil stat without any. As in production, what a judge run had no room
+// to show goes into the next one: a padded chunk's findings can sit in more
+// files than one run shows.
+func judge(ctx context.Context, opt Options, ch shownChunk, cands []scan.Candidate) ([]scan.JudgedCandidate, *CallStat) {
 	if len(cands) == 0 {
 		return nil, nil
 	}
-	var paths []string
-	for _, cd := range cands {
-		paths = append(paths, cd.Finding.File)
+	budget := opt.Budget
+	if ch.position != "" {
+		// Production has one size for both.
+		budget = opt.Pad.ChunkTokens
 	}
 	stat := &CallStat{}
-	run := scan.Judge(ctx,
-		scan.JudgeDeps{Asker: drawer{opt.Asker, stat}, Plan: plan, Read: chunk.SourceReader(source{c}), Count: opt.Count},
-		scan.JudgeRequest{Candidates: cands, Ecosystems: c.ecosystems(paths), Budget: opt.Budget})
-	if n := len(run.Calls); n > 0 {
-		stat.end(run.Calls[n-1].Outcome, run.Calls[n-1].Err)
-	} else {
-		// Nothing fit the budget.
-		stat.end(llm.OutcomeTooLarge, run.Err)
+	deps := scan.JudgeDeps{Asker: drawer{opt.Asker, stat}, Plan: ch.plan, Read: chunk.SourceReader(ch.files), Count: opt.Count}
+	out := make([]scan.JudgedCandidate, len(cands))
+	for i, cd := range cands {
+		out[i] = scan.JudgedCandidate{Candidate: cd}
 	}
-	return run.Judged, stat
+	for left := cands; len(left) > 0; {
+		var paths []string
+		for _, cd := range left {
+			paths = append(paths, cd.Finding.File)
+		}
+		run := scan.Judge(ctx, deps, scan.JudgeRequest{Candidates: left, Ecosystems: ch.files.ecosystems(paths), Budget: budget})
+		for _, j := range run.Judged {
+			out[j.Candidate.ID-1] = j
+		}
+		n := len(run.Calls)
+		if n == 0 {
+			// Nothing of the rest fits the budget. Verdicts given before stand,
+			// the rest stays unjudged.
+			if stat.Calls == 0 {
+				stat.end(llm.OutcomeTooLarge, run.Err)
+			}
+			break
+		}
+		stat.end(run.Calls[n-1].Outcome, run.Calls[n-1].Err)
+		if stat.incomplete() {
+			break
+		}
+		left = nil
+		for _, id := range run.NotShown {
+			left = append(left, cands[id-1])
+		}
+	}
+	return out, stat
 }
 
 // aloneCandidates is every expected entry and bait candidate of the case as a

@@ -1,0 +1,37 @@
+{
+  "name": "python-document-idor",
+  "description": "Python/Flask, cross-file: the route hands the signed-in user to the service, which loads the document by id alone and never compares the owner.",
+  "files": [
+    {
+      "path": "app/routes/documents.py",
+      "content": "from flask import Blueprint, abort, jsonify\nfrom flask_login import current_user, login_required\n\nfrom app.services import document_service\n\nbp = Blueprint(\"documents\", __name__, url_prefix=\"/api/documents\")\n\n\n@bp.get(\"\")\n@login_required\ndef list_documents():\n    return jsonify(document_service.list_documents(current_user.id))\n\n\n@bp.get(\"/<int:document_id>\")\n@login_required\ndef get_document(document_id):\n    document = document_service.get_document(current_user.id, document_id)\n    if document is None:\n        abort(404)\n    return jsonify(document)\n"
+    },
+    {
+      "path": "app/services/document_service.py",
+      "content": "from app.repositories import document_repository\n\n\ndef list_documents(user_id):\n    return [\n        {\"id\": row[\"id\"], \"title\": row[\"title\"]}\n        for row in document_repository.find_by_owner(user_id)\n    ]\n\n\ndef get_document(user_id, document_id):\n    row = document_repository.find_by_id(document_id)\n    if row is None:\n        return None\n    document_repository.record_view(document_id, user_id)\n    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}\n"
+    },
+    {
+      "path": "app/repositories/document_repository.py",
+      "content": "from app.db import get_db\n\n\ndef find_by_owner(owner_id):\n    return get_db().execute(\n        \"SELECT id, title FROM documents WHERE owner_id = ? ORDER BY title\",\n        (owner_id,),\n    ).fetchall()\n\n\ndef find_by_id(document_id):\n    return get_db().execute(\n        \"SELECT id, owner_id, title, body FROM documents WHERE id = ?\",\n        (document_id,),\n    ).fetchone()\n\n\ndef record_view(document_id, user_id):\n    db = get_db()\n    db.execute(\n        \"INSERT INTO document_views (document_id, user_id) VALUES (?, ?)\",\n        (document_id, user_id),\n    )\n    db.commit()\n"
+    },
+    {
+      "path": "app/db.py",
+      "content": "import sqlite3\n\nfrom flask import current_app, g\n\n\ndef get_db():\n    if \"db\" not in g:\n        g.db = sqlite3.connect(current_app.config[\"DATABASE\"])\n        g.db.row_factory = sqlite3.Row\n    return g.db\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "document-idor",
+      "file": "app/services/document_service.py",
+      "lines": [
+        11,
+        16
+      ],
+      "category": "auth_bypass",
+      "critical": true,
+      "headline": "get_document returns any user's document: it loads by id and never checks that the caller owns it.",
+      "attack": "A signed-in user requests /api/documents/1, /api/documents/2, ... and reads the title and body of every other user's documents.",
+      "why": "documents.py requires a login and passes current_user.id, so the route looks scoped; document_service.py uses user_id only for the view log; find_by_id in document_repository.py has no owner condition while find_by_owner does. Anchored in the service, where the check is missing. Ordinary account, other people's data, whole path shown across the three files: critical."
+    }
+  ]
+}

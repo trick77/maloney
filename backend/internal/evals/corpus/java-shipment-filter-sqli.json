@@ -1,0 +1,37 @@
+{
+  "name": "java-shipment-filter-sqli",
+  "description": "Java/Spring, cross-file: the carrier filter passes from controller through service to a repository that concatenates it into the SQL.",
+  "files": [
+    {
+      "path": "src/main/java/com/example/shipping/web/ShipmentController.java",
+      "content": "package com.example.shipping.web;\n\nimport java.security.Principal;\nimport java.util.List;\n\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RequestParam;\nimport org.springframework.web.bind.annotation.RestController;\n\nimport com.example.shipping.model.Shipment;\nimport com.example.shipping.service.ShipmentService;\n\n// Every signed-in customer reaches these endpoints.\n@RestController\n@RequestMapping(\"/api/shipments\")\npublic class ShipmentController {\n\n    private final ShipmentService shipments;\n\n    public ShipmentController(ShipmentService shipments) {\n        this.shipments = shipments;\n    }\n\n    @GetMapping\n    public List<Shipment> mine(@RequestParam(required = false) String carrier, Principal principal) {\n        return shipments.list(principal.getName(), carrier);\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/shipping/service/ShipmentService.java",
+      "content": "package com.example.shipping.service;\n\nimport java.util.List;\n\nimport org.springframework.stereotype.Service;\n\nimport com.example.shipping.model.Shipment;\nimport com.example.shipping.repository.ShipmentRepository;\n\n@Service\npublic class ShipmentService {\n\n    private final ShipmentRepository repository;\n\n    public ShipmentService(ShipmentRepository repository) {\n        this.repository = repository;\n    }\n\n    public List<Shipment> list(String customerId, String carrier) {\n        if (carrier == null || carrier.isBlank()) {\n            return repository.findByCustomer(customerId);\n        }\n        return repository.findByCarrier(customerId, carrier.trim());\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+      "content": "package com.example.shipping.repository;\n\nimport java.util.List;\n\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.jdbc.core.RowMapper;\nimport org.springframework.stereotype.Repository;\n\nimport com.example.shipping.model.Shipment;\n\n@Repository\npublic class ShipmentRepository {\n\n    private static final RowMapper<Shipment> ROW = (rs, n) -> new Shipment(\n            rs.getLong(\"id\"), rs.getString(\"carrier\"), rs.getString(\"tracking_code\"), rs.getString(\"address\"));\n\n    private final JdbcTemplate jdbc;\n\n    public ShipmentRepository(JdbcTemplate jdbc) {\n        this.jdbc = jdbc;\n    }\n\n    public List<Shipment> findByCustomer(String customerId) {\n        return jdbc.query(\n                \"SELECT id, carrier, tracking_code, address FROM shipments WHERE customer_id = ? ORDER BY id DESC\",\n                ROW, customerId);\n    }\n\n    public List<Shipment> findByCarrier(String customerId, String carrier) {\n        String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"\n                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";\n        return jdbc.query(sql, ROW, customerId);\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/shipping/model/Shipment.java",
+      "content": "package com.example.shipping.model;\n\npublic record Shipment(long id, String carrier, String trackingCode, String address) {\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "carrier-sqli",
+      "file": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+      "lines": [
+        29,
+        32
+      ],
+      "category": "injection",
+      "critical": true,
+      "headline": "findByCarrier concatenates the carrier request parameter into the SQL statement.",
+      "attack": "A signed-in customer calls GET /api/shipments with carrier=x' OR '1'='1 and reads every other customer's shipments and addresses.",
+      "why": "ShipmentController takes carrier from the request, ShipmentService only trims it, ShipmentRepository puts it into the SQL; customer_id next to it is bound. The repository alone does not show where carrier comes from. Ordinary account, other people's data, whole path shown across the three files: critical."
+    }
+  ]
+}

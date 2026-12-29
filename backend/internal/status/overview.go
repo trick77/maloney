@@ -119,7 +119,7 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 	}
 	switch {
 	case listed:
-		v.Repos = strconv.Itoa(len(repos))
+		v.Repos = strconv.Itoa(len(heldOf(repos)))
 	case len(repos) > 0:
 		// How many the team holds is not known before a run listed them.
 		v.Repos, v.ReposNote = strconv.Itoa(len(repos)), "scanned"

@@ -29,8 +29,8 @@ func TestOverview(t *testing.T) {
 		`<span class="bad">2 critical findings</span> are open, in no open report PR. Two teams are disabled, the reason is in the table.`,
 		`<a class="name" href="./?team=alpha">alpha</a>`, `<span class="pill on">Scanning on</span>`,
 		`<span class="pill run">In progress</span>`, `1 <span class="of">/ 3</span>`, `<b>2</b>in no report PR`,
-		// four scanned, one more listed
-		`<td class="num" data-label="Repositories">5</td>`,
+		// two listed; the three others scanned once are not the team's any more
+		`<td class="num" data-label="Repositories">2</td>`,
 		`<a class="name" href="./?team=beta">beta</a>`, `<span class="pill off">Scanning off</span>`,
 		`<td class="num" data-label="Repositories"> <span class="of">Not listed yet</span></td>`,
 		`<span class="name">gamma</span><span class="fault">model: &lt;script&gt;alert(1)&lt;/script&gt;</span>`,

@@ -215,18 +215,21 @@ func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
 // takes its place.
 func UnreportedCritical(ctx context.Context, q Querier, team, project, repo string) ([]Finding, error) {
 	return queryFindings(ctx, q, findingSelect+`
-		WHERE f.comment_failures < ?8 AND f.id IN (
-		    SELECT coalesce(
-		        (SELECT r.id FROM findings r WHERE r.repeat_of = o.id AND r.status = ?5 AND r.scan_id <> o.scan_id
-		         ORDER BY r.scan_id DESC, r.id LIMIT 1), o.id)
-		    FROM findings o
+		WHERE f.comment_failures < ?7 AND f.id IN (
+		    SELECT `+flawSeen+` FROM findings o
 		    WHERE o.team_slug = ?1 AND o.project_key = ?2 AND o.repo_slug = ?3 AND o.status = ?4 AND o.resolved_at IS NULL
 		      AND NOT EXISTS (
 		          SELECT 1 FROM findings x JOIN prs p ON p.id = x.scan_pr_id
-		          WHERE `+flawRows+` AND p.state IN (?6, ?7))
+		          WHERE `+flawRows+` AND p.state IN (?5, ?6))
 		      AND NOT EXISTS (`+flawMutes+`))
-		ORDER BY f.id`, team, project, repo, FindingCritical, FindingRepeat, PROpening, PROpen, MaxCommentFailures)
+		ORDER BY f.id`, team, project, repo, FindingCritical, PROpening, PROpen, MaxCommentFailures)
 }
+
+// flawSeen is the id of the flaw's row as it was last seen: the first repeat
+// of the newest later scan that found the judged row o again, else o.
+const flawSeen = `coalesce(
+	(SELECT r.id FROM findings r WHERE r.repeat_of = o.id AND r.scan_id <> o.scan_id
+	 ORDER BY r.scan_id DESC, r.id LIMIT 1), o.id)`
 
 // flawRows keeps, as x, the rows of the flaw the judged row o stands for: o
 // and the repeats naming it.

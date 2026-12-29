@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -54,6 +56,216 @@ func row(t *testing.T, db *sql.DB, id int64) Finding {
 	}
 	t.Fatalf("finding %d not found", id)
 	return Finding{}
+}
+
+// The findings list has one entry per judged flaw, newest first, each with
+// its state, verdict, place last seen, last report and mute, whichever of its
+// rows carry them.
+func TestListFindings(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	first, ids := judged(t, db, "c1", t0, map[string]string{"open": FindingCritical, "fixed": FindingCritical,
+		"minor": FindingNotCritical, "muted": FindingCritical, "none": FindingJudgedDropped, "new": FindingUnjudged})
+	pr, err := InsertPR(ctx, db, newPR("a"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, pr, 17, t0); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"open", "fixed", "muted"} {
+		if err := MarkReported(ctx, db, ids[name], pr, int64(500+i), t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SetPRState(ctx, db, pr, PRDeclined, t0); err != nil {
+		t.Fatal(err)
+	}
+	// The open one found again, posted for the repeat; the muted one too, and
+	// muted there: its judged row stays critical.
+	seen := repeatIn(t, db, "c2", ids["open"], 21, "open")
+	mutedAgain := repeatIn(t, db, "c3", ids["muted"], 22, "muted")
+	pr2, err := InsertPR(ctx, db, newPR("a"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, pr2, 18, t0); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []int64{seen, mutedAgain} {
+		if err := MarkReported(ctx, db, id, pr2, int64(600+i), t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := InsertMute(ctx, db, mutedAgain, 18, 7, "alice", "checked by the proxy", t0); err != nil {
+		t.Fatal(err)
+	}
+	next := newScan("a", "r", "c4")
+	next.Fixed = []int64{ids["fixed"]}
+	fourth, err := InsertScan(ctx, db, next, t0.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Muted on arrival: the muted flaw once more, no entry of its own.
+	if _, err := CommitChunk(ctx, db, ChunkWrite{
+		Site: FindingSite{ScanID: fourth, TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-15"},
+		Call: CallOf(CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &fourth, Day: "2026-12-15", Kind: CallScan},
+			llm.OutcomeOK, llm.CallCost{}),
+		Answer: scan.Answer{Kept: []scan.Finding{idor("injection", 22, "muted")}}, Marks: AnswerMarks{Muted: []int{0}},
+	}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(f FindingFilter) map[int64]ListedFinding {
+		t.Helper()
+		f.Team = "a"
+		got, err := ListFindings(ctx, db, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[int64]ListedFinding{}
+		for i, l := range got {
+			if i > 0 && l.Finding.ID >= got[i-1].Finding.ID {
+				t.Errorf("finding %d after %d: want the newest first", l.Finding.ID, got[i-1].Finding.ID)
+			}
+			out[l.Finding.ID] = l
+		}
+		return out
+	}
+	all := list(FindingFilter{})
+	if len(all) != 4 {
+		t.Fatalf("listed = %+v, want the four judged flaws", all)
+	}
+	for name, want := range map[string]struct {
+		state, verdict, commit string
+		line                   int
+		pr                     int
+		comment                int64
+	}{
+		"open":  {StateOpen, FindingCritical, "c2", 21, 18, 600},
+		"fixed": {StateResolved, FindingCritical, "c1", 3, 17, 501},
+		"minor": {StateOpen, FindingNotCritical, "c1", 3, 0, 0},
+		"muted": {StateMuted, FindingCritical, "c3", 22, 18, 601},
+	} {
+		l := all[ids[name]]
+		if l.State != want.state || l.Verdict != want.verdict || l.Seen.CommitID != want.commit || l.Seen.Line != want.line ||
+			l.Finding.ScanID != first || l.Finding.JudgeReason == nil {
+			t.Errorf("%s = %+v, want %+v", name, l, want)
+		}
+		if (l.Report != nil) != (want.pr != 0) ||
+			l.Report != nil && (*l.Report.PR.PRID != want.pr || l.Report.CommentID != want.comment || l.Report.At.IsZero()) {
+			t.Errorf("%s reported in %+v, want PR %d, comment %d", name, l.Report, want.pr, want.comment)
+		}
+		if (l.Mute != nil) != (want.state == StateMuted) {
+			t.Errorf("%s mute = %+v", name, l.Mute)
+		}
+	}
+	if m := all[ids["muted"]].Mute; m == nil || m.MutedBy != "alice" || m.Reason == nil || *m.Reason != "checked by the proxy" {
+		t.Errorf("mute = %+v, want alice's with its reason", m)
+	}
+	if f := all[ids["fixed"]].Finding; f.ResolvedScanID == nil || *f.ResolvedScanID != fourth {
+		t.Errorf("fixed = %+v, want resolved by scan %d", f, fourth)
+	}
+
+	for _, c := range []struct {
+		what   string
+		filter FindingFilter
+		want   []string
+	}{
+		{"open", FindingFilter{States: []string{StateOpen}}, []string{"open", "minor"}},
+		{"open or fixed, critical", FindingFilter{States: []string{StateOpen, StateResolved},
+			Verdicts: []string{FindingCritical}}, []string{"open", "fixed"}},
+		{"critical", FindingFilter{Verdicts: []string{FindingCritical}}, []string{"open", "fixed", "muted"}},
+		{"the repo", FindingFilter{Project: "P", Repo: "r"}, []string{"open", "fixed", "minor", "muted"}},
+		{"another repo", FindingFilter{Project: "P", Repo: "q"}, nil},
+	} {
+		got := list(c.filter)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %d listed, want %v", c.what, len(got), c.want)
+		}
+		for _, name := range c.want {
+			if _, ok := got[ids[name]]; !ok {
+				t.Errorf("%s: %s is missing", c.what, name)
+			}
+		}
+	}
+	newest := slices.Max([]int64{ids["open"], ids["fixed"], ids["minor"], ids["muted"]})
+	if got := list(FindingFilter{Limit: 1}); len(got) != 1 || got[newest].Finding.ID != newest {
+		t.Errorf("limit 1 = %+v, want finding %d", got, newest)
+	}
+	if got, err := ListFindings(ctx, db, FindingFilter{Team: "b"}); err != nil || len(got) != 0 {
+		t.Errorf("another team's = %+v, %v", got, err)
+	}
+}
+
+// Muted, by the reply on the judged row itself: the verdict it had is kept in
+// the list.
+func TestListFindingsMutedRow(t *testing.T) {
+	db := openTestDB(t)
+	_, ids := judged(t, db, "c1", t0, map[string]string{"x": FindingCritical})
+	if _, _, err := InsertMute(t.Context(), db, ids["x"], 17, 7, "alice", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListFindings(t.Context(), db, FindingFilter{Team: "a", Verdicts: []string{FindingCritical}})
+	if err != nil || len(got) != 1 || got[0].State != StateMuted || got[0].Mute == nil || got[0].Mute.Reason != nil {
+		t.Errorf("listed = %+v, %v; want the one, muted without a reason", got, err)
+	}
+}
+
+// Open findings count by their age now, the ones fixed in the window by how
+// long they took; a muted finding, another team's and one fixed before the
+// window count nowhere.
+func TestLifecycleStats(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	now := t0.Add(100 * day)
+	n := 0
+	add := func(team, status string, created time.Time, resolved *time.Time) int64 {
+		t.Helper()
+		n++
+		ids, err := InsertAnswer(ctx, db, FindingSite{ScanID: 1, TeamSlug: team, Project: "P", Repo: "r", Day: "2026-12-14"},
+			scan.Answer{Kept: []scan.Finding{idor("xss", 1, "line "+strconv.Itoa(n))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := ids.Kept[0]
+		if err := SetVerdicts(ctx, db, []Verdict{{FindingID: id, Status: status, Reason: "r"}}); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, db, `UPDATE findings SET created_at = ?, resolved_at = ? WHERE id = ?`, formatTime(created),
+			formatTimePtr(resolved), id)
+		return id
+	}
+	for _, age := range []time.Duration{-time.Hour, 0, 7*day - time.Second, 7 * day, 30 * day, 90 * day, 100 * day} {
+		add("a", FindingCritical, now.Add(-age), nil)
+	}
+	add("a", FindingNotCritical, now.Add(-8*day), nil)
+	add("a", FindingJudgedDropped, now, nil)
+	add("b", FindingCritical, now, nil)
+	since := now.Add(-30 * day)
+	for _, took := range []time.Duration{day, 3 * day, 10 * day} {
+		add("a", FindingCritical, since.Add(-took), &since)
+	}
+	early := since.Add(-time.Second)
+	add("a", FindingCritical, early.Add(-day), &early)
+	for _, resolved := range []*time.Time{nil, &since} {
+		id := add("a", FindingCritical, since.Add(-day), resolved)
+		if _, _, err := InsertMute(ctx, db, id, 17, id, "x", "", t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := LifecycleStats(ctx, db, "a", StatsWindow{Since: since}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := LifecycleFigures{
+		Open:     []AgeBucket{{0, 7 * day, 3, 0}, {7 * day, 30 * day, 1, 1}, {30 * day, 90 * day, 1, 0}, {90 * day, 0, 2, 0}},
+		Critical: ResolvedFigures{N: 3, Median: ptr(3 * day)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("stats = %+v, want %+v", got, want)
+	}
 }
 
 // A repeat of a resolved row opens it again, once however many findings of

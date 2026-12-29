@@ -110,6 +110,22 @@ func TestOneProjectIsFlat(t *testing.T) {
 	}
 }
 
+// A repository whose newest scan had team notes says so, no other does.
+func TestTeamNotesMarker(t *testing.T) {
+	d, s := statsDeps(t)
+	s.completed("alpha", "PAY", "api", "", 10, 0, t0.Add(-time.Hour))
+	noted := newScan("alpha", "PAY", "web", "c1", 5)
+	noted.TeamNotes = true
+	_, err := store.InsertScan(t.Context(), s.db, noted, t0.Add(-time.Hour))
+	s.must(err)
+	const marker = `<span class="l2" title="The newest scan read .maloney/context.md">Team notes</span>`
+	body := page(t, d, "/?team=alpha")
+	wantAll(t, body, `<span class="name">web</span>`+marker, `<span class="name">api</span></th>`)
+	if n := strings.Count(body, "Team notes"); n != 1 {
+		t.Errorf("%d markers, want 1", n)
+	}
+}
+
 // Up to 30 repositories have a coverage cell each, more are three counts.
 func TestCoverageOfManyRepositories(t *testing.T) {
 	d, s := statsDeps(t)

@@ -5,8 +5,8 @@
 //
 //	go run ./cmd/evals -model mimo-v2.6-pro -effort high -json out.json
 //
-// -pad-dir fills the seeded cases up to a production-size chunk with files of
-// a local checkout, which are sent to the model.
+// -pad-dir fills the seeded cases up to a production-size chunk with the
+// tracked files of a local git checkout, which are sent to the model.
 //
 // Exit 0: as the corpus says. 1: production would have got a case wrong. 2: a
 // bad flag, or a call that never answered.
@@ -50,7 +50,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	model := fl.String("model", "", "llmwire profile id (required)")
 	effort := fl.String("effort", "", "reasoning effort; empty is the model's balanced level")
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
-	padDir := fl.String("pad-dir", "", "pad every seeded case with files of this local checkout (they go to the model)")
+	padDir := fl.String("pad-dir", "", "pad every seeded case with the tracked files of this git checkout (they go to the model)")
 	chunkTokens := fl.Int("chunk-tokens", config.DefaultChunkTokens, "size of a padded chunk; needs -pad-dir")
 	samples := fl.Int("samples", 1, "answers per chunk; rates are over them")
 	parallel := fl.Int("parallel", 3, "chunks in flight")

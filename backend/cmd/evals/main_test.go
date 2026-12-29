@@ -12,9 +12,15 @@ import (
 	"testing"
 
 	"github.com/trick77/maloney/internal/evals"
+	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
+
+func TestMain(m *testing.M) {
+	gittest.Isolate()
+	os.Exit(m.Run())
+}
 
 // asker gives every call the same answer.
 type asker struct {
@@ -53,7 +59,9 @@ func TestDispatch_badFlagsBuildNoClient(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{}, {"-model", "m", "-cases", "nope"}, {"-model", "m", "extra"}, {"-bogus"},
 		{"-model", "m", "-samples", "0"}, {"-model", "m", "-chunk-tokens", "1000"}, {"-model", "m", "-pad-dir", t.TempDir(), "-chunk-tokens", "0"},
-		{"-model", "m", "-pad-dir", filepath.Join(t.TempDir(), "nope")}} {
+		{"-model", "m", "-pad-dir", filepath.Join(t.TempDir(), "nope")},
+		// A directory, but no git checkout.
+		{"-model", "m", "-pad-dir", t.TempDir()}} {
 		got := dispatch(t.Context(), args, io.Discard, io.Discard, func(string, string) (scan.Asker, error) {
 			t.Errorf("%v: client built", args)
 			return nil, errors.New("no")
@@ -66,6 +74,7 @@ func TestDispatch_badFlagsBuildNoClient(t *testing.T) {
 
 func TestDispatch_paddedReport(t *testing.T) {
 	t.Parallel()
+	gittest.Bin(t)
 	dir := filepath.Join(t.TempDir(), "service")
 	if err := os.Mkdir(dir, 0o750); err != nil {
 		t.Fatal(err)
@@ -75,6 +84,8 @@ func TestDispatch_paddedReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	gittest.Git(t, dir, "init", "-q")
+	gittest.Git(t, dir, "add", ".")
 	out := filepath.Join(t.TempDir(), "r.json")
 	var stderr strings.Builder
 	dispatch(t.Context(), []string{"-model", "m", "-cases", "go-search-sqli", "-pad-dir", dir, "-chunk-tokens", "3000", "-json", out},

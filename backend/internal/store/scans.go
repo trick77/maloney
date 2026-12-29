@@ -21,8 +21,7 @@ type RepoRef struct {
 }
 
 // NewScan is a scan row to start: the repo, the branch and head commit it
-// scans, the hash of the file order (files.Plan.Hash) and the number of
-// files in it.
+// scans, the hash of the files it is to read in their order and their number.
 type NewScan struct {
 	TeamSlug   string
 	Project    string
@@ -31,6 +30,13 @@ type NewScan struct {
 	CommitID   string
 	OrderHash  string
 	FilesTotal int
+	// FilesUnchanged are the repo's files left out, read before.
+	FilesUnchanged int
+	// Forget are the files whose scanned_files row goes with the scan's start:
+	// those it is to read, and those the repo no longer has. From then on the
+	// scan's files are the ones without a row and the ones it recorded itself,
+	// whatever happens in between.
+	Forget []string
 	// Fixed are the repo's open findings (OpenFindings) CommitID no longer
 	// holds: resolved by the scan in the transaction that starts it, so a
 	// crash leaves no scan whose commit was never checked.
@@ -66,8 +72,8 @@ const (
 )
 
 // InsertScan starts a running scan at cursor 0 (started_at = updated_at =
-// now), resolves s.Fixed and returns its id; ErrScanRunning when the team has
-// one running.
+// now), forgets s.Forget, resolves s.Fixed and returns its id; ErrScanRunning
+// when the team has one running.
 func InsertScan(ctx context.Context, db *sql.DB, s NewScan, now time.Time) (int64, error) {
 	var id int64
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
@@ -91,6 +97,9 @@ func insertRunning(ctx context.Context, tx *sql.Tx, s NewScan, now time.Time) (i
 	if err != nil {
 		return 0, err
 	}
+	if err := forgetFiles(ctx, tx, s); err != nil {
+		return 0, err
+	}
 	return id, resolve(ctx, tx, id, s.Fixed, ResolvedGone, now)
 }
 
@@ -98,9 +107,10 @@ func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, rea
 	at := formatTime(now)
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
-		       files_total, started_at, updated_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, at, at, finished)
+		       files_total, files_unchanged, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, s.FilesUnchanged,
+		at, at, finished)
 	if err != nil {
 		return 0, fmt.Errorf("insert scan: %w", err)
 	}
@@ -188,13 +198,17 @@ type ChunkWrite struct {
 	// (chunk.Chunk.Scanned, len(chunk.Chunk.Skipped)).
 	Scanned int
 	Skipped int
+	// Read are the files the cursor moves past that were read whole
+	// (chunk.Chunk.Finished): recorded in scanned_files. A skipped file is
+	// none.
+	Read []ReadFile
 }
 
 // CommitChunk commits one scanned chunk in one transaction: the call row,
-// the findings (InsertAnswer with w.Marks), the cursor, the file counters,
-// chunks_scanned + 1, failed_attempts reset to 0, updated_at now. The scan must be running
-// (ErrNotFound otherwise), and then nothing is written. Ending the scan
-// after its last chunk is EndScan's.
+// the findings (InsertAnswer with w.Marks), the files read, the cursor, the
+// file counters, chunks_scanned + 1, failed_attempts reset to 0, updated_at
+// now. The scan must be running (ErrNotFound otherwise), and then nothing is
+// written. Ending the scan after its last chunk is EndScan's.
 func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (AnswerIDs, error) {
 	var ids AnswerIDs
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
@@ -205,8 +219,8 @@ func CommitChunk(ctx context.Context, db *sql.DB, w ChunkWrite, now time.Time) (
 		if ids, err = insertAnswer(ctx, tx, w.Site, w.Answer, w.Marks); err != nil {
 			return err
 		}
-		return advance(ctx, tx, w.Site.ScanID, Advance{Next: w.Next, Done: w.Done, Scanned: w.Scanned, Skipped: w.Skipped},
-			1, now)
+		return advance(ctx, tx, w.Site.ScanID, Advance{Next: w.Next, Done: w.Done, Scanned: w.Scanned, Skipped: w.Skipped,
+			Read: w.Read}, 1, now)
 	})
 	if err != nil {
 		return AnswerIDs{}, err
@@ -221,20 +235,24 @@ type Advance struct {
 	Done    bool
 	Scanned int
 	Skipped int
+	Read    []ReadFile
 }
 
 // AdvanceCursor moves a running scan's cursor past files that needed no
-// call, adding them to the file counters, failed_attempts reset to 0 as
-// CommitChunk does. No call row is written. ErrNotFound when the scan is not
-// running.
-func AdvanceCursor(ctx context.Context, q Querier, scanID int64, a Advance, now time.Time) error {
-	return advance(ctx, q, scanID, a, 0, now)
+// call, adding them to the file counters and recording the read (empty) ones,
+// failed_attempts reset to 0 as CommitChunk does. No call row is written.
+// ErrNotFound when the scan is not running.
+func AdvanceCursor(ctx context.Context, db *sql.DB, scanID int64, a Advance, now time.Time) error {
+	return inTx(ctx, db, func(tx *sql.Tx) error { return advance(ctx, tx, scanID, a, 0, now) })
 }
 
-// advance moves the cursor; chunks adds to chunks_scanned (1 for an answered
-// chunk, 0 for one that made no call).
-func advance(ctx context.Context, q Querier, scanID int64, a Advance, chunks int, now time.Time) error {
-	return execOne(ctx, q, fmt.Sprintf("advance scan %d", scanID), `
+// advance moves the cursor and records the files read; chunks adds to
+// chunks_scanned (1 for an answered chunk, 0 for one that made no call).
+func advance(ctx context.Context, tx *sql.Tx, scanID int64, a Advance, chunks int, now time.Time) error {
+	if err := recordRead(ctx, tx, scanID, a.Read, now); err != nil {
+		return err
+	}
+	return execOne(ctx, tx, fmt.Sprintf("advance scan %d", scanID), `
 		UPDATE scans SET
 		       next_index = CASE WHEN ? THEN files_total ELSE ? END,
 		       next_line = CASE WHEN ? THEN 0 ELSE ? END,
@@ -324,7 +342,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 // scanSelect is the SELECT readScan scans; callers add WHERE/ORDER.
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
-	       next_index, next_line, order_hash, files_total, files_scanned, files_skipped, failed_attempts,
+	       next_index, next_line, order_hash, files_total, files_unchanged, files_scanned, files_skipped, failed_attempts,
 	       chunks_scanned, started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
@@ -335,8 +353,8 @@ func readScan(r rowScanner) (Scan, error) {
 	var started, updated string
 	var finished, reported *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
-		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesScanned, &s.FilesSkipped,
-		&s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
+		&s.RepoProfile, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesScanned,
+		&s.FilesSkipped, &s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
 	}
 	var err error

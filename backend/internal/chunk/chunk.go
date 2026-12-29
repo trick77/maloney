@@ -41,8 +41,11 @@ type Chunk struct {
 	Next    Cursor // where the following chunk starts; zero when Done
 	Done    bool   // nothing left after this chunk
 	Scanned int    // files this chunk finished (a file split over chunks counts in the chunk holding its last line)
-	Skipped []Skipped
-	Tokens  int
+	// Finished are the files Scanned counts, by path: all of each was shown
+	// by the end of this chunk, or it is empty.
+	Finished []string
+	Skipped  []Skipped
+	Tokens   int
 	// Cut: ctx ended before the chunk was full; Next is the first file not
 	// read.
 	Cut bool
@@ -159,6 +162,11 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 		ch.Skipped = append(ch.Skipped, Skipped{p, reason})
 		i, line = i+1, 1
 	}
+	finish := func(p string) {
+		ch.Scanned++
+		ch.Finished = append(ch.Finished, p)
+		i, line = i+1, 1
+	}
 	for i < len(paths) {
 		p := paths[i]
 		if maxFiles > 0 && reads >= maxFiles {
@@ -187,8 +195,7 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 			continue
 		}
 		if content == "" {
-			ch.Scanned++
-			i, line = i+1, 1
+			finish(p)
 			continue
 		}
 		if line == 1 {
@@ -196,8 +203,7 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 			if ch.Tokens+t <= budget {
 				ch.Files = append(ch.Files, File{Path: p, Content: content, StartLine: 1})
 				ch.Tokens += t
-				ch.Scanned++
-				i++
+				finish(p)
 				continue
 			}
 			if len(ch.Files) > 0 {
@@ -216,8 +222,7 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 		}
 		if line > len(lines) {
 			// Past the end: nothing of this file is left.
-			ch.Scanned++
-			i, line = i+1, 1
+			finish(p)
 			continue
 		}
 		start, sum, last := line, head, line-1
@@ -240,8 +245,7 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 			ch.Next = Cursor{Index: i, Line: next}
 			return ch, nil
 		}
-		ch.Scanned++
-		i, line = i+1, 1
+		finish(p)
 		if start > 1 {
 			if i < len(paths) {
 				ch.Next = Cursor{Index: i, Line: 1}

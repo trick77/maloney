@@ -320,7 +320,8 @@ const targetWhere = `team_slug = ? AND project_key = ? COLLATE NOCASE AND (? = '
 // purgeTables are the tables PurgeScans empties for a target, scans first.
 // calls is not among them: it is the cost ledger.
 // Nor is forge_errors: its rows name no repo.
-var purgeTables = []string{"scans", "findings", "mutes", "prs", "notices", "pr_events", "fetches"}
+var purgeTables = []string{"scans", "findings", "mutes", "prs", "notices", "pr_events", "fetches",
+	"scanned_files"}
 
 // purgeStatements are purgeTables' deletes, spelled out: constant SQL.
 var purgeStatements = []string{
@@ -331,6 +332,7 @@ var purgeStatements = []string{
 	`DELETE FROM notices WHERE ` + targetWhere,
 	`DELETE FROM pr_events WHERE ` + targetWhere,
 	`DELETE FROM fetches WHERE ` + targetWhere,
+	`DELETE FROM scanned_files WHERE ` + targetWhere,
 }
 
 func targetArgs(team, project, repo string) []any { return []any{team, project, repo, repo} }

@@ -2,7 +2,7 @@
 
 # Database schema
 
-11 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+12 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## calls
 
@@ -315,6 +315,22 @@ Checks:
 
 - `CHECK (state IN ('opening', 'open', 'declined', 'merged', 'deleted'))`
 
+## scanned_files
+
+Go types:
+
+- `store.ScannedFile` (internal/store): ScannedFile is a file of a repo a scan has read whole: FileOID is its git blob id at that scan's commit. A file without a row is still to read: new, changed or due again, or skipped by the scans.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `team_slug` | TEXT | no |  | 1 |
+| `project_key` | TEXT | no |  | 2 |
+| `repo_slug` | TEXT | no |  | 3 |
+| `path` | TEXT | no |  | 4 |
+| `file_oid` | TEXT | no |  |  |
+| `scan_id` | INTEGER | no |  |  |
+| `scanned_at` | TEXT | no |  |  |
+
 ## scans
 
 Go types:
@@ -344,6 +360,7 @@ Go types:
 | `finished_at` | TEXT | yes |  |  |
 | `reported_at` | TEXT | yes |  |  |
 | `chunks_scanned` | INTEGER | no | `0` |  |
+| `files_unchanged` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -355,6 +372,7 @@ Checks:
 - `CHECK (status IN ('running', 'completed', 'abandoned', 'too_large'))`
 - `CHECK (next_index >= 0)`
 - `CHECK (chunks_scanned >= 0)`
+- `CHECK (files_unchanged >= 0)`
 
 ## Types not stored as rows
 
@@ -368,6 +386,15 @@ In `internal/store`. DaySpend is what the team's model calls of a scan day cost 
 | `Calls` | `int` |  |
 | `Priced` | `int` |  |
 | `Unpriced` | `int` |  |
+
+### store.KnownFile
+
+In `internal/store`. KnownFile is a file some scan read.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `ScannedFile` (embedded) | `ScannedFile` |  |
+| `Unsettled` | `bool` | Unsettled: what that scan found in it was not seen through, so the file has to be read again though it did not change. Either a finding of the scan was never judged, and no later scan judges it; or the scan ended before it completed and the file has an open finding, which only a completing scan resolves (CompleteScan). A running scan counts as one that did not complete, for the scan about to replace it (ReplaceScan); the running scan itself has no use for it. |
 
 ## Diagram
 
@@ -522,6 +549,15 @@ erDiagram
         TEXT created_at
         TEXT closed_at
     }
+    scanned_files {
+        TEXT team_slug PK
+        TEXT project_key PK
+        TEXT repo_slug PK
+        TEXT path PK
+        TEXT file_oid
+        INTEGER scan_id
+        TEXT scanned_at
+    }
     scans {
         INTEGER id PK
         TEXT team_slug
@@ -544,5 +580,6 @@ erDiagram
         TEXT finished_at
         TEXT reported_at
         INTEGER chunks_scanned
+        INTEGER files_unchanged
     }
 ```

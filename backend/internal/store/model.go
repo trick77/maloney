@@ -177,7 +177,8 @@ type Finding struct {
 	// request (FailComment); at MaxCommentFailures it is given up.
 	CommentFailures int
 	// FileOID is the git blob id of File at the scan's commit; nil on a row
-	// dropped in validation or stored before the column.
+	// dropped in validation or stored before the column: unknown, which never
+	// counts as a changed file (ResolvedNotFoundAgain).
 	FileOID *string
 	// ResolvedAt is when a scan found a judged finding fixed, ResolvedScanID
 	// that scan, ResolvedReason how (ResolvedGone, ResolvedNotFoundAgain); nil

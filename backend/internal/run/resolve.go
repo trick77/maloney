@@ -110,7 +110,8 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 // scan saw it when a row of its own repeats f or shares a line with it, one
 // dropped in validation included: the model still pointed there. An unchanged
 // file never counts as missed: one answer that differs must not close a flaw.
-// A last sighting without a blob id counts as changed.
+// Nor does one whose last sighting has no blob id (a row stored before
+// file_oid): whether it changed is unknown until a scan repeats the finding.
 func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) bool {
 	last := f
 	for _, r := range rows {
@@ -125,7 +126,7 @@ func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) boo
 			last = r
 		}
 	}
-	return last.FileOID == nil || *last.FileOID != oid
+	return last.FileOID != nil && *last.FileOID != oid
 }
 
 // shownWhole reports whether the chunks of the scan show all of the file: one

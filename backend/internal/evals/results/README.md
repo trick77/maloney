@@ -1,7 +1,9 @@
 # Eval results
 
-Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 18 invented cases, 13 seeded vulnerabilities
-(7 critical), 5 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 22 invented cases, 16 seeded vulnerabilities
+(10 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
+2026-12-27 ran without them): they test whether scan and judge follow a path no single file proves or clears.
 
     cd backend
     go run ./cmd/evals -model mimo-v2.6-pro -effort high \
@@ -20,7 +22,7 @@ so a rerun on the same checkout sends the same prompts.
 - **The checkout goes to the model**, untracked files included, and the findings in it into the JSON: use a fresh clone
   of a public repository. Name it and its commit in the row's notes, the JSON holds only the directory's name.
 - Not maloney's own: its tree holds the corpus with the answers.
-- The whole corpus is 39 scans, about 6 million input tokens before the judge, times `-samples`. Try `-cases` first,
+- The whole corpus is 48 scans, about 7 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 
 ## Rates
@@ -56,8 +58,8 @@ Where a case is borderline (reflected XSS, an SSRF that returns only a title) th
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
 A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
-Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 195 seeded,
-not 13, and five answers' extras and false positives. Put size and samples in the notes.
+Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 240 seeded,
+not 16, and five answers' extras and false positives. Put size and samples in the notes.
 
 The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks[].Samples[]`.
 

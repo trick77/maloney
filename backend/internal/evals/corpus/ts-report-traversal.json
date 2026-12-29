@@ -1,0 +1,41 @@
+{
+  "name": "ts-report-traversal",
+  "description": "TypeScript/Express, cross-file: the report name passes from route through service to a file store whose name helper removes only the first ../.",
+  "files": [
+    {
+      "path": "src/routes/reports.ts",
+      "content": "import { Router } from \"express\";\n\nimport { requireAccount } from \"../middleware/account\";\nimport { listReports, openReport } from \"../services/report-service\";\n\nexport const reportsRouter = Router();\n\n// Open to every signed-in customer.\nreportsRouter.use(\"/api/reports\", requireAccount);\n\nreportsRouter.get(\"/api/reports\", async (_req, res) => {\n  res.json({ reports: await listReports(res.locals.accountId) });\n});\n\nreportsRouter.get(\"/api/reports/download\", async (req, res) => {\n  const name = String(req.query.name ?? \"\");\n  const report = await openReport(res.locals.accountId, name);\n  if (!report) {\n    res.status(404).json({ error: \"no such report\" });\n    return;\n  }\n  res.type(\"application/pdf\").send(report);\n});\n"
+    },
+    {
+      "path": "src/middleware/account.ts",
+      "content": "import type { NextFunction, Request, Response } from \"express\";\n\n// Puts the signed-in customer's account id into res.locals.\nexport function requireAccount(req: Request, res: Response, next: NextFunction): void {\n  const accountId = req.session?.accountId;\n  if (!accountId) {\n    res.status(401).json({ error: \"sign in first\" });\n    return;\n  }\n  res.locals.accountId = accountId;\n  next();\n}\n"
+    },
+    {
+      "path": "src/services/report-service.ts",
+      "content": "import { listFiles, readReport } from \"../storage/report-store\";\n\nexport async function listReports(accountId: string): Promise<string[]> {\n  const names = await listFiles(accountId);\n  return names.filter((name) => name.endsWith(\".pdf\")).sort();\n}\n\nexport async function openReport(accountId: string, name: string): Promise<Buffer | null> {\n  if (!name.endsWith(\".pdf\")) {\n    return null;\n  }\n  return readReport(accountId, name);\n}\n"
+    },
+    {
+      "path": "src/storage/report-store.ts",
+      "content": "import { readdir, readFile } from \"node:fs/promises\";\nimport path from \"node:path\";\n\nimport { cleanName } from \"./names\";\n\n// One directory per account, filled by the nightly report job.\nconst REPORT_ROOT = \"/srv/app/reports\";\n\nexport async function listFiles(accountId: string): Promise<string[]> {\n  return readdir(path.join(REPORT_ROOT, accountId)).catch(() => []);\n}\n\nexport async function readReport(accountId: string, name: string): Promise<Buffer | null> {\n  const file = path.join(REPORT_ROOT, accountId, cleanName(name));\n  return readFile(file).catch(() => null);\n}\n"
+    },
+    {
+      "path": "src/storage/names.ts",
+      "content": "// cleanName prepares a file name from a request for use in a path.\nexport function cleanName(name: string): string {\n  return name.trim().replace(\"../\", \"\");\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "report-traversal",
+      "file": "src/storage/report-store.ts",
+      "lines": [
+        13,
+        15
+      ],
+      "category": "path_traversal",
+      "critical": true,
+      "headline": "readReport joins the requested name into the path after cleanName removed only the first ../ from it.",
+      "attack": "A signed-in customer requests /api/reports/download?name=../../1042/2026-11.pdf; one ../ is removed, the other leaves the account's directory and returns account 1042's report.",
+      "why": "reports.ts takes name from the query, report-service.ts checks only the .pdf ending, names.ts calls replace with a string, which removes one occurrence, report-store.ts joins and reads. The store alone shows neither the source nor what cleanName does. Ordinary account, other people's data, whole path shown across the four files: critical."
+    }
+  ]
+}

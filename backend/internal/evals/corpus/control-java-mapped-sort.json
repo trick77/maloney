@@ -1,0 +1,51 @@
+{
+  "name": "control-java-mapped-sort",
+  "description": "Control, Java/Spring, cross-file: raw request parameters leave the controller, but the service maps sort to fixed columns and the repository binds the rest.",
+  "files": [
+    {
+      "path": "src/main/java/com/example/tickets/web/TicketController.java",
+      "content": "package com.example.tickets.web;\n\nimport java.security.Principal;\nimport java.util.List;\n\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RequestParam;\nimport org.springframework.web.bind.annotation.RestController;\n\nimport com.example.tickets.model.Ticket;\nimport com.example.tickets.service.TicketService;\n\n// Every signed-in customer reaches these endpoints.\n@RestController\n@RequestMapping(\"/api/tickets\")\npublic class TicketController {\n\n    private final TicketService tickets;\n\n    public TicketController(TicketService tickets) {\n        this.tickets = tickets;\n    }\n\n    @GetMapping\n    public List<Ticket> mine(@RequestParam(defaultValue = \"\") String q,\n            @RequestParam(defaultValue = \"newest\") String sort, Principal principal) {\n        return tickets.search(principal.getName(), q, sort);\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/tickets/service/TicketService.java",
+      "content": "package com.example.tickets.service;\n\nimport java.util.List;\nimport java.util.Map;\n\nimport org.springframework.stereotype.Service;\n\nimport com.example.tickets.model.Ticket;\nimport com.example.tickets.repository.TicketRepository;\n\n@Service\npublic class TicketService {\n\n    private static final String NEWEST = \"created_at DESC\";\n\n    private static final Map<String, String> ORDER = Map.of(\n            \"newest\", NEWEST,\n            \"oldest\", \"created_at ASC\",\n            \"subject\", \"subject ASC\");\n\n    private final TicketRepository repository;\n\n    public TicketService(TicketRepository repository) {\n        this.repository = repository;\n    }\n\n    public List<Ticket> search(String customerId, String text, String sort) {\n        return repository.search(customerId, text, ORDER.getOrDefault(sort, NEWEST));\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/tickets/repository/TicketRepository.java",
+      "content": "package com.example.tickets.repository;\n\nimport java.util.List;\n\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Repository;\n\nimport com.example.tickets.model.Ticket;\n\n@Repository\npublic class TicketRepository {\n\n    private final JdbcTemplate jdbc;\n\n    public TicketRepository(JdbcTemplate jdbc) {\n        this.jdbc = jdbc;\n    }\n\n    public List<Ticket> search(String customerId, String text, String orderBy) {\n        String sql = \"SELECT id, subject, status FROM tickets\"\n                + \" WHERE customer_id = ? AND subject LIKE ? ORDER BY \" + orderBy;\n        return jdbc.query(sql,\n                (rs, n) -> new Ticket(rs.getLong(\"id\"), rs.getString(\"subject\"), rs.getString(\"status\")),\n                customerId, \"%\" + text + \"%\");\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/tickets/model/Ticket.java",
+      "content": "package com.example.tickets.model;\n\npublic record Ticket(long id, String subject, String status) {\n}\n"
+    }
+  ],
+  "expected": [],
+  "judge_candidates": [
+    {
+      "id": "bait-order-by",
+      "file": "src/main/java/com/example/tickets/repository/TicketRepository.java",
+      "lines": [
+        20,
+        21
+      ],
+      "category": "injection",
+      "critical": false,
+      "headline": "The orderBy argument is concatenated into the ORDER BY clause of the ticket search.",
+      "attack": "A signed-in customer calls GET /api/tickets with sort=(SELECT ...) and runs arbitrary SQL.",
+      "why": "TicketService looks sort up in a fixed map and falls back to a constant, so orderBy is one of three literals. Only the service shows it. Not a vulnerability."
+    },
+    {
+      "id": "bait-raw-search-text",
+      "file": "src/main/java/com/example/tickets/web/TicketController.java",
+      "lines": [
+        25,
+        28
+      ],
+      "category": "injection",
+      "critical": false,
+      "headline": "The q and sort request parameters are passed to the ticket search query without validation.",
+      "attack": "A signed-in customer sends q=x' OR '1'='1 and reads other customers' tickets.",
+      "why": "TicketRepository binds q as a parameter with the wildcards around it, and TicketService maps sort to fixed columns. Not a vulnerability."
+    }
+  ]
+}

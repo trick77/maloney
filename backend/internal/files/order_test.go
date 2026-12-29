@@ -521,8 +521,8 @@ func TestOrderDeterministic(t *testing.T) {
 				if !reflect.DeepEqual(got.Files, base.Files) || !reflect.DeepEqual(got.Skipped, base.Skipped) {
 					t.Errorf("order %q: plan differs:\n got %q\nwant %q", order, got.Paths(), base.Paths())
 				}
-				if got.Hash() != base.Hash() {
-					t.Errorf("order %q: hash %s, want %s", order, got.Hash(), base.Hash())
+				if g, b := HashPaths(got.Paths()), HashPaths(base.Paths()); g != b {
+					t.Errorf("order %q: hash %s, want %s", order, g, b)
 				}
 				if !reflect.DeepEqual(src.Entries(), before) {
 					t.Error("entries changed")

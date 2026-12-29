@@ -52,8 +52,8 @@ type Skipped struct {
 	Reason string
 }
 
-// Plan is the scan order of one tree. The scan cursor is an index into Files:
-// the same tree always yields the same Files.
+// Plan is the scan order of one tree: the same tree always yields the same
+// Files. A scan reads Files or, in that order, some of them.
 type Plan struct {
 	Files []File
 	// Skipped is sorted by path.
@@ -74,19 +74,43 @@ func (p *Plan) Paths() []string {
 	return out
 }
 
-// Hash identifies the scan order: hex SHA-256 over the ordered paths,
-// NUL-separated. The order also depends on pattern tables in code, so a
-// release can change it under a running scan; a stored cursor counts in the
-// order whose Hash it was stored with, and is void under another.
-func (p *Plan) Hash() string {
+// HashPaths identifies the ordered list of files a scan reads: hex SHA-256
+// over the paths, NUL-separated. The plan's order also depends on pattern
+// tables in code, so a release can change it under a running scan; a stored
+// cursor counts in the list whose hash it was stored with, and is void under
+// another.
+func HashPaths(paths []string) string {
 	h := sha256.New()
-	for i, f := range p.Files {
+	for i, p := range paths {
 		if i > 0 {
 			h.Write([]byte{0})
 		}
-		h.Write([]byte(f.Path))
+		h.Write([]byte(p))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Importers are the files that import one of changed directly, in scan order:
+// of each changed file the first limit importers.
+func (p *Plan) Importers(changed []string, limit int) []string {
+	left := make(map[string]int, len(changed))
+	for _, c := range changed {
+		left[c] = limit
+	}
+	var out []string
+	for _, f := range p.Files {
+		imports := false
+		for _, imp := range f.Imports {
+			if left[imp] > 0 {
+				left[imp]--
+				imports = true
+			}
+		}
+		if imports {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // File returns the scanned file at path.

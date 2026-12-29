@@ -78,6 +78,7 @@ type Server struct {
 	perms     map[string]map[string]string // "PROJ" or "PROJ/repo" -> user -> permission
 	delivered []Delivery
 	blind     bool // SetBlind
+	calls     []ModelCall
 
 	// The GitHub side's own state: its hooks (numbered with nextHook) and
 	// the collaborator invitations not accepted yet.
@@ -89,6 +90,13 @@ type Server struct {
 	// gitMu serializes the read-modify-write git sequences (branch create,
 	// file commit).
 	gitMu sync.Mutex
+}
+
+// ModelCall is a call the fake model answered: its response schema's name and
+// the files its prompt showed, in order.
+type ModelCall struct {
+	Schema string
+	Files  []string
 }
 
 type project struct {

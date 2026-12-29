@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,6 +35,24 @@ func (s *Server) SetBlind(blind bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.blind = blind
+}
+
+// Calls are the model calls answered so far, oldest first.
+func (s *Server) Calls() []ModelCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+// shownFiles are the files a prompt shows.
+func shownFiles(prompt string) []string {
+	var out []string
+	for _, line := range strings.Split(prompt, "\n") {
+		if g := fileHead.FindStringSubmatch(line); g != nil {
+			out = append(out, g[1])
+		}
+	}
+	return out
 }
 
 // chat is an OpenAI-compatible /chat/completions, streaming or not. It
@@ -77,6 +96,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.mu.Lock()
+	s.calls = append(s.calls, ModelCall{Schema: req.ResponseFormat.JSONSchema.Name, Files: shownFiles(user.String())})
+	s.mu.Unlock()
 	usage := map[string]any{"prompt_tokens": len(user.String()) / 4, "completion_tokens": len(reply) / 4,
 		"total_tokens": (len(user.String()) + len(reply)) / 4}
 	if !req.Stream {

@@ -23,6 +23,7 @@ import (
 	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/report"
+	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -55,6 +56,12 @@ type e2e struct {
 // clock stands at the first scan day, 2026-12-14.
 func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 	t.Helper()
+	return newE2EWith(t, func(*config.Scan) {}, kind, projects...)
+}
+
+// newE2EWith is newE2E with the scan limits as tune leaves them.
+func newE2EWith(t *testing.T, tune func(*config.Scan), kind string, projects ...config.ProjectScope) *e2e {
+	t.Helper()
 	bin := gittest.Bin(t)
 	f, err := fakes.New(fakes.Options{Dir: t.TempDir(), GitBin: bin, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
@@ -85,6 +92,7 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 			MaxChunksPerRepo: config.DefaultScanMaxChunks, ChunkTokens: config.DefaultChunkTokens,
 			RescanAfterDays: config.DefaultRescanAfterDays, CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: []*config.Team{team}}
+	tune(&cfg.Scan)
 	if cfg.Scan.CloneMaxBytes < fakes.SmallMax || cfg.Scan.CloneMaxBytes >= fakes.LargeBytes {
 		t.Fatal("the clone cap must sit between the small seeds and the large one")
 	}
@@ -466,6 +474,111 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 	f = runDay(4, 3)
 	if f.State != store.StateOpen || f.Finding.ID != first.Finding.ID || f.Finding.ResolvedReason != nil {
 		t.Errorf("day 4: finding = %+v, want %d open again", f, first.Finding.ID)
+	}
+}
+
+// A repository read over the days: the first scan ends at the chunk limit, the
+// next goes on with the rest at the same head, a commit brings the changed
+// file and those that import it, and a head nothing changed on is neither
+// cloned nor asked about. The finding of a file not read again stays open.
+func TestIncrementalScan(t *testing.T) {
+	ctx := t.Context()
+	e := newE2EWith(t, func(s *config.Scan) { s.MaxChunksPerRepo, s.ChunkTokens = 3, 220 }, config.KindBitbucket,
+		config.ProjectScope{Key: fakes.SeedProject, Repos: []string{fakes.SeedClean}})
+	if status, body := e.onboard(t, `{"action":"grant-bot"}`, fakes.AdminToken); status != http.StatusOK {
+		t.Fatalf("onboard = %d %s", status, body)
+	}
+	commit := func(name, body string) {
+		t.Helper()
+		// Long enough that a chunk holds one of them.
+		body += strings.Repeat("// a line of a comment that fills the file\n", 10)
+		if _, err := e.f.Commit(fakes.SeedProject, fakes.SeedClean, name, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const db = "exports.load = (id) => store.get(id);\n"
+	commit("web/audit.js", "exports.rows = (day) => run(\"SELECT id FROM audit WHERE day = '\" + day);\n")
+	commit("web/db.js", db)
+	commit("web/orders.js", "const db = require('./db');\nexports.order = (id) => db.load(id);\n")
+	commit("web/users.js", "const db = require('./db');\nexports.user = (id) => db.load(id);\n")
+	commit("web/zip.js", "exports.zip = (s) => s;\n")
+
+	// runDay runs day n and returns its scan calls, each the files it showed,
+	// and its profile calls; a report PR left open is declined after.
+	runDay := func(n int) (chunks [][]string, profiles int) {
+		t.Helper()
+		at := time.Date(2026, 12, 13+n, 3, 0, 0, 0, time.UTC)
+		e.clock.set(at)
+		before := len(e.f.Calls())
+		if err := e.a.Runner.RunDay(ctx, e.served, at.Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range e.f.Calls()[before:] {
+			switch c.Schema {
+			case scan.SchemaName:
+				chunks = append(chunks, c.Files)
+			case scan.ProfileSchemaName:
+				profiles++
+			}
+		}
+		for _, pr := range e.f.PRs(fakes.SeedProject, fakes.SeedClean) {
+			if pr.State == "OPEN" {
+				decline := fmt.Sprintf("%s/rest/api/1.0/projects/%s/repos/%s/pull-requests/%d/decline", e.forge.URL,
+					fakes.SeedProject, fakes.SeedClean, pr.ID)
+				if status, body := post(t, decline, "{}", "Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
+					t.Fatalf("decline = %d %s", status, body)
+				}
+			}
+		}
+		return chunks, profiles
+	}
+	fetches := func() (n int) {
+		t.Helper()
+		if err := e.a.DB.QueryRowContext(ctx, `SELECT count(*) FROM fetches`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	want := func(n int, end string, unchanged int, chunks [][]string, profiles int, wantChunks [][]string, wantProfiles int) {
+		t.Helper()
+		if !slices.EqualFunc(chunks, wantChunks, slices.Equal[[]string]) || profiles != wantProfiles {
+			t.Errorf("day %d: chunks %q and %d profiles, want %q and %d", n, chunks, profiles, wantChunks, wantProfiles)
+		}
+		s := lastScan(t, e.a, fakes.SeedClean)
+		var reason string
+		if s.EndReason != nil {
+			reason = *s.EndReason
+		}
+		if s.Status != store.ScanCompleted || reason != end || s.FilesUnchanged != unchanged {
+			t.Errorf("day %d: scan = %+v, want completed %q with %d files unchanged", n, s, end, unchanged)
+		}
+	}
+
+	chunks, profiles := runDay(1)
+	want(1, store.EndChunkLimit, 0, chunks, profiles, [][]string{{"main.go", "go.mod"}, {"web/audit.js"}, {"web/db.js"}}, 1)
+
+	chunks, profiles = runDay(2)
+	want(2, "", 4, chunks, profiles, [][]string{{"web/orders.js"}, {"web/users.js"}, {"web/zip.js"}}, 0)
+
+	commit("web/db.js", db+"exports.drop = (id) => store.del(id);\n")
+	chunks, profiles = runDay(3)
+	want(3, "", 4, chunks, profiles, [][]string{{"web/db.js"}, {"web/orders.js"}, {"web/users.js"}}, 0)
+	open, err := store.OpenFindings(ctx, e.a.DB, "e2e", fakes.SeedProject, fakes.SeedClean)
+	if err != nil || len(open) != 1 || open[0].File != "web/audit.js" {
+		t.Errorf("open findings after day 3 = %+v, %v; want audit.js's, its file read on day 1 alone", open, err)
+	}
+
+	calls, clones, scans := len(e.f.Calls()), fetches(), scanCount(t, e.a, fakes.SeedClean)
+	if clones != 3 || scans != 3 {
+		t.Errorf("%d fetches and %d scans in three days, want one a day", clones, scans)
+	}
+	runDay(4)
+	if len(e.f.Calls()) != calls || fetches() != clones || scanCount(t, e.a, fakes.SeedClean) != scans {
+		t.Errorf("day 4 at an unchanged head: %d calls, %d fetches, want none more than %d and %d", len(e.f.Calls()),
+			fetches(), calls, clones)
+	}
+	if !strings.Contains(e.logs.String(), "msg=repo_skipped") || !strings.Contains(e.logs.String(), "reason=unchanged") {
+		t.Errorf("the skip is not logged:\n%s", e.logs)
 	}
 }
 

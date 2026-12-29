@@ -26,8 +26,10 @@ func alpha() *config.Team {
 		WebhookSecret: markWebhook, APIKey: markAPIKey}
 }
 
+// deps is the page behind a sign-in, its user without a name.
 func deps(t *testing.T, teams []*config.Team, disabled map[string]string) Deps {
 	return Deps{DB: openDB(t), Teams: teams, Disabled: disabled, Version: "1.2.3",
+		User: func(*http.Request) string { return "" }, LogoutPath: "/auth/logout",
 		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1,
 			MaxNanoUSDPerDay: 2_500_000_000},
 		Now: func() time.Time { return t0 }}
@@ -253,11 +255,45 @@ func TestHeaders(t *testing.T) {
 	for _, path := range tabPaths {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, Routes(d), path)
-			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSP, "'none'")
-			if strings.Contains(body, "<form") || strings.Contains(body, "Sign out") {
-				t.Error("a sign-out form without sign-in")
+			checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPSignOut, "'self'")
+		})
+	}
+}
+
+// Without sign-in a tab says so and nothing else: no team, enabled or
+// disabled, no figure, no setting.
+func TestNoSignInShowsNothing(t *testing.T) {
+	d := deps(t, []*config.Team{alpha()}, map[string]string{"gamma": "model: unknown"})
+	seedAlpha(t, &d)
+	for _, path := range tabPaths {
+		if _, body := get(t, Routes(d), path); !strings.Contains(body, "alpha") {
+			t.Fatalf("%s behind the sign-in lacks the team: nothing to hide", path)
+		}
+	}
+	d.User = nil
+	h := Routes(d)
+	for _, path := range tabPaths {
+		t.Run(path, func(t *testing.T) {
+			res, body := get(t, h, path)
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("status %d, want 403", res.StatusCode)
+			}
+			checkHeaders(t, res, body, CSP, "'none'")
+			wantAll(t, body, "<h1>Sign-in required</h1>", "BACKEND_AUTH_MODE=oidc", `href="icon.svg?v=`+iconVersion,
+				`src="icon.svg?v=`+iconVersion, `url("fonts/`)
+			_, main, _ := strings.Cut(body, "</style>")
+			if regexp.MustCompile(`>[^<]*\d[^<]*<`).MatchString(main) {
+				t.Errorf("a figure: %s", main)
+			}
+			for _, not := range []string{"alpha", "gamma", "gpt-5.5", "1.2.3", "PAY", "<nav", "<form", "<section", "<table", "<a "} {
+				if strings.Contains(main, not) {
+					t.Errorf("the notice carries %q", not)
+				}
 			}
 		})
+	}
+	if res, _ := get(t, h, "/icon.svg"); res.StatusCode != http.StatusOK {
+		t.Errorf("icon = %d, want 200", res.StatusCode)
 	}
 }
 

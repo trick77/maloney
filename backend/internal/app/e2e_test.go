@@ -80,6 +80,8 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL,
+		AuthMode: config.AuthOIDC, OIDCIssuer: "https://idp.example.invalid", OIDCClientID: "maloney",
+		OIDCClientSecret: oidcSecret, SessionKey: []byte(sessionKey),
 		// Repos per day high enough that one day scans every seeded repo.
 		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 10, MaxReposPerDay: 10,
 			MaxChunksPerRepo: config.DefaultScanMaxChunks, ChunkTokens: config.DefaultChunkTokens,
@@ -95,7 +97,7 @@ func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
 			"LLMWIRE_LITELLM_MODELS": "mimo-v2.6-pro"}[name]
 		return v, ok
 	}
-	a, err := New(t.Context(), cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin,
+	a, err := New(t.Context(), cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin, OIDC: &fakeProvider{},
 		Log: slog.New(slog.NewTextHandler(logs, nil)),
 		// RunDay is called directly: the team loop must never run.
 		Sleep: func(context.Context, time.Duration) bool { t.Error("the team loop ran"); return false }})
@@ -121,7 +123,7 @@ func (e *e2e) onboard(t *testing.T, body, token string) (int, string) {
 func TestEndToEnd(t *testing.T) {
 	ctx := t.Context()
 	e := newE2E(t, config.KindBitbucket)
-	f, bb, appSrv, a, served, clock, logs := e.f, e.forge, e.app, e.a, e.served, e.clock, e.logs
+	f, bb, a, served, clock, logs := e.f, e.forge, e.a, e.served, e.clock, e.logs
 
 	// 1. Onboard: the admin claims SHOP for the team and grants the bot.
 	status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`, fakes.AdminToken)
@@ -250,7 +252,7 @@ func TestEndToEnd(t *testing.T) {
 
 	// 6. The status page: the team, its repos and counters, none of the
 	// finding texts or secrets.
-	html := statusPage(t, appSrv.URL)
+	html := statusPage(t, a, "/")
 	// Day one's budget: a profile and a scan call for each of the two
 	// scanned repos; the judge is not counted.
 	budget, err := store.BudgetCallsUsed(ctx, a.DB, "e2e", day1)
@@ -483,7 +485,7 @@ func TestEndToEndGitHub(t *testing.T) {
 	if muteID == 0 {
 		t.Fatalf("no comment names %s: %+v", fakes.FlawFile, comments)
 	}
-	if html := statusPage(t, e.app.URL); !strings.Contains(html, fmt.Sprintf(`href="%s/SHOP/shop-api/pull/%d"`, e.forge.URL, pr)) {
+	if html := statusPage(t, e.a, "/"); !strings.Contains(html, fmt.Sprintf(`href="%s/SHOP/shop-api/pull/%d"`, e.forge.URL, pr)) {
 		t.Error("status page lacks the link to the PR")
 	}
 
@@ -589,13 +591,14 @@ func wantPRState(t *testing.T, a *App, id int, want string) {
 	}
 }
 
-func statusPage(t *testing.T, base string) string {
+// statusPage is the status page's tab at path as a signed-in user gets it.
+func statusPage(t *testing.T, a *App, path string) string {
 	t.Helper()
-	status, body := send(t, http.MethodGet, base+"/", "")
-	if status != http.StatusOK {
-		t.Fatalf("status page = %d", status)
+	w := callWith(a.Handler, http.MethodGet, path, signIn(t, a.Handler))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status page %s = %d", path, w.Code)
 	}
-	return body
+	return w.Body.String()
 }
 
 // post is send with POST.

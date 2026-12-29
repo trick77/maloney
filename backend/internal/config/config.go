@@ -64,9 +64,10 @@ const DBFile = "maloney.db"
 
 // The auth modes, BACKEND_AUTH_MODE's values, and what AuthOIDC needs.
 const (
-	// AuthNone serves the status page to everyone who reaches it.
+	// AuthNone shows the status page to nobody: its tabs only say that
+	// sign-in is not set up.
 	AuthNone = "none"
-	// AuthOIDC serves it only after a login at the OIDC provider.
+	// AuthOIDC serves it after a login at the OIDC provider.
 	AuthOIDC = "oidc"
 	// MinSessionSecret is the shortest session secret accepted, in bytes.
 	MinSessionSecret = 32
@@ -211,8 +212,8 @@ func setEmpty(lookup func(string) (string, bool), name string) bool {
 }
 
 // loadAuth reads the auth mode and its variables into c. The OIDC variables
-// set without the mode are a fault: the status page would be open while the
-// environment looks protected. Only the mode's value is ever quoted: a secret
+// set without the mode are a fault: the status page would show nothing while
+// the environment looks set up for it. Only the mode's value is ever quoted: a secret
 // may sit in the wrong variable.
 func loadAuth(r *kitenv.Reader, c *Config) {
 	c.AuthMode = r.String(EnvAuthMode, AuthNone)

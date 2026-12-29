@@ -49,9 +49,9 @@ services:
       # webhooks go to https://<it>/webhooks/<team>. Empty leaves onboarding
       # off.
       BACKEND_PUBLIC_FQDN: "${PUBLIC_FQDN:-}"
-      # Who sees the status page. `none` (the default) leaves it open to whoever
-      # reaches the port; `oidc` puts its four pages behind a sign-in at your
-      # OIDC provider. oidc needs all four variables below and PUBLIC_FQDN; set
+      # Who sees the status page. `none` (the default) shows it to nobody: its
+      # four pages only say that sign-in is not set up. `oidc` shows them after
+      # a sign-in at your OIDC provider. oidc needs all four variables below and PUBLIC_FQDN; set
       # under `none`, any of the four aborts the boot.
       #  - Redirect URI at the provider: https://<PUBLIC_FQDN>/auth/callback
       #  - Session secret: 32 bytes or more, e.g. `openssl rand -base64 48`.

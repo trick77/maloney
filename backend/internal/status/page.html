@@ -37,18 +37,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
 <title>{{.Title}}&ensp;·&ensp;maloney</title>
-<link rel="icon" type="image/svg+xml" href="../icon.svg?v={{.IconVersion}}">
+<link rel="icon" type="image/svg+xml" href="{{.Up}}icon.svg?v={{.IconVersion}}">
 <style>{{.CSS}}</style>
 </head>
 <body>
 <header class="top">
-  <div class="brand"><img src="../icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
+  <div class="brand"><img src="{{.Up}}icon.svg?v={{.IconVersion}}" alt=""><span class="wordmark">maloney</span></div>
 </header>
 <main class="notice">
 <h1>{{.Title}}</h1>
 <p>{{.Text}}</p>
-<p><a href="{{.LinkHref}}">{{.LinkLabel}}</a></p>
-</main>
+{{if .LinkHref}}<p><a href="{{.LinkHref}}">{{.LinkLabel}}</a></p>
+{{end}}</main>
 </body>
 </html>{{end}}
 

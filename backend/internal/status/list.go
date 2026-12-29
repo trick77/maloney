@@ -147,7 +147,7 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	f := l.Finding
 	at := func(t time.Time) string { return abs(t.In(now.Location())) }
 	v := findingView{Headline: oneLine(f.Headline), Category: oneLine(f.Category),
-		Explanation: strings.TrimSpace(report.Clean(f.Explanation)), Attack: strings.TrimSpace(report.Clean(f.Attack)),
+		Explanation: strings.TrimSpace(scan.Clean(f.Explanation)), Attack: strings.TrimSpace(scan.Clean(f.Attack)),
 		Project: f.Project, Repo: f.Repo, Commit: shortSHA(l.Seen.CommitID),
 		Age: cell{Text: compact(now.Sub(f.CreatedAt)), Title: "first found " + at(f.CreatedAt)}}
 
@@ -179,7 +179,7 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 		if m := l.Mute; m != nil {
 			v.Notes = append(v.Notes, "By "+oneLine(m.MutedBy)+", "+ago(m.CreatedAt, now))
 			if m.Reason != nil {
-				v.Notes = append(v.Notes, strings.TrimSpace(report.Clean(*m.Reason)))
+				v.Notes = append(v.Notes, strings.TrimSpace(scan.Clean(*m.Reason)))
 			}
 		}
 	case l.State == store.StateResolved:
@@ -209,4 +209,4 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 }
 
 // oneLine is untrusted text on one line, cleaned; the template escapes it.
-func oneLine(s string) string { return strings.Join(strings.Fields(report.Clean(s)), " ") }
+func oneLine(s string) string { return strings.Join(strings.Fields(scan.Clean(s)), " ") }

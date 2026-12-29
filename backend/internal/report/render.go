@@ -34,8 +34,8 @@ const maxMuteReason = 500
 // MuteReply reports whether a reply's text mutes the finding, and the reason
 // it gives. A mute is either language's phrase alone, ignoring case,
 // surrounding whitespace and one trailing period, or the phrase, a colon and
-// the reason, which is the rest of the reply: cleaned (Clean), trimmed, cut
-// at maxMuteReason. Nothing fuzzier: a reply that discusses whether the
+// the reason, which is the rest of the reply: cleaned (scan.Clean), trimmed,
+// cut at maxMuteReason. Nothing fuzzier: a reply that discusses whether the
 // finding is a false positive must not mute it, and a colon with nothing
 // after it is a reply not finished.
 func MuteReply(text string) (reason string, mute bool) {
@@ -47,7 +47,7 @@ func MuteReply(text string) (reason string, mute bool) {
 	if !isMutePhrase(phrase) {
 		return "", false
 	}
-	reason = strings.TrimSpace(Clean(rest))
+	reason = strings.TrimSpace(scan.Clean(rest))
 	if r := []rune(reason); len(r) > maxMuteReason {
 		reason = strings.TrimSpace(string(r[:maxMuteReason]))
 	}
@@ -258,13 +258,13 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 
 // QuotedLines are a finding's evidence or proof lines as they may be shown to
 // a reader, in a comment or on the status page: blank ones left out, cleaned
-// (Clean), and masked when hasSecret says the finding holds a secret or the
+// (scan.Clean), and masked when hasSecret says the finding holds a secret or the
 // lines look like one; masked tells whether any was. They are not escaped.
 func QuotedLines(lines []string, hasSecret bool) (out []string, masked bool) {
 	for _, l := range lines {
 		// Before the masking: a dropped character could split a secret there
 		// and join it again after.
-		if l = Clean(l); strings.TrimSpace(l) != "" {
+		if l = scan.Clean(l); strings.TrimSpace(l) != "" {
 			out = append(out, l)
 		}
 	}
@@ -314,7 +314,7 @@ func maskLine(l string) string {
 func prose(s string) string {
 	var out []string
 	blank := false
-	for _, line := range strings.Split(Clean(s), "\n") {
+	for _, line := range strings.Split(scan.Clean(s), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			blank = len(out) > 0
@@ -384,26 +384,10 @@ func leadingDigits(s string) int {
 	return i
 }
 
-// Clean drops control and bidi-override characters (tabs and newlines
-// stay): they can hide or reorder what a reader sees.
-func Clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return r
-		case r == '\r':
-			return -1
-		case unicode.IsControl(r), r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069, r == 0x200E, r == 0x200F:
-			return -1
-		}
-		return r
-	}, s)
-}
-
 // codeSpan is s as inline code, delimited by a backtick run longer than any
 // in s; newlines become spaces (a code span is one line).
 func codeSpan(s string) string {
-	s = strings.Join(strings.Fields(Clean(s)), " ")
+	s = strings.Join(strings.Fields(scan.Clean(s)), " ")
 	ticks := strings.Repeat("`", longestRun(s, '`')+1)
 	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
 		s = " " + s + " "

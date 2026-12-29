@@ -285,7 +285,7 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	}
 	// No secret goes into the DB: the mute stands, its reason is dropped. The
 	// whole reply is asked too, the reason may be cut in the middle of one.
-	if scan.SecretLike(reason) || scan.SecretLike(report.Clean(ev.Text)) {
+	if scan.SecretLike(reason) || scan.SecretLike(scan.Clean(ev.Text)) {
 		reason = ""
 	}
 	mutedBy := ev.AuthorSlug

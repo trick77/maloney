@@ -119,6 +119,7 @@ func TestClassify(t *testing.T) {
 		{"LICENSE", ReasonDocs},
 		{"LICENSE.txt", ReasonDocs},
 		{"docs/index.html", ReasonDocs},
+		{".maloney/context.md", ReasonDocs}, // the team notes: context for the prompts, never code
 		// unknown
 		{"styles/app.css", ReasonUnknown},
 		{"data/users.csv", ReasonUnknown},

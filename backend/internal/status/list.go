@@ -177,7 +177,12 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 			}
 		}
 	case l.State == store.StateResolved:
-		v.State = cell{Text: "resolved", Class: "on", Title: "a later scan found its lines gone"}
+		v.State = cell{Text: "resolved", Class: "on", Title: "a later scan found its file or its lines gone"}
+		how := "lines gone"
+		if r := f.ResolvedReason; r != nil && *r == store.ResolvedNotFoundAgain {
+			how, v.State.Title = "not found again", "its file changed, and the scan that read it did not find it again"
+		}
+		v.Notes = append(v.Notes, how)
 		if f.ResolvedAt != nil {
 			v.Notes = append(v.Notes, ago(*f.ResolvedAt, now))
 			v.State.Title += ", " + at(*f.ResolvedAt)

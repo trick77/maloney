@@ -28,6 +28,9 @@ var corpusFS embed.FS
 type Case struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Context is the content of the repository's .maloney/context.md, shown to
+	// the scan and the judge as production shows it; "" for none.
+	Context string `json:"context,omitempty"`
 	// Files are whole files, the chunk the scan sees.
 	Files []File `json:"files"`
 	// Expected are the vulnerabilities the scan should report. Empty: a
@@ -159,12 +162,16 @@ func LoadCorpus() ([]Case, error) {
 	return out, nil
 }
 
-// CheckCase checks a case is well-formed: files with unique paths, and every
+// CheckCase checks a case is well-formed: a context, if any, that a prompt
+// shows whole, files with unique paths, and every
 // expected entry and bait candidate on lines its files have, in a category the
 // scan knows, with a claim and a why, under an id unique in the case.
 func CheckCase(c Case) error {
 	if c.Name == "" || strings.TrimSpace(c.Description) == "" || len(c.Files) == 0 {
 		return errors.New("name, description and files are required")
+	}
+	if n := scan.NewNotes(c.Context); c.Context != "" && (n.None() || n.Cut()) {
+		return fmt.Errorf("context: blank, or over %d characters", scan.MaxNotes)
 	}
 	lines := map[string]int{}
 	for _, f := range c.Files {

@@ -254,12 +254,16 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 		if err != nil {
 			return err
 		}
-		if _, err := store.CommitChunk(ctx, db, store.ChunkWrite{
+		ids, err := store.CommitChunk(ctx, db, store.ChunkWrite{
 			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day},
 			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
-		}, r.now()); err != nil {
+		}, r.now())
+		if err != nil {
 			w.keepCalls(ctx, s.ID, call)
 			return err
+		}
+		for _, id := range ids.Reopened {
+			r.log.InfoContext(ctx, "finding_reopened", "project", s.Project, "repo", s.Repo, "scan", s.ID, "finding", id)
 		}
 		s.ChunksScanned++
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
@@ -431,7 +435,7 @@ func (w *dayWork) keepCalls(ctx context.Context, scanID int64, calls ...store.Ca
 // unjudged in this one (a window's overlap, a cursor reset, a later chunk
 // quoting the same lines): the judge rates that row once, and the repeat
 // follows it. An unjudged row of an ended scan is never judged, so it is
-// none.
+// none. A resolved row is known like any other: the repeat reopens it.
 func (w *dayWork) marks(ctx context.Context, s *store.Scan, kept []scan.Finding) (store.AnswerMarks, error) {
 	var marks store.AnswerMarks
 	if len(kept) == 0 {

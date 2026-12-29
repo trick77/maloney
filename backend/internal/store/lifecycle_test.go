@@ -2,9 +2,11 @@ package store
 
 import (
 	"database/sql"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
 
@@ -52,6 +54,41 @@ func row(t *testing.T, db *sql.DB, id int64) Finding {
 	}
 	t.Fatalf("finding %d not found", id)
 	return Finding{}
+}
+
+// A repeat of a resolved row opens it again, once however many findings of
+// the answer repeat it; a repeat of an open row reopens nothing.
+func TestRepeatReopens(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	_, ids := judged(t, db, "c1", t0, map[string]string{"fixed": FindingCritical, "open": FindingCritical})
+	next := newScan("a", "r", "c2")
+	next.Fixed = []int64{ids["fixed"]}
+	scanID, err := InsertScan(ctx, db, next, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := row(t, db, ids["fixed"]); f.ResolvedAt == nil {
+		t.Fatalf("finding = %+v, want resolved", f)
+	}
+
+	got, err := CommitChunk(ctx, db, ChunkWrite{
+		Site: FindingSite{ScanID: scanID, TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-15"},
+		Call: CallOf(CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &scanID, Day: "2026-12-15", Kind: CallScan},
+			llm.OutcomeOK, llm.CallCost{}),
+		Answer: scan.Answer{Kept: []scan.Finding{idor("injection", 9, "open"), idor("injection", 3, "fixed"),
+			idor("xss", 4, "fixed", "y()")}},
+		Marks: AnswerMarks{RepeatOf: map[int]int64{0: ids["open"], 1: ids["fixed"], 2: ids["fixed"]}},
+	}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Reopened, []int64{ids["fixed"]}) {
+		t.Errorf("reopened = %v, want %d once", got.Reopened, ids["fixed"])
+	}
+	if f := row(t, db, ids["fixed"]); f.ResolvedAt != nil || f.ResolvedScanID != nil {
+		t.Errorf("finding = %+v, want open again", f)
+	}
 }
 
 // A scan resolves the findings it is told are fixed in the transaction that

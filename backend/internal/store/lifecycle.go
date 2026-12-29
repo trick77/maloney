@@ -29,3 +29,15 @@ func resolve(ctx context.Context, q Querier, scanID int64, findingIDs []int64, n
 	}
 	return nil
 }
+
+// reopen opens a resolved finding again, found again by a scan; false when it
+// was not resolved.
+func reopen(ctx context.Context, q Querier, findingID int64) (bool, error) {
+	res, err := q.ExecContext(ctx, `
+		UPDATE findings SET resolved_at = NULL, resolved_scan_id = NULL WHERE id = ? AND resolved_at IS NOT NULL`, findingID)
+	if err != nil {
+		return false, fmt.Errorf("reopen finding %d: %w", findingID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

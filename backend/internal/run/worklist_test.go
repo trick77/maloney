@@ -323,8 +323,33 @@ func TestUnjudgedFileReadAgain(t *testing.T) {
 	}
 }
 
+// The chunk limit cuts between files: one it falls into is read to its end,
+// though a file in front of it changes before every scan. The next scan gets
+// to the files after it.
+func TestChunkLimitFinishesFile(t *testing.T) {
+	e := newEnv(t, 50)
+	e.scan.MaxChunksPerRepo = 2
+	repo := e.addRepo("PRJ", "a", map[string]string{
+		"a.go": vulnFile("a"), "big.go": vulnFile("big") + strings.Repeat("// line\n", 4), "z.go": vulnFile("z")})
+	tm := team("t1", whole("PRJ"))
+	if got, want := e.filesOn(tm, day1), []string{"a.go", "big.go", "big.go", "big.go"}; !slices.Equal(got, want) {
+		t.Fatalf("day 1 read %q, want %q", got, want)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); !isCut(s) || s.FilesScanned != 2 || e.known("a")["big.go"].ScanID != s.ID {
+		t.Fatalf("scan = %+v, known %+v; want it cut after big.go, recorded", s, e.known("a"))
+	}
+
+	e.commit(repo, "a.go", vulnFile("a")+"// changed\n")
+	if got, want := e.filesOn(tm, day2), []string{"a.go", "z.go"}; !slices.Equal(got, want) {
+		t.Errorf("day 2 read %q, want %q", got, want)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted || s.EndReason != nil {
+		t.Errorf("scan 2 = %+v, want completed at the end of its list", s)
+	}
+}
+
 // A file larger than the chunk limit allows is read to its end when it comes
-// first: cut, every later scan would start with it and get no further.
+// first.
 func TestChunkLimitReadsFirstFileWhole(t *testing.T) {
 	e := newEnv(t, 50)
 	e.scan.MaxChunksPerRepo = 2

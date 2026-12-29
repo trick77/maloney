@@ -91,7 +91,8 @@ type Scan struct {
 	// one call on a large chunk or an expensive model costs many cheap ones.
 	MaxNanoUSDPerDay int64
 	// MaxChunksPerRepo is the chunks one scan has answered before it ends
-	// with files left unread (store.EndChunkLimit): a large repo would
+	// with files left unread (store.EndChunkLimit), the file it is in read to
+	// its end first: a large repo would
 	// otherwise hold the team's only scan slot for days. The file order puts
 	// entry points first, so the cut takes the tail; the repo's next scan
 	// reads it.

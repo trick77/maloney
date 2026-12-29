@@ -74,9 +74,11 @@ type Scan struct {
 	// RepoProfile is the repository profile (JSON) the scan's first model
 	// call produced; nil until then.
 	RepoProfile *string
-	NextIndex   int
-	NextLine    int
-	OrderHash   string
+	// TeamNotes: the repo had team notes (scan.NotesPath) at CommitID.
+	TeamNotes bool
+	NextIndex int
+	NextLine  int
+	OrderHash string
 	// FilesTotal are the files the scan is to read, FilesUnchanged those it
 	// left out: read before, and unchanged since.
 	FilesTotal     int

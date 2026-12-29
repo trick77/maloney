@@ -59,6 +59,9 @@ func TestTeamNotes(t *testing.T) {
 		}
 	}
 
+	if s := e.scans("t1")[0]; !s.TeamNotes || s.RepoProfile == nil || strings.Contains(*s.RepoProfile, "NOTESMARK") {
+		t.Errorf("scan = %+v, want it marked, without the notes' text", s)
+	}
 	if strings.Contains(logs.String(), "NOTESMARK") {
 		t.Error("the notes' text is in the log")
 	}
@@ -83,8 +86,8 @@ func TestTeamNotesSymlink(t *testing.T) {
 	repo.remote.AddEntry("120000", scan.NotesPath, []byte("../f01.go"))
 	repo.head = repo.remote.Commit()
 	e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
-	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted || s.CommitID != repo.head {
-		t.Fatalf("scan = %+v, want completed at the symlink's commit", s)
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted || s.CommitID != repo.head || s.TeamNotes {
+		t.Fatalf("scan = %+v, want completed at the symlink's commit, without notes", s)
 	}
 	for _, p := range e.model.prompts {
 		if strings.Contains(p, "Team notes") {

@@ -64,7 +64,9 @@ func TestRepoStatuses(t *testing.T) {
 	if err := EndScan(ctx, db, first, ScanCompleted, "", t0); err != nil {
 		t.Fatal(err)
 	}
-	last, err := InsertScan(ctx, db, newScan("a", "r", "c2"), t0.Add(time.Hour))
+	noted := newScan("a", "r", "c2")
+	noted.TeamNotes = true
+	last, err := InsertScan(ctx, db, noted, t0.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func TestRepoStatuses(t *testing.T) {
 		t.Errorf("big = %+v", big)
 	}
 	if r.Repo != "r" || r.LastScan.ID != last || r.LastScan.CommitID != "c2" || r.LastScan.FilesTotal != 3 ||
-		r.LivePR == nil || r.LivePR.ID != row {
+		!r.LastScan.TeamNotes || big.LastScan.TeamNotes || r.LivePR == nil || r.LivePR.ID != row {
 		t.Errorf("r = %+v", r)
 	}
 	// A muted, an unjudged and an invalid one: none is an open flaw.

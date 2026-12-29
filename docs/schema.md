@@ -361,6 +361,7 @@ Go types:
 | `reported_at` | TEXT | yes |  |  |
 | `chunks_scanned` | INTEGER | no | `0` |  |
 | `files_unchanged` | INTEGER | no | `0` |  |
+| `team_notes` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -373,6 +374,7 @@ Checks:
 - `CHECK (next_index >= 0)`
 - `CHECK (chunks_scanned >= 0)`
 - `CHECK (files_unchanged >= 0)`
+- `CHECK (team_notes IN (0, 1))`
 
 ## Types not stored as rows
 
@@ -594,5 +596,6 @@ erDiagram
         TEXT reported_at
         INTEGER chunks_scanned
         INTEGER files_unchanged
+        INTEGER team_notes
     }
 ```

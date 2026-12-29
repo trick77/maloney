@@ -25,11 +25,15 @@ func (w *dayWork) openNew(ctx context.Context, repo gitrepo.Repo, commit string)
 	if err != nil {
 		return nil, nil, err
 	}
+	last, err := store.LastScan(ctx, w.r.d.DB, w.team.Slug, repo.Project, repo.Slug)
+	if err != nil {
+		return nil, nil, err
+	}
 	sr, err := w.open(ctx, repo, commit)
 	if err != nil {
 		return nil, nil, err
 	}
-	sr.list, sr.forget = newList(sr.plan, sr.tree, known, w.r.cutoff())
+	sr.list, sr.forget = newList(sr.plan, sr.tree, known, w.r.cutoff(), readThrough(last))
 	if len(sr.list) > 0 {
 		if sr.known, err = w.knownProfile(ctx, repo); err != nil {
 			sr.close()

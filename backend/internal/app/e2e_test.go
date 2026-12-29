@@ -479,8 +479,8 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 
 // A repository read over the days: the first scan ends at the chunk limit, the
 // next goes on with the rest at the same head, a commit brings the changed
-// file and those that import it, and a head nothing changed on is neither
-// cloned nor asked about. The finding of a file not read again stays open.
+// file, those that import it and those it imports, and a head nothing changed
+// on is neither cloned nor asked about. The finding of a file not read again stays open.
 func TestIncrementalScan(t *testing.T) {
 	ctx := t.Context()
 	e := newE2EWith(t, func(s *config.Scan) { s.MaxChunksPerRepo, s.ChunkTokens = 3, 220 }, config.KindBitbucket,
@@ -568,13 +568,17 @@ func TestIncrementalScan(t *testing.T) {
 		t.Errorf("open findings after day 3 = %+v, %v; want audit.js's, its file read on day 1 alone", open, err)
 	}
 
+	commit("web/orders.js", "const db = require('./db');\nexports.order = (id) => db.drop(id);\n")
+	chunks, profiles = runDay(4)
+	want(4, "", 5, chunks, profiles, [][]string{{"web/db.js"}, {"web/orders.js"}}, 0)
+
 	calls, clones, scans := len(e.f.Calls()), fetches(), scanCount(t, e.a, fakes.SeedClean)
-	if clones != 3 || scans != 3 {
-		t.Errorf("%d fetches and %d scans in three days, want one a day", clones, scans)
+	if clones != 4 || scans != 4 {
+		t.Errorf("%d fetches and %d scans in four days, want one a day", clones, scans)
 	}
-	runDay(4)
+	runDay(5)
 	if len(e.f.Calls()) != calls || fetches() != clones || scanCount(t, e.a, fakes.SeedClean) != scans {
-		t.Errorf("day 4 at an unchanged head: %d calls, %d fetches, want none more than %d and %d", len(e.f.Calls()),
+		t.Errorf("day 5 at an unchanged head: %d calls, %d fetches, want none more than %d and %d", len(e.f.Calls()),
 			fetches(), calls, clones)
 	}
 	if !strings.Contains(e.logs.String(), "msg=repo_skipped") || !strings.Contains(e.logs.String(), "reason=unchanged") {

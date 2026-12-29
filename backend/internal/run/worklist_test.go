@@ -20,8 +20,8 @@ import (
 
 const day4 = "2026-12-17"
 
-// jsFile is a five-line file with one flagged line that imports the files
-// named, at most three.
+// jsFile is a file with one flagged line that imports the files named: five
+// lines with up to four of them.
 func jsFile(name string, imports ...string) string {
 	var b strings.Builder
 	for _, imp := range imports {
@@ -52,7 +52,8 @@ func (e *env) known(repo string) map[string]store.KnownFile {
 	return known
 }
 
-// A scan reads what changed and what imports it directly, in the order of the
+// A scan reads what changed and what imports it directly
+// (TestChangedFileBringsItsImports has what it imports), in the order of the
 // repository; of the rest the findings stay, a file that is gone is forgotten.
 func TestScanReadsWhatChanged(t *testing.T) {
 	e := newEnv(t, 20)
@@ -115,6 +116,75 @@ func TestImportersBounded(t *testing.T) {
 	slices.Sort(got)
 	if want := append([]string{"lib.js"}, want...); !slices.Equal(got, want) {
 		t.Errorf("day 2 read %q, want %q", got, want)
+	}
+}
+
+// A changed or new file is shown together with the unchanged files it imports
+// itself: a flaw that lies in both is found only where both are in the prompt.
+// What those import stays out, and so does what else imports them.
+func TestChangedFileBringsItsImports(t *testing.T) {
+	e := newEnv(t, 20)
+	e.scan.ChunkTokens = 100
+	repo := e.addRepo("PRJ", "a", map[string]string{
+		"db.js": jsFile("db", "pool"), "orders_controller.js": jsFile("orders", "db"), "other.js": jsFile("other"),
+		"pool.js": jsFile("pool"), "users_controller.js": jsFile("users", "db")})
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+
+	for _, c := range []struct{ day, changed string }{{day2, "orders_controller.js"}, {day3, "stock_controller.js"}} {
+		e.commit(repo, c.changed, jsFile(c.changed, "db")+"// changed\n")
+		e.runDay(e.runner(), tm, c.day)
+		calls := e.model.scannedFiles()
+		got := slices.Sorted(slices.Values(calls[len(calls)-1]))
+		if want := []string{"db.js", c.changed}; !slices.Equal(got, want) {
+			t.Errorf("%s: the chunk shows %q, want %q", c.day, got, want)
+		}
+		if s := e.lastScan("t1", "PRJ", "a"); s.FilesTotal != 2 || s.FilesScanned != 2 || e.known("a")["db.js"].ScanID != s.ID {
+			t.Errorf("%s: scan = %+v, want both files read and recorded", c.day, s)
+		}
+	}
+}
+
+// A changed file that imports many brings the first ones only.
+func TestImportsBounded(t *testing.T) {
+	e := newEnv(t, 50)
+	e.scan.ChunkTokens = 100
+	content := map[string]string{}
+	var imports, want []string
+	for i := range maxImports + 2 {
+		name := fmt.Sprintf("u%02d", i)
+		content[name+".js"] = jsFile(name)
+		imports = append(imports, name)
+		if i < maxImports {
+			want = append(want, name+".js")
+		}
+	}
+	content["a.js"] = jsFile("a", imports...)
+	repo := e.addRepo("PRJ", "a", content)
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+
+	e.commit(repo, "a.js", jsFile("a", imports...)+"// changed\n")
+	got := e.filesOn(tm, day2)
+	slices.Sort(got)
+	if want := append([]string{"a.js"}, want...); !slices.Equal(got, want) {
+		t.Errorf("day 2 read %q, want %q", got, want)
+	}
+}
+
+// The files the chunk limit left unread bring nothing: read again before them
+// in every scan, what they import would use the limit up each time.
+func TestUnreadRestBringsNoImports(t *testing.T) {
+	e := newEnv(t, 50)
+	e.scan.MaxChunksPerRepo = 2
+	e.addRepo("PRJ", "a", map[string]string{
+		"a.js": jsFile("a"), "b.js": jsFile("b"), "x.js": jsFile("x", "a", "b"), "y.js": jsFile("y", "a", "b")})
+	tm := team("t1", whole("PRJ"))
+	if got, want := e.filesOn(tm, day1), []string{"a.js", "b.js"}; !slices.Equal(got, want) {
+		t.Fatalf("day 1 read %q, want %q", got, want)
+	}
+	if got, want := e.filesOn(tm, day2), []string{"x.js", "y.js"}; !slices.Equal(got, want) {
+		t.Errorf("day 2 read %q, want the rest %q", got, want)
 	}
 }
 

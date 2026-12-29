@@ -144,6 +144,14 @@ func (f Forge) NameFormats() (project, repo string) {
 // GitHub team names its repos one by one.
 func (f Forge) WholeProjects() bool { return f.Kind != KindGitHub }
 
+// ProjectNoun is what f calls the thing that holds repositories, for a page.
+func (f Forge) ProjectNoun() string {
+	if f.Kind == KindGitHub {
+		return "GitHub owner"
+	}
+	return "Bitbucket project"
+}
+
 // PRURL is a pull request's page on f, each path segment escaped, without a
 // client or a token; "" when f.BaseURL is no absolute URL. Userinfo, query
 // and fragment of the base URL are dropped.

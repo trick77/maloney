@@ -946,6 +946,9 @@ func TestForgeNames(t *testing.T) {
 	if !bb.WholeProjects() || !(Forge{}).WholeProjects() || gh.WholeProjects() {
 		t.Error("whole projects are Bitbucket's alone")
 	}
+	if bb.ProjectNoun() != "Bitbucket project" || (Forge{}).ProjectNoun() != "Bitbucket project" || gh.ProjectNoun() != "GitHub owner" {
+		t.Errorf("nouns %q, %q, %q", bb.ProjectNoun(), (Forge{}).ProjectNoun(), gh.ProjectNoun())
+	}
 }
 
 func TestPRURL(t *testing.T) {

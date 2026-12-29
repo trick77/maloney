@@ -387,6 +387,19 @@ In `internal/store`. DaySpend is what the team's model calls of a scan day cost 
 | `Priced` | `int` |  |
 | `Unpriced` | `int` |  |
 
+### store.FileCoverage
+
+In `internal/store`. FileCoverage is how much of a repo the team's scans have read.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Project` | `string` |  |
+| `Repo` | `string` |  |
+| `Read` | `int` | Read are the files the repo's newest scan read, Unchanged those it left out as read before. |
+| `Unchanged` | `int` | see `Read` |
+| `Left` | `*int` | Left are the repo's files without a row in scanned_files, of Total: new or changed ones no scan has got to, or skipped. Nil when the newest scan read files before the table existed, so what it read is not known. |
+| `Total` | `int` | see `Left` |
+
 ### store.KnownFile
 
 In `internal/store`. KnownFile is a file some scan read.

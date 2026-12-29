@@ -75,6 +75,36 @@ func KnownFiles(ctx context.Context, q Querier, team, project, repo string) (map
 	return out, nil
 }
 
+// FileCoverages are the team's repos with a scan that saw their files, by
+// project key and repo slug.
+func FileCoverages(ctx context.Context, q Querier, team string) ([]FileCoverage, error) {
+	var out []FileCoverage
+	err := eachRow(ctx, q, "file coverage", func(rows *sql.Rows) error {
+		var c FileCoverage
+		var known int
+		if err := rows.Scan(&c.Project, &c.Repo, &c.Read, &c.Unchanged, &c.Total, &known); err != nil {
+			return err
+		}
+		if known > 0 || c.Read == 0 {
+			// More known than there are: a release left files out under a
+			// running scan (ResetCursor).
+			left := max(0, c.Total-known)
+			c.Left = &left
+		}
+		out = append(out, c)
+		return nil
+	}, `SELECT s.project_key, s.repo_slug, s.files_scanned, s.files_unchanged, s.files_total + s.files_unchanged,
+		       (SELECT count(*) FROM scanned_files r
+		        WHERE r.team_slug = s.team_slug AND r.project_key = s.project_key AND r.repo_slug = s.repo_slug)
+		FROM scans s
+		WHERE s.id IN (SELECT max(id) FROM scans WHERE team_slug = ? AND status IS NOT ? GROUP BY project_key, repo_slug)
+		ORDER BY s.project_key, s.repo_slug`, team, ScanTooLarge)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // OldestRead is when the repo's file read longest ago was read, nil when no
 // file of it is known.
 func OldestRead(ctx context.Context, q Querier, team, project, repo string) (*time.Time, error) {

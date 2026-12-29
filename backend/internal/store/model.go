@@ -341,3 +341,20 @@ type DaySpend struct {
 	NanoUSD                 int64
 	Calls, Priced, Unpriced int
 }
+
+// FileCoverage is how much of a repo the team's scans have read.
+//
+// Table: -
+type FileCoverage struct {
+	Project string
+	Repo    string
+	// Read are the files the repo's newest scan read, Unchanged those it left
+	// out as read before.
+	Read      int
+	Unchanged int
+	// Left are the repo's files without a row in scanned_files, of Total: new
+	// or changed ones no scan has got to, or skipped. Nil when the newest scan
+	// read files before the table existed, so what it read is not known.
+	Left  *int
+	Total int
+}

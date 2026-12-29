@@ -29,4 +29,20 @@
 <div class="panel">
   {{template "tiles" .Forge}}
 </div>
+
+<div class="h2"><h2>Files by repository</h2>{{with .Project}}<p>All in {{$.Tab.Noun}} <span class="code">{{.}}</span>.</p>{{end}}</div>
+<div class="panel scroll">
+{{if .Files}}  <table class="t cards files">
+    <thead><tr><th scope="col">Repository</th><th scope="col" class="num" title="Files the repository's newest scan read">Read</th><th scope="col" class="num" title="Files the newest scan left out: read before and not changed since">Unchanged</th><th scope="col" class="num" title="New or changed files no scan has read yet, and files no scan can read">Not read yet</th></tr></thead>
+    <tbody>
+{{range .Files}}    <tr>
+      <th scope="row"><span class="name">{{.Repo}}</span>{{if not $.Tab.Project}}<span class="l2 code">{{.Project}}</span>{{end}}</th>
+      <td class="num" data-label="Read">{{.Read}}</td>
+      <td class="num" data-label="Unchanged">{{.Unchanged}}</td>
+      <td class="num" data-label="Not read yet"{{with .Left.Title}} title="{{cap .}}"{{end}}>{{.Left.Text}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</td>
+    </tr>
+{{end}}    </tbody>
+  </table>
+{{else}}  <p class="empty">No repository scanned yet.</p>
+{{end}}</div>
 {{end}}{{template "foot" .}}

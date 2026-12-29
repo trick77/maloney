@@ -5,7 +5,7 @@
 
 {{- template "head" .}}{{with .Tab}}{{if .Cover}}
 <section class="coverage">
-<div class="h2"><h2>Coverage</h2><p>How much of the code the newest scan of each repository has read.</p></div>
+<div class="h2"><h2>Coverage</h2><p>How much of the code has been read as of each repository's newest scan.</p></div>
 <div class="panel covp">
   <ul class="covrow">
 {{range .Cover}}    <li>{{template "cov" .}}<span class="nm">{{.Name}}</span><span class="pc">{{.Text}}</span></li>

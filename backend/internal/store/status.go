@@ -78,6 +78,7 @@ type ScanSummary struct {
 	EndReason      *string
 	NextIndex      int
 	FilesTotal     int
+	FilesUnchanged int
 	FilesScanned   int
 	FilesSkipped   int
 	FailedAttempts int
@@ -88,8 +89,8 @@ type ScanSummary struct {
 
 func summaryOf(s Scan) ScanSummary {
 	return ScanSummary{ID: s.ID, Branch: s.Branch, CommitID: s.CommitID, Status: s.Status, EndReason: s.EndReason,
-		NextIndex: s.NextIndex, FilesTotal: s.FilesTotal, FilesScanned: s.FilesScanned, FilesSkipped: s.FilesSkipped,
-		FailedAttempts: s.FailedAttempts, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt}
+		NextIndex: s.NextIndex, FilesTotal: s.FilesTotal, FilesUnchanged: s.FilesUnchanged,
+		FilesScanned: s.FilesScanned, FilesSkipped: s.FilesSkipped, FailedAttempts: s.FailedAttempts, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt}
 }
 
 // RepoStatus is one scanned repo of a team: its newest scan, its findings

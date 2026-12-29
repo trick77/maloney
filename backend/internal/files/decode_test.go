@@ -1,6 +1,7 @@
 package files
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,24 +50,46 @@ func TestOrderDecodesISO88591(t *testing.T) {
 	}
 }
 
-func TestPlanHash(t *testing.T) {
-	plan := func(paths ...string) *Plan {
-		p := &Plan{}
-		for _, path := range paths {
-			p.Files = append(p.Files, File{Path: path})
-		}
-		return p
-	}
-	ab := plan("a.go", "b.go").Hash()
+func TestHashPaths(t *testing.T) {
+	ab := HashPaths([]string{"a.go", "b.go"})
 	if len(ab) != 64 || strings.Trim(ab, "0123456789abcdef") != "" {
 		t.Errorf("hash %q is not hex SHA-256", ab)
 	}
-	if ab != plan("a.go", "b.go").Hash() {
+	if ab != HashPaths([]string{"a.go", "b.go"}) {
 		t.Error("same order, different hash")
 	}
-	for _, other := range []*Plan{plan("b.go", "a.go"), plan("a.gob.go"), plan("a.go"), plan("a.go", "b.go", "c.go"), plan()} {
-		if other.Hash() == ab {
-			t.Errorf("order %q hashes like [a.go b.go]", other.Paths())
+	for _, other := range [][]string{{"b.go", "a.go"}, {"a.gob.go"}, {"a.go"}, {"a.go", "b.go", "c.go"}, nil} {
+		if HashPaths(other) == ab {
+			t.Errorf("order %q hashes like [a.go b.go]", other)
+		}
+	}
+}
+
+// Direct importers only, in the order of the files, the first of each
+// changed file up to the limit; a file importing two of them comes once.
+func TestImporters(t *testing.T) {
+	plan := &Plan{Files: []File{
+		{Path: "z.go", Imports: []string{"lib.go"}},
+		{Path: "a.go", Imports: []string{"lib.go", "util.go"}},
+		{Path: "b.go", Imports: []string{"a.go"}},
+		{Path: "c.go", Imports: []string{"lib.go"}},
+		{Path: "lib.go"},
+		{Path: "util.go"},
+	}}
+	for _, tc := range []struct {
+		changed []string
+		limit   int
+		want    []string
+	}{
+		{[]string{"lib.go"}, 8, []string{"z.go", "a.go", "c.go"}},
+		{[]string{"lib.go"}, 2, []string{"z.go", "a.go"}},
+		{[]string{"util.go", "lib.go"}, 1, []string{"z.go", "a.go"}},
+		{[]string{"util.go", "lib.go", "a.go"}, 8, []string{"z.go", "a.go", "b.go", "c.go"}},
+		{[]string{"b.go", "gone.go"}, 8, nil},
+		{nil, 8, nil},
+	} {
+		if got := plan.Importers(tc.changed, tc.limit); !slices.Equal(got, tc.want) {
+			t.Errorf("importers of %q, at most %d = %q, want %q", tc.changed, tc.limit, got, tc.want)
 		}
 	}
 }

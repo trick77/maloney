@@ -111,7 +111,7 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 	if err != nil {
 		return w.gitFailure(ctx, s, repo, "open", err)
 	}
-	if hash := sr.plan.Hash(); hash != s.OrderHash {
+	if hash := files.HashPaths(sr.plan.Paths());hash != s.OrderHash {
 		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.plan.Files), w.r.now()); err != nil {
 			sr.close()
 			return err
@@ -138,7 +138,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 		return w.gitFailure(ctx, s, repo, "open", err)
 	}
 	id, err := store.ReplaceScan(ctx, db, s.ID, store.EndHeadMoved, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project,
-		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files),
+		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: files.HashPaths(sr.plan.Paths()), FilesTotal: len(sr.plan.Files),
 		Fixed: idsOf(fixed)}, w.r.now())
 	if err != nil {
 		sr.close()

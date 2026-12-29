@@ -11,6 +11,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/files"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/gitrepo"
 	"github.com/trick77/maloney/internal/onboarding"
@@ -578,7 +579,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		return nil
 	}
 	id, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch,
-		CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files), Fixed: idsOf(fixed)}, r.now())
+		CommitID: commit, OrderHash: files.HashPaths(sr.plan.Paths()), FilesTotal: len(sr.plan.Files), Fixed: idsOf(fixed)}, r.now())
 	if err != nil {
 		w.recordFetch(ctx, repo, nil, st, nil)
 		sr.close()

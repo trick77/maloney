@@ -280,7 +280,7 @@ func TestPipeline(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
 	scanID, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: team, Project: project, Repo: slug, Branch: "main",
-		CommitID: commit, OrderHash: plan.Hash(), FilesTotal: len(paths)}, now)
+		CommitID: commit, OrderHash: files.HashPaths(paths), FilesTotal: len(paths)}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

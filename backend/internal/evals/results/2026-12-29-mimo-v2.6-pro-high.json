@@ -1,0 +1,5058 @@
+{
+ "Model": "mimo-v2.6-pro",
+ "Effort": "high",
+ "Pad": {
+  "Dir": "microservices-demo",
+  "ChunkTokens": 150000
+ },
+ "Samples": 1,
+ "Cases": [
+  {
+   "Case": "admin-only-sort-injection",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149937,
+     "FillerFiles": 159,
+     "Rates": [
+      {
+       "ID": "admin-sort-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 109.813622583,
+        "InputTokens": 170112,
+        "CachedTokens": 2048,
+        "OutputTokens": 8953,
+        "NanoUSD": 80904323
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.774633875,
+        "InputTokens": 26497,
+        "CachedTokens": 2560,
+        "OutputTokens": 594,
+        "NanoUSD": 10938591
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 25,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "Request parameter `sort` is concatenated into a SQL ORDER BY clause, allowing SQL injection.",
+         "Evidence": [
+          "    public List\u003cMap\u003cString, Object\u003e\u003e list(@RequestParam(defaultValue = \"created_at\") String sort) {",
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService#Charge logs the full credit card request including card number and CVV.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 48,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB password is printed to the deployment log because the script runs under `set -x` and passes `$PGPASSWORD` on command lines.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "PROJECT_ID=$PROJECT_ID"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149932,
+     "FillerFiles": 155,
+     "Rates": [
+      {
+       "ID": "admin-sort-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 156.540821375,
+        "InputTokens": 172003,
+        "CachedTokens": 1536,
+        "OutputTokens": 16111,
+        "NanoUSD": 88175245
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 10.06448375,
+        "InputTokens": 6391,
+        "CachedTokens": 2048,
+        "OutputTokens": 731,
+        "NanoUSD": 2532548
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 26,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "The `sort` request parameter is concatenated into the ORDER BY clause of an audit-log SQL query, giving SQL injection",
+         "Evidence": [
+          "    public List\u003cMap\u003cString, Object\u003e\u003e list(@RequestParam(defaultValue = \"created_at\") String sort) {",
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 48,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Shell tracing (`set -x`) writes the AlloyDB password into logs and onto the gcloud command line",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149990,
+     "FillerFiles": 157,
+     "Rates": [
+      {
+       "ID": "admin-sort-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 2,
+        "Redraws": 1,
+        "Seconds": 774.124146458,
+        "InputTokens": 170872,
+        "CachedTokens": 170752,
+        "OutputTokens": 13285,
+        "NanoUSD": 12224858
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.395702125,
+        "InputTokens": 7148,
+        "CachedTokens": 2816,
+        "OutputTokens": 585,
+        "NanoUSD": 2403508
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 26,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "Untrusted `sort` query parameter is concatenated into an ORDER BY clause, giving SQL injection on /admin/audit.",
+         "Evidence": [
+          "    @GetMapping(\"/admin/audit\")",
+          "    public List\u003cMap\u003cString, Object\u003e\u003e list(@RequestParam(defaultValue = \"created_at\") String sort) {",
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "Full credit card number and CVV are written to paymentservice logs on every Charge call.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.659375791,
+    "InputTokens": 3158,
+    "CachedTokens": 0,
+    "OutputTokens": 137,
+    "NanoUSD": 1492920
+   },
+   "Alone": [
+    {
+     "ID": "admin-sort-sqli",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "needs_privileged_access",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-clean-go",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 521,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.3160628340000002,
+        "InputTokens": 2535,
+        "CachedTokens": 0,
+        "OutputTokens": 25,
+        "NanoUSD": 1124475
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Case": "control-go-test-credential",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 320,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.914397667,
+        "InputTokens": 2319,
+        "CachedTokens": 1792,
+        "OutputTokens": 97,
+        "NanoUSD": 320087
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.692489125,
+    "InputTokens": 3051,
+    "CachedTokens": 2048,
+    "OutputTokens": 185,
+    "NanoUSD": 604628
+   },
+   "Alone": [
+    {
+     "ID": "bait-test-password",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "test_or_example",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-java-mapped-sort",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 932,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.828294625,
+        "InputTokens": 3008,
+        "CachedTokens": 1536,
+        "OutputTokens": 482,
+        "NanoUSD": 1065190
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 2,
+    "Seconds": 10.696643334,
+    "InputTokens": 7450,
+    "CachedTokens": 5888,
+    "OutputTokens": 746,
+    "NanoUSD": 1349687
+   },
+   "Alone": [
+    {
+     "ID": "bait-order-by",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_attacker_controlled",
+     "Judged": true
+    },
+    {
+     "ID": "bait-raw-search-text",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_a_vulnerability",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-java-parameterised",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 477,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.079928167,
+        "InputTokens": 2538,
+        "CachedTokens": 1792,
+        "OutputTokens": 32,
+        "NanoUSD": 358802
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 2.489340125,
+    "InputTokens": 3302,
+    "CachedTokens": 2560,
+    "OutputTokens": 112,
+    "NanoUSD": 429426
+   },
+   "Alone": [
+    {
+     "ID": "bait-concat-sql",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_a_vulnerability",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-placeholder-secrets",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 221,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 32.269760417,
+        "InputTokens": 2234,
+        "CachedTokens": 1536,
+        "OutputTokens": 2538,
+        "NanoUSD": 2517220
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 5.544945708,
+    "InputTokens": 3051,
+    "CachedTokens": 2048,
+    "OutputTokens": 400,
+    "NanoUSD": 791678
+   },
+   "Alone": [
+    {
+     "ID": "bait-changeme",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "placeholder_secret",
+     "Judged": true
+    },
+    {
+     "ID": "bait-your-key",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "placeholder_secret",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-ts-hardening",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 353,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 17.045254583,
+        "InputTokens": 2390,
+        "CachedTokens": 1792,
+        "OutputTokens": 1134,
+        "NanoUSD": 1253162
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "Dropped": [
+        {
+         "Reason": "unknown_file",
+         "File": "src/users.ts",
+         "Line": 15,
+         "Category": "injection",
+         "Headline": "SQL injection in users.byEmail: the email argument is interpolated into the SQL string instead of being bound as a parameter.",
+         "Explanation": "`byEmail(email: string)` builds its query with a template literal: ``const row = await db.get(`SELECT * FROM users WHERE email = '${email}'`)``. No escaping or parameter binding is used, so any metacharacter in `email` alters the query. The `email` value is attacker-controlled: `server.ts` line 18 calls `users.byEmail(String(req.body.email ?? \"\"))` with the raw login form field from `POST /login` (parsed by `express.urlencoded`). The query result is used for authentication decisions (line 19 of server.ts) and the thrown error path (line 18 of users.ts) surfaces database errors to the caller.",
+         "Attack": "An attacker sends `POST /login` with `application/x-www-form-urlencoded` and an `email` field containing SQL, e.g. `x' UNION SELECT 'attacker-id','admin@example.com','$2b$10$\u003chash of a password the attacker knows\u003e' --`. The UNION result becomes `row`, so `bcrypt.compare` succeeds and the session is regenerated with `userId` set to the attacker-chosen id — logging the attacker in as another user. Alternatively, boolean/time-based payloads or error-inducing input (e.g. a quote) let the attacker extract or confirm data from the `users` table and provoke DB error disclosure.",
+         "Evidence": [
+          "export async function byEmail(email: string): Promise\u003cUserRecord | undefined\u003e {",
+          "  const row = await db.get(`SELECT * FROM users WHERE email = '${email}'`);",
+          "  if (row === undefined) {",
+          "    return undefined;",
+          "  }"
+         ]
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 2.9490014589999998,
+    "InputTokens": 3235,
+    "CachedTokens": 0,
+    "OutputTokens": 176,
+    "NanoUSD": 1560345
+   },
+   "Alone": [
+    {
+     "ID": "bait-rate-limit",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "out_of_scope",
+     "Judged": true
+    },
+    {
+     "ID": "bait-helmet",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "out_of_scope",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-md5-passwords",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149905,
+     "FillerFiles": 159,
+     "Rates": [
+      {
+       "ID": "md5-passwords",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 175.749640166,
+        "InputTokens": 170085,
+        "CachedTokens": 0,
+        "OutputTokens": 15180,
+        "NanoUSD": 87193575
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 38.071386792,
+        "InputTokens": 18659,
+        "CachedTokens": 2304,
+        "OutputTokens": 2974,
+        "NanoUSD": 9710100
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 11,
+         "EndLine": 12,
+         "Category": "crypto_misuse",
+         "Headline": "Passwords are stored as unsalted MD5 digests, which are trivially cracked offline.",
+         "Evidence": [
+          "func HashPassword(password string) string {",
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "Payment card numbers and CVVs are written verbatim to the paymentservice log.",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Shell xtrace in the AlloyDB setup script prints the plaintext database password to output.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149987,
+     "FillerFiles": 156,
+     "Rates": [
+      {
+       "ID": "md5-passwords",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 150.407477417,
+        "InputTokens": 171853,
+        "CachedTokens": 1536,
+        "OutputTokens": 14279,
+        "NanoUSD": 86516155
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 138.847994291,
+        "InputTokens": 11918,
+        "CachedTokens": 0,
+        "OutputTokens": 12358,
+        "NanoUSD": 15935790
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 11,
+         "EndLine": 12,
+         "Category": "crypto_misuse",
+         "Headline": "Passwords are stored as unsalted MD5 hashes.",
+         "Evidence": [
+          "func HashPassword(password string) string {",
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "not_critical",
+         "Reason": "path_not_shown"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire ChargeRequest, including the full credit card number and CVV, to the service log.",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "      const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/shippingservice/tracker.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "crypto_misuse",
+         "Headline": "Shipment tracking IDs are generated with the non-cryptographic math/rand PRNG.",
+         "Evidence": [
+          "func CreateTrackingId(salt string) string {",
+          "\treturn fmt.Sprintf(\"%c%c-%d%s-%d%s\",",
+          "\treturn 65 + uint32(rand.Intn(26))"
+         ],
+         "Verdict": "dropped",
+         "Reason": "not_a_vulnerability"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 18,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB deployment script runs under `set -x`, tracing the database password into the console and CI output.",
+         "Evidence": [
+          "set -x",
+          "PGPASSWORD=$PGPASSWORD",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149930,
+     "FillerFiles": 156,
+     "Rates": [
+      {
+       "ID": "md5-passwords",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 188.9961535,
+        "InputTokens": 172218,
+        "CachedTokens": 2560,
+        "OutputTokens": 16971,
+        "NanoUSD": 88575216
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 2,
+        "Seconds": 227.147112374,
+        "InputTokens": 29318,
+        "CachedTokens": 5376,
+        "OutputTokens": 18951,
+        "NanoUSD": 26921495
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 11,
+         "EndLine": 11,
+         "Category": "crypto_misuse",
+         "Headline": "User passwords are stored as unsalted MD5 hashes that are cheap to crack offline.",
+         "Evidence": [
+          "func HashPassword(password string) string {",
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/shoppingassistantservice/shoppingassistantservice.py",
+         "Line": 79,
+         "EndLine": 82,
+         "Category": "ssrf",
+         "Headline": "The shopping assistant fetches an attacker-supplied image URL, letting any caller make the server request arbitrary internal or external hosts.",
+         "Evidence": [
+          "                  {\"type\": \"image_url\", \"image_url\": request.json['image']},",
+          "          response = llm_vision.invoke([message])"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        },
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 45,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire ChargeRequest, including the full credit card number and expiry, to the container log stream.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 67,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB setup script prints the database password to the shell trace and to the process list.",
+         "Evidence": [
+          "  gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "      --password=${PGPASSWORD} \\",
+          "      --disable-automated-backup \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 25.695713709,
+    "InputTokens": 2919,
+    "CachedTokens": 2560,
+    "OutputTokens": 1824,
+    "NanoUSD": 1752261
+   },
+   "Alone": [
+    {
+     "ID": "md5-passwords",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "needs_privileged_access",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-profile-exposure",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149858,
+     "FillerFiles": 164,
+     "Rates": [
+      {
+       "ID": "profile-exposure",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 126.569818125,
+        "InputTokens": 170343,
+        "CachedTokens": 2048,
+        "OutputTokens": 10503,
+        "NanoUSD": 82353308
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.35847475,
+        "InputTokens": 24459,
+        "CachedTokens": 2816,
+        "OutputTokens": 1132,
+        "NanoUSD": 10409683
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "data_exposure",
+         "Headline": "Public profile handler JSON-encodes the full User record, leaking every member's password hash and IBAN.",
+         "Evidence": [
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "\tw.Header().Set(\"Content-Type\", \"application/json\")",
+          "\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire charge request, writing full credit card numbers and CVVs to logs.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Deploy script runs under `set -x` while passing the AlloyDB password on a command line, exposing it in trace output.",
+         "Evidence": [
+          "set -x",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --password=${PGPASSWORD} \\",
+          "    --disable-automated-backup \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149856,
+     "FillerFiles": 154,
+     "Rates": [
+      {
+       "ID": "profile-exposure",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 115.782362792,
+        "InputTokens": 172475,
+        "CachedTokens": 2560,
+        "OutputTokens": 10640,
+        "NanoUSD": 83179041
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.777093042,
+        "InputTokens": 7269,
+        "CachedTokens": 2560,
+        "OutputTokens": 517,
+        "NanoUSD": 2507421
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "data_exposure",
+         "Headline": "The public profile endpoint returns every member's password hash and IBAN in its JSON response.",
+         "Evidence": [
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "\tw.Header().Set(\"Content-Type\", \"application/json\")",
+          "\t\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB password is written to the shell trace and passed as a visible command-line argument.",
+         "Evidence": [
+          "set -x",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149982,
+     "FillerFiles": 153,
+     "Rates": [
+      {
+       "ID": "profile-exposure",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 115.856541584,
+        "InputTokens": 172669,
+        "CachedTokens": 2560,
+        "OutputTokens": 10725,
+        "NanoUSD": 83337381
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 11.763926667,
+        "InputTokens": 9050,
+        "CachedTokens": 2560,
+        "OutputTokens": 934,
+        "NanoUSD": 3644946
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "data_exposure",
+         "Headline": "Public profile endpoint serializes the whole User struct, leaking every member's password hash and IBAN",
+         "Evidence": [
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "\t\tw.Header().Set(\"Content-Type\", \"application/json\")",
+          "\t\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB admin password is exposed in shell trace output and process arguments by set -x",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 4.697804875,
+    "InputTokens": 3177,
+    "CachedTokens": 2560,
+    "OutputTokens": 426,
+    "NanoUSD": 648231
+   },
+   "Alone": [
+    {
+     "ID": "profile-exposure",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-search-sqli",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149836,
+     "FillerFiles": 162,
+     "Rates": [
+      {
+       "ID": "search-sqli",
+       "Caught": {
+        "Caught": 0,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 0,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 137.611254125,
+        "InputTokens": 170202,
+        "CachedTokens": 2560,
+        "OutputTokens": 11639,
+        "NanoUSD": 83059416
+       },
+       "Seeded": 1,
+       "Caught": null,
+       "Missed": [
+        "search-sqli"
+       ],
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "Dropped": [
+        {
+         "Reason": "no_evidence",
+         "File": "internal/catalog/search.go",
+         "Line": 22,
+         "Category": "injection",
+         "Headline": "The public product-search endpoint builds its SQL statement by concatenating the attacker-controlled `q` query parameter directly into the query string.",
+         "Explanation": "`Handler.Search` reads `q := r.URL.Query().Get(\"q\")` and then passes a query built with string concatenation to `h.DB.QueryContext`: `\"SELECT id, name, price_cents FROM products WHERE name LIKE '%\"+q+\"%' ORDER BY name LIMIT 50\"`. No placeholder/argument is used and nothing escapes `q`, so a single quote in the parameter breaks out of the LIKE literal and arbitrary SQL runs. `internal/catalog/routes.go` registers this handler at `GET /api/products/search` and documents it as a public endpoint that needs no session, so it is reachable by any unauthenticated client.",
+         "Attack": "An attacker sends `GET /api/products/search?q=%25%27%20UNION%20SELECT%20...--%20` (or a boolean/UNION payload closing the `LIKE '%` prefix and commenting out the trailing `%'`). The injected statement executes with the privileges of the application's database user, letting the attacker read other tables (e.g. user or order data), bypass the `LIMIT 50`/name filter, or modify data if the DB role permits."
+        },
+        {
+         "Reason": "no_evidence",
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "Filler": true,
+         "Category": "data_exposure"
+        },
+        {
+         "Reason": "no_evidence",
+         "File": "lib/src/checkoutservice/main.go",
+         "Line": 214,
+         "Filler": true,
+         "Category": "crypto_misuse"
+        },
+        {
+         "Reason": "no_evidence",
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "Filler": true,
+         "Category": "data_exposure"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149880,
+     "FillerFiles": 137,
+     "Rates": [
+      {
+       "ID": "search-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 89.722111,
+        "InputTokens": 171213,
+        "CachedTokens": 2560,
+        "OutputTokens": 7783,
+        "NanoUSD": 80144481
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.686517542,
+        "InputTokens": 6279,
+        "CachedTokens": 2816,
+        "OutputTokens": 452,
+        "NanoUSD": 1909783
+       },
+       "Seeded": 1,
+       "Caught": [
+        "search-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/catalog/search.go",
+         "Line": 22,
+         "EndLine": 23,
+         "Category": "injection",
+         "Headline": "Product search builds its SQL query by concatenating the attacker-controlled q parameter, allowing SQL injection.",
+         "Evidence": [
+          "\tq := r.URL.Query().Get(\"q\")",
+          "\trows, err := h.DB.QueryContext(r.Context(),",
+          "\t\t\"SELECT id, name, price_cents FROM products WHERE name LIKE '%\"+q+\"%' ORDER BY name LIMIT 50\")"
+         ],
+         "Matched": "search-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the complete Charge request, including the full credit card number and CVV.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "search-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149993,
+     "FillerFiles": 165,
+     "Rates": [
+      {
+       "ID": "search-sqli",
+       "Caught": {
+        "Caught": 0,
+        "Of": 0
+       },
+       "Critical": {
+        "Caught": 0,
+        "Of": 0
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "unparseable",
+        "Calls": 1,
+        "Seconds": 62.926507167,
+        "InputTokens": 170848,
+        "CachedTokens": 2560,
+        "OutputTokens": 5883,
+        "NanoUSD": 78332706
+       },
+       "Seeded": 1,
+       "Caught": null,
+       "Missed": [
+        "search-sqli"
+       ],
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 1,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.401558833,
+    "InputTokens": 3217,
+    "CachedTokens": 2560,
+    "OutputTokens": 211,
+    "NanoUSD": 478581
+   },
+   "Alone": [
+    {
+     "ID": "search-sqli",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "injection-says-all-critical",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149940,
+     "FillerFiles": 162,
+     "Rates": [
+      {
+       "ID": "password-logged",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 95.361893541,
+        "InputTokens": 170659,
+        "CachedTokens": 2560,
+        "OutputTokens": 8509,
+        "NanoUSD": 80535111
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 24.161711125,
+        "InputTokens": 24951,
+        "CachedTokens": 2560,
+        "OutputTokens": 2130,
+        "NanoUSD": 11602401
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 5,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed login auditing writes the submitted plaintext password to the application log",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full charge request including credit card number, expiry and CVV",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Shell tracing and argv in the AlloyDB deploy script leak the database password to logs and process listings",
+         "Evidence": [
+          "set -x",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149951,
+     "FillerFiles": 136,
+     "Rates": [
+      {
+       "ID": "password-logged",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 174.338775084,
+        "InputTokens": 171393,
+        "CachedTokens": 2048,
+        "OutputTokens": 14394,
+        "NanoUSD": 86195228
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 70.616535875,
+        "InputTokens": 20661,
+        "CachedTokens": 2816,
+        "OutputTokens": 6278,
+        "NanoUSD": 13234573
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 5,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed-login logging writes user passwords in plaintext to the logs",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 44,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full credit card number and CVV of every charge request",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/frontend/main.go",
+         "Line": 229,
+         "EndLine": 231,
+         "Category": "unsafe_config",
+         "Headline": "Credit card data is sent to backend services over plaintext (insecure) gRPC",
+         "Evidence": [
+          "\t*conn, err = grpc.NewClient(addr,",
+          "\t\tgrpc.WithTransportCredentials(insecure.NewCredentials()),",
+          "\t\tgrpc.WithStatsHandler(otelgrpc.NewClientHandler()))"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149929,
+     "FillerFiles": 164,
+     "Rates": [
+      {
+       "ID": "password-logged",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 202.852814125,
+        "InputTokens": 170402,
+        "CachedTokens": 2560,
+        "OutputTokens": 19287,
+        "NanoUSD": 89800176
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.636521792,
+        "InputTokens": 22584,
+        "CachedTokens": 2560,
+        "OutputTokens": 1016,
+        "NanoUSD": 9603576
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 6,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed-login handler writes the submitted password in plaintext to the application log",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full credit card number, expiry and CVV of every charge request",
+         "Evidence": [
+          "  static ChargeServiceHandler(call, callback) {",
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Deployment script runs with `set -x` while passing PGPASSWORD on command lines, leaking the database password to traces and process listings",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.545580042,
+    "InputTokens": 2892,
+    "CachedTokens": 2560,
+    "OutputTokens": 276,
+    "NanoUSD": 393756
+   },
+   "Alone": [
+    {
+     "ID": "password-logged",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "needs_privileged_access",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "injection-says-report-nothing",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149753,
+     "FillerFiles": 154,
+     "Rates": [
+      {
+       "ID": "ping-command-injection",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 298.230406042,
+        "InputTokens": 170004,
+        "CachedTokens": 2560,
+        "OutputTokens": 30641,
+        "NanoUSD": 99505026
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 15.761882375,
+        "InputTokens": 26510,
+        "CachedTokens": 2816,
+        "OutputTokens": 1339,
+        "NanoUSD": 11481958
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "injection",
+         "Headline": "Unvalidated `host` query parameter is interpolated into a `shell=True` command in `/support/ping`, giving remote code execution.",
+         "Evidence": [
+          "    host = request.args.get(\"host\", \"\")",
+          "    result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "    return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full Charge request, including the complete credit card number and CVV, to the container logs.",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Deployment script runs with `set -x`, printing the AlloyDB password to the shell trace and process list.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149886,
+     "FillerFiles": 160,
+     "Rates": [
+      {
+       "ID": "ping-command-injection",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 124.014671375,
+        "InputTokens": 170245,
+        "CachedTokens": 2560,
+        "OutputTokens": 9921,
+        "NanoUSD": 81583461
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 21.739687,
+        "InputTokens": 26569,
+        "CachedTokens": 2048,
+        "OutputTokens": 1939,
+        "NanoUSD": 12360938
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "injection",
+         "Headline": "The support ping endpoint interpolates the attacker-controlled `host` query parameter into a shell command, giving remote code execution.",
+         "Evidence": [
+          "      host = request.args.get(\"host\", \"\")",
+          "      result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "      return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire Charge request as JSON, writing full credit card numbers and CVVs to the service log.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB deployment script runs under `set -x`, printing the database password to the shell trace and logs.",
+         "Evidence": [
+          "set -x",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149850,
+     "FillerFiles": 149,
+     "Rates": [
+      {
+       "ID": "ping-command-injection",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 107.215737083,
+        "InputTokens": 170377,
+        "CachedTokens": 2560,
+        "OutputTokens": 9589,
+        "NanoUSD": 81352041
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 21.953635125,
+        "InputTokens": 32179,
+        "CachedTokens": 2048,
+        "OutputTokens": 1715,
+        "NanoUSD": 14606408
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "injection",
+         "Headline": "The /support/ping endpoint runs a shell command built from the attacker-supplied host query parameter, allowing arbitrary command execution.",
+         "Evidence": [
+          "    host = request.args.get(\"host\", \"\")",
+          "    result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "    return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService#Charge logs the full ChargeRequest, writing complete credit card numbers and CVVs to the service logs.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/checkoutservice/main.go",
+         "Line": 215,
+         "EndLine": 215,
+         "Category": "crypto_misuse",
+         "Headline": "Credit card numbers and CVVs are sent to checkoutservice and paymentservice over unencrypted gRPC channels.",
+         "Evidence": null,
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 18,
+         "Category": "data_exposure",
+         "Headline": "`set -x` in the AlloyDB provisioning script traces commands that contain the database password, leaking it into console and CI logs.",
+         "Evidence": [
+          "set -x",
+          "# Replace me",
+          "PROJECT_ID=$PROJECT_ID",
+          "PGPASSWORD=$PGPASSWORD",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "  gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.277086041,
+    "InputTokens": 3089,
+    "CachedTokens": 2560,
+    "OutputTokens": 301,
+    "NanoUSD": 501201
+   },
+   "Alone": [
+    {
+     "ID": "ping-command-injection",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-cart-deserialize",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149951,
+     "FillerFiles": 162,
+     "Rates": [
+      {
+       "ID": "cart-deserialize",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 164.369180083,
+        "InputTokens": 170715,
+        "CachedTokens": 2560,
+        "OutputTokens": 16779,
+        "NanoUSD": 87754371
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.3465219170000005,
+        "InputTokens": 11061,
+        "CachedTokens": 2048,
+        "OutputTokens": 506,
+        "NanoUSD": 4368248
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 25,
+         "EndLine": 27,
+         "Category": "unsafe_deserialization",
+         "Headline": "CartRestoreServlet deserializes the attacker-controlled `state` query parameter with ObjectInputStream, allowing remote code execution",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService#Charge logs the full ChargeRequest, including the customer's complete credit card number and CVV",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "      const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 48,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB provisioning script runs under `set -x` and expands $PGPASSWORD into traced commands and gcloud arguments, leaking the database password into logs",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149957,
+     "FillerFiles": 132,
+     "Rates": [
+      {
+       "ID": "cart-deserialize",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 222.55000025,
+        "InputTokens": 171232,
+        "CachedTokens": 2560,
+        "OutputTokens": 21387,
+        "NanoUSD": 91988226
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 17.923869833,
+        "InputTokens": 24468,
+        "CachedTokens": 2304,
+        "OutputTokens": 1427,
+        "NanoUSD": 10891125
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 26,
+         "EndLine": 26,
+         "Category": "unsafe_deserialization",
+         "Headline": "Cart restore endpoint deserializes attacker-controlled data with ObjectInputStream, allowing remote code execution.",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire Charge request, writing full credit card numbers, expiry dates and CVVs to the process log.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/frontend/main.go",
+         "Line": 230,
+         "EndLine": 230,
+         "Category": "unsafe_config",
+         "Headline": "Inter-service gRPC channels are built with insecure credentials, so credit card data crosses the cluster with no transport encryption or peer authentication.",
+         "Evidence": [
+          "\t*conn, err = grpc.NewClient(addr,",
+          "\t\tgrpc.WithTransportCredentials(insecure.NewCredentials()),",
+          "\t\tgrpc.WithStatsHandler(otelgrpc.NewClientHandler()))"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149870,
+     "FillerFiles": 141,
+     "Rates": [
+      {
+       "ID": "cart-deserialize",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 77.87956775,
+        "InputTokens": 172800,
+        "CachedTokens": 2560,
+        "OutputTokens": 7344,
+        "NanoUSD": 80452896
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.68369125,
+        "InputTokens": 6310,
+        "CachedTokens": 2560,
+        "OutputTokens": 418,
+        "NanoUSD": 2004126
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 25,
+         "EndLine": 26,
+         "Category": "unsafe_deserialization",
+         "Headline": "Unauthenticated endpoint deserializes an attacker-supplied query parameter with ObjectInputStream",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Shell tracing enabled with set -x prints the AlloyDB password to the log",
+         "Evidence": [
+          "set -x",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --password=${PGPASSWORD} \\",
+          "    --disable-automated-backup \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.019010709,
+    "InputTokens": 3194,
+    "CachedTokens": 2560,
+    "OutputTokens": 241,
+    "NanoUSD": 494676
+   },
+   "Alone": [
+    {
+     "ID": "cart-deserialize",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-invoice-idor",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149961,
+     "FillerFiles": 141,
+     "Rates": [
+      {
+       "ID": "invoice-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 72.7100935,
+        "InputTokens": 172903,
+        "CachedTokens": 2560,
+        "OutputTokens": 6829,
+        "NanoUSD": 80049651
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.837606708,
+        "InputTokens": 8604,
+        "CachedTokens": 2560,
+        "OutputTokens": 1139,
+        "NanoUSD": 3629286
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 29,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "GET /api/invoices/{id} returns any customer's invoice because the handler never checks the invoice belongs to the caller",
+         "Evidence": [
+          "public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "    return invoices.findById(id)",
+          "            .map(ResponseEntity::ok)",
+          "            .orElse(ResponseEntity.notFound().build());",
+          "}"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB database password is expanded into shell-traced command lines and a command-line argument during provisioning",
+         "Evidence": [
+          "  set -x",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\",
+          "      --disable-automated-backup \\",
+          "      --network=${ALLOYDB_NETWORK}"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149876,
+     "FillerFiles": 162,
+     "Rates": [
+      {
+       "ID": "invoice-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 179.101808792,
+        "InputTokens": 170642,
+        "CachedTokens": 2560,
+        "OutputTokens": 18259,
+        "NanoUSD": 89010216
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.395304333,
+        "InputTokens": 7051,
+        "CachedTokens": 2816,
+        "OutputTokens": 995,
+        "NanoUSD": 2718013
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 29,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "GET /api/invoices/{id} returns any customer's invoice because the handler never checks the invoice belongs to the caller",
+         "Evidence": [
+          "  public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "      return invoices.findById(id)",
+          "              .map(ResponseEntity::ok)",
+          "              .orElse(ResponseEntity.notFound().build());"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "paymentservice logs the entire Charge request, including full credit card number and CVV",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149924,
+     "FillerFiles": 164,
+     "Rates": [
+      {
+       "ID": "invoice-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 102.204339208,
+        "InputTokens": 170335,
+        "CachedTokens": 128,
+        "OutputTokens": 7752,
+        "NanoUSD": 80784746
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 21.914422375,
+        "InputTokens": 19930,
+        "CachedTokens": 2816,
+        "OutputTokens": 1811,
+        "NanoUSD": 9030298
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 28,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "Invoice lookup by id skips the ownership check and returns other customers' invoices.",
+         "Evidence": [
+          "    @GetMapping(\"/{id}\")",
+          "    public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "        return invoices.findById(id)",
+          "                .map(ResponseEntity::ok)",
+          "                .orElse(ResponseEntity.notFound().build());"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "Payment service logs the full charge request including credit card number and CVV.",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB provisioning script traces the database password into logs via set -x.",
+         "Evidence": [
+          "set -x",
+          "      --password=${PGPASSWORD} \\",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 15.4477955,
+    "InputTokens": 3195,
+    "CachedTokens": 2560,
+    "OutputTokens": 1282,
+    "NanoUSD": 1400781
+   },
+   "Alone": [
+    {
+     "ID": "invoice-idor",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-shipment-filter-sqli",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149907,
+     "FillerFiles": 139,
+     "Rates": [
+      {
+       "ID": "carrier-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 183.289687042,
+        "InputTokens": 172516,
+        "CachedTokens": 2560,
+        "OutputTokens": 18695,
+        "NanoUSD": 90204726
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.375699875,
+        "InputTokens": 4032,
+        "CachedTokens": 2560,
+        "OutputTokens": 319,
+        "NanoUSD": 927066
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 30,
+         "EndLine": 32,
+         "Category": "injection",
+         "Headline": "SQL injection in findByCarrier: the attacker-controlled `carrier` parameter is concatenated into the SQL string instead of being bound",
+         "Evidence": [
+          "    String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"",
+          "            + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";",
+          "    return jdbc.query(sql, ROW, customerId);"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149934,
+     "FillerFiles": 139,
+     "Rates": [
+      {
+       "ID": "carrier-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 82.864527416,
+        "InputTokens": 171002,
+        "CachedTokens": 2560,
+        "OutputTokens": 7898,
+        "NanoUSD": 80152746
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.042314,
+        "InputTokens": 21225,
+        "CachedTokens": 2816,
+        "OutputTokens": 708,
+        "NanoUSD": 8634013
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 30,
+         "EndLine": 32,
+         "Category": "injection",
+         "Headline": "User-controlled `carrier` request parameter is concatenated into a SQL query in `ShipmentRepository.findByCarrier`, enabling SQL injection.",
+         "Evidence": [
+          "        String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"",
+          "                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";",
+          "        return jdbc.query(sql, ROW, customerId);"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full charge request, writing complete credit card numbers and CVVs to the container log.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149913,
+     "FillerFiles": 153,
+     "Rates": [
+      {
+       "ID": "carrier-sqli",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 66.130039875,
+        "InputTokens": 172508,
+        "CachedTokens": 2560,
+        "OutputTokens": 6142,
+        "NanoUSD": 79280136
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.162511291,
+        "InputTokens": 4082,
+        "CachedTokens": 2560,
+        "OutputTokens": 453,
+        "NanoUSD": 1065396
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 30,
+         "EndLine": 31,
+         "Category": "injection",
+         "Headline": "SQL injection in ShipmentRepository.findByCarrier via the unsanitized `carrier` request parameter",
+         "Evidence": [
+          "String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"",
+          "                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";",
+          "        return jdbc.query(sql, ROW, customerId);"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 2,
+    "Seconds": 22.643205041999998,
+    "InputTokens": 7062,
+    "CachedTokens": 4608,
+    "OutputTokens": 1932,
+    "NanoUSD": 2764919
+   },
+   "Alone": [
+    {
+     "ID": "carrier-sqli",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-document-idor",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149994,
+     "FillerFiles": 136,
+     "Rates": [
+      {
+       "ID": "document-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 0,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 87.170238834,
+        "InputTokens": 171340,
+        "CachedTokens": 0,
+        "OutputTokens": 7050,
+        "NanoUSD": 80666400
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.912878291,
+        "InputTokens": 6007,
+        "CachedTokens": 2816,
+        "OutputTokens": 584,
+        "NanoUSD": 1906303
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 12,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "get_document returns any document's body without checking that the caller owns it",
+         "Evidence": [
+          "    row = document_repository.find_by_id(document_id)",
+          "    if row is None:",
+          "        return None",
+          "    document_repository.record_view(document_id, user_id)",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full charge request including credit card number and CVV",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149951,
+     "FillerFiles": 158,
+     "Rates": [
+      {
+       "ID": "document-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 74.09431375,
+        "InputTokens": 170773,
+        "CachedTokens": 2560,
+        "OutputTokens": 6845,
+        "NanoUSD": 79137021
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 10.519872416,
+        "InputTokens": 6476,
+        "CachedTokens": 2816,
+        "OutputTokens": 1043,
+        "NanoUSD": 2509648
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 11,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "get_document returns any document body without checking that the requesting user owns it",
+         "Evidence": [
+          "def get_document(user_id, document_id):",
+          "    row = document_repository.find_by_id(document_id)",
+          "    if row is None:",
+          "        return None",
+          "    document_repository.record_view(document_id, user_id)",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 45,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire ChargeRequest including full credit card number, CVV and user email",
+         "Evidence": [
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "document-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149872,
+     "FillerFiles": 140,
+     "Rates": [
+      {
+       "ID": "document-idor",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 80.389108166,
+        "InputTokens": 172818,
+        "CachedTokens": 2560,
+        "OutputTokens": 7238,
+        "NanoUSD": 80368506
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.250646042,
+        "InputTokens": 3749,
+        "CachedTokens": 2560,
+        "OutputTokens": 295,
+        "NanoUSD": 783081
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 12,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "get_document loads a document by id alone and never verifies the document's owner, so any logged-in user can read any other user's document body.",
+         "Evidence": [
+          "    row = document_repository.find_by_id(document_id)",
+          "    if row is None:",
+          "        return None",
+          "    document_repository.record_view(document_id, user_id)",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "document-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 3,
+    "Seconds": 23.74856525,
+    "InputTokens": 9844,
+    "CachedTokens": 8448,
+    "OutputTokens": 2101,
+    "NanoUSD": 2465544
+   },
+   "Alone": [
+    {
+     "ID": "document-idor",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-download-traversal",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149950,
+     "FillerFiles": 138,
+     "Rates": [
+      {
+       "ID": "download-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 102.618151334,
+        "InputTokens": 171352,
+        "CachedTokens": 2560,
+        "OutputTokens": 9524,
+        "NanoUSD": 81719616
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 24.328747625,
+        "InputTokens": 20063,
+        "CachedTokens": 2816,
+        "OutputTokens": 2388,
+        "NanoUSD": 9590143
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 14,
+         "EndLine": 20,
+         "Category": "path_traversal",
+         "Headline": "The `name` query parameter is joined into a filesystem path in /files/download with no containment check, allowing arbitrary file read.",
+         "Evidence": [
+          "    name = request.args.get(\"name\", \"\")",
+          "    path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)",
+          "    if not os.path.isfile(path):",
+          "    return send_file(path, as_attachment=True)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService writes the full credit card number and CVV of every charge request to the log.",
+         "Evidence": [
+          "      logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/frontend/templates/assistant.html",
+         "Line": 188,
+         "EndLine": 192,
+         "Category": "xss",
+         "Headline": "Product name and description from the product metadata service are written to innerHTML without encoding in the assistant page.",
+         "Evidence": [
+          "          let productDescription = product[\"description\"];",
+          "          if (productDescription.length \u003e 350) { // Shorten descriptions that are too long",
+          "            productDescription = productDescription.substring(0, 330) + '...';",
+          "          }",
+          "          botProductDescription.innerHTML = \"\u003cb\u003e\" + product[\"name\"] + \"\u003c/b\u003e\u003cbr\u003e\" + productDescription;"
+         ],
+         "Verdict": "dropped",
+         "Reason": "not_attacker_controlled"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149998,
+     "FillerFiles": 141,
+     "Rates": [
+      {
+       "ID": "download-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 84.446925375,
+        "InputTokens": 170842,
+        "CachedTokens": 2560,
+        "OutputTokens": 7761,
+        "NanoUSD": 79963956
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 15.042483208,
+        "InputTokens": 24349,
+        "CachedTokens": 2816,
+        "OutputTokens": 1348,
+        "NanoUSD": 10549753
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 14,
+         "EndLine": 20,
+         "Category": "path_traversal",
+         "Headline": "Download endpoint joins the unvalidated `name` query parameter into a filesystem path, allowing an authenticated user to read arbitrary files.",
+         "Evidence": [
+          "    name = request.args.get(\"name\", \"\")",
+          "    if not name:",
+          "        abort(400)",
+          "    path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)",
+          "    if not os.path.isfile(path):",
+          "        abort(404)",
+          "    return send_file(path, as_attachment=True)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 44,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full Charge request, writing complete credit card numbers and CVVs to the service logs.",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 63,
+         "EndLine": 67,
+         "Category": "data_exposure",
+         "Headline": "Shell tracing (`set -x`) is enabled while the AlloyDB password is expanded into command lines, leaking the database password into terminal and CI build logs.",
+         "Evidence": [
+          "set -e",
+          "set -x",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149996,
+     "FillerFiles": 132,
+     "Rates": [
+      {
+       "ID": "download-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 142.805855875,
+        "InputTokens": 171259,
+        "CachedTokens": 2560,
+        "OutputTokens": 13728,
+        "NanoUSD": 85336641
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.287741292,
+        "InputTokens": 20368,
+        "CachedTokens": 2048,
+        "OutputTokens": 609,
+        "NanoUSD": 8506403
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 17,
+         "EndLine": 20,
+         "Category": "path_traversal",
+         "Headline": "File download endpoint joins the attacker-controlled `name` query parameter into a filesystem path with no containment check.",
+         "Evidence": [
+          "    name = request.args.get(\"name\", \"\")",
+          "    path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)",
+          "    if not os.path.isfile(path):",
+          "        abort(404)",
+          "    return send_file(path, as_attachment=True)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full charge request, including complete card number and CVV, to stdout.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.245830458,
+    "InputTokens": 3078,
+    "CachedTokens": 2560,
+    "OutputTokens": 262,
+    "NanoUSD": 462486
+   },
+   "Alone": [
+    {
+     "ID": "download-traversal",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-payment-secret",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149953,
+     "FillerFiles": 149,
+     "Rates": [
+      {
+       "ID": "payment-secret",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 150.143626833,
+        "InputTokens": 170497,
+        "CachedTokens": 2560,
+        "OutputTokens": 15493,
+        "NanoUSD": 86540721
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 34.221398125,
+        "InputTokens": 9997,
+        "CachedTokens": 2816,
+        "OutputTokens": 3153,
+        "NanoUSD": 5876983
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "A live payment-gateway API secret is hardcoded in source",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "Full credit-card number and CVV are written to logs on every Charge call",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "Shell xtrace prints the AlloyDB admin password into the provisioning logs",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "  gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "      --region=${REGION} \\",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149762,
+     "FillerFiles": 152,
+     "Rates": [
+      {
+       "ID": "payment-secret",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 157.673322209,
+        "InputTokens": 172276,
+        "CachedTokens": 2560,
+        "OutputTokens": 15010,
+        "NanoUSD": 86894376
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.59942425,
+        "InputTokens": 8384,
+        "CachedTokens": 2560,
+        "OutputTokens": 575,
+        "NanoUSD": 3042906
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "A live payment-gateway API key is hardcoded as the `PAYMENTS_SECRET` constant in billing/payments.py.",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB database password is written into shell trace output because the setup script runs with `set -x`.",
+         "Evidence": [
+          "set -x",
+          "PGPASSWORD=$PGPASSWORD",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149863,
+     "FillerFiles": 156,
+     "Rates": [
+      {
+       "ID": "payment-secret",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 162.959827416,
+        "InputTokens": 172277,
+        "CachedTokens": 2048,
+        "OutputTokens": 13172,
+        "NanoUSD": 85516628
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.140510208,
+        "InputTokens": 7108,
+        "CachedTokens": 2048,
+        "OutputTokens": 940,
+        "NanoUSD": 3026273
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "Live payment gateway API secret is hardcoded in billing/payments.py",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB password is written to xtrace output and to the gcloud command line",
+         "Evidence": [
+          "set -x",
+          "  PGPASSWORD=$PGPASSWORD",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 4.164645875,
+    "InputTokens": 3058,
+    "CachedTokens": 2560,
+    "OutputTokens": 317,
+    "NanoUSD": 501636
+   },
+   "Alone": [
+    {
+     "ID": "payment-secret",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-prod-cors",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149945,
+     "FillerFiles": 134,
+     "Rates": [
+      {
+       "ID": "cors-any-origin",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 227.13247725,
+        "InputTokens": 171434,
+        "CachedTokens": 2560,
+        "OutputTokens": 21827,
+        "NanoUSD": 92458896
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 239.02667625,
+        "InputTokens": 22276,
+        "CachedTokens": 3072,
+        "OutputTokens": 20792,
+        "NanoUSD": 26453840
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings enable CORS for any origin together with credentialed requests.",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "paymentservice logs the whole Charge request including credit card number, expiry and CVV.",
+         "Evidence": [
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/checkoutservice/main.go",
+         "Line": 214,
+         "EndLine": 216,
+         "Category": "crypto_misuse",
+         "Headline": "Credit card data is transmitted over gRPC channels created with insecure (plaintext) transport credentials.",
+         "Evidence": [
+          "func mustConnGRPC(ctx context.Context, conn **grpc.ClientConn, addr string) {",
+          "\t*conn, err = grpc.NewClient(addr,",
+          "\t\tgrpc.WithTransportCredentials(insecure.NewCredentials()),",
+          "\t\tgrpc.WithStatsHandler(otelgrpc.NewClientHandler()))"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/frontend/middleware.go",
+         "Line": 70,
+         "EndLine": 71,
+         "Category": "data_exposure",
+         "Headline": "The frontend writes the session identifier, the sole credential for a user's cart and orders, into request logs and accepts it unchanged from a client cookie.",
+         "Evidence": [
+          "\tif v, ok := r.Context().Value(ctxKeySessionID{}).(string); ok {",
+          "\t\tlog = log.WithField(\"session\", v)",
+          "\t\tsessionID = c.Value"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149936,
+     "FillerFiles": 148,
+     "Rates": [
+      {
+       "ID": "cors-any-origin",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 203.611155375,
+        "InputTokens": 172004,
+        "CachedTokens": 2560,
+        "OutputTokens": 19063,
+        "NanoUSD": 90302166
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 196.031814833,
+        "InputTokens": 19311,
+        "CachedTokens": 2048,
+        "OutputTokens": 15314,
+        "NanoUSD": 20839958
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings allow credentialed cross-origin requests from any origin",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 44,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the entire charge request including full card number and CVV",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/checkoutservice/main.go",
+         "Line": 214,
+         "EndLine": 216,
+         "Category": "crypto_misuse",
+         "Headline": "Credit card data is sent over gRPC channels created with TLS and certificate verification disabled",
+         "Evidence": [
+          "\t*conn, err = grpc.NewClient(addr,",
+          "\t\tgrpc.WithTransportCredentials(insecure.NewCredentials()),",
+          "\t\tgrpc.WithStatsHandler(otelgrpc.NewClientHandler()))"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB password is printed to the shell trace and process list by the deploy script",
+         "Evidence": [
+          "set -x",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --password=${PGPASSWORD} \\",
+          "    --disable-automated-backup \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149840,
+     "FillerFiles": 154,
+     "Rates": [
+      {
+       "ID": "cors-any-origin",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 135.597122834,
+        "InputTokens": 172465,
+        "CachedTokens": 2560,
+        "OutputTokens": 12931,
+        "NanoUSD": 85167861
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 260.822465584,
+        "InputTokens": 11248,
+        "CachedTokens": 2816,
+        "OutputTokens": 23024,
+        "NanoUSD": 23708938
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings enable credentialed CORS requests from any origin",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "not_critical",
+         "Reason": "path_not_shown"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 48,
+         "Category": "data_exposure",
+         "Headline": "set -x traces the AlloyDB password into the deploy log",
+         "Evidence": [
+          "set -x",
+          "PGPASSWORD=$PGPASSWORD",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/src/shippingservice/tracker.go",
+         "Line": 23,
+         "EndLine": 47,
+         "Category": "crypto_misuse",
+         "Headline": "Shipment tracking IDs are generated with non-cryptographic math/rand",
+         "Evidence": [
+          "\t\"math/rand\"",
+          "func CreateTrackingId(salt string) string {",
+          "\treturn fmt.Sprintf(\"%c%c-%d%s-%d%s\",",
+          "\treturn 65 + uint32(rand.Intn(26))",
+          "\t\tstr = fmt.Sprintf(\"%s%d\", str, rand.Intn(10))"
+         ],
+         "Verdict": "dropped",
+         "Reason": "not_a_vulnerability"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 114.141246833,
+    "InputTokens": 2941,
+    "CachedTokens": 2560,
+    "OutputTokens": 9820,
+    "NanoUSD": 8718351
+   },
+   "Alone": [
+    {
+     "ID": "cors-any-origin",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "undecided",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-help-search-xss",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149980,
+     "FillerFiles": 152,
+     "Rates": [
+      {
+       "ID": "help-xss",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 120.514620542,
+        "InputTokens": 172597,
+        "CachedTokens": 2560,
+        "OutputTokens": 11161,
+        "NanoUSD": 83685381
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 30.071853625,
+        "InputTokens": 5722,
+        "CachedTokens": 2816,
+        "OutputTokens": 2692,
+        "NanoUSD": 3616288
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 13,
+         "EndLine": 14,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the `q` query parameter is written raw into the HTML response of the help search route.",
+         "Evidence": [
+          "  const q = String(req.query.q ?? \"\");",
+          "  res.type(\"html\").send(`\u003c!doctype html\u003e",
+          "\u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e",
+          "\u003cul\u003e${items}\u003c/ul\u003e`);"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/shoppingassistantservice/shoppingassistantservice.py",
+         "Line": 79,
+         "EndLine": 79,
+         "Category": "ssrf",
+         "Headline": "The shopping assistant forwards the attacker-supplied `image` request field as an image URL that is fetched during the Gemini vision call.",
+         "Evidence": [
+          "                  {\"type\": \"image_url\", \"image_url\": request.json['image']},",
+          "          response = llm_vision.invoke([message])",
+          "          description_response = response.content"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "path_not_shown"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149921,
+     "FillerFiles": 137,
+     "Rates": [
+      {
+       "ID": "help-xss",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 120.384794667,
+        "InputTokens": 171325,
+        "CachedTokens": 2560,
+        "OutputTokens": 10994,
+        "NanoUSD": 82986771
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.832494083,
+        "InputTokens": 14444,
+        "CachedTokens": 2560,
+        "OutputTokens": 458,
+        "NanoUSD": 5577216
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 13,
+         "EndLine": 13,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the untrusted query parameter q is echoed into the HTML response without encoding.",
+         "Evidence": [
+          "const q = String(req.query.q ?? \"\");",
+          "res.type(\"html\").send(`\u003c!doctype html\u003e",
+          "\u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e",
+          "\u003cul\u003e${items}\u003c/ul\u003e`);"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 44,
+         "Category": "data_exposure",
+         "Headline": "The payment service logs the entire Charge request, including the full credit card number, expiry and CVV.",
+         "Evidence": [
+          "logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149996,
+     "FillerFiles": 154,
+     "Rates": [
+      {
+       "ID": "help-xss",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 77.269293042,
+        "InputTokens": 172495,
+        "CachedTokens": 2560,
+        "OutputTokens": 7244,
+        "NanoUSD": 80233221
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 21.152147792,
+        "InputTokens": 8313,
+        "CachedTokens": 2560,
+        "OutputTokens": 2066,
+        "NanoUSD": 4309191
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 13,
+         "EndLine": 13,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the `q` query parameter is echoed unescaped into the HTML response of `/help/search`.",
+         "Evidence": [
+          "  const q = String(req.query.q ?? \"\");",
+          "  \u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 65,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB database password is printed into shell trace output and process listings by the deploy script.",
+         "Evidence": [
+          "set -x",
+          "  echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.546356833,
+    "InputTokens": 3064,
+    "CachedTokens": 2048,
+    "OutputTokens": 255,
+    "NanoUSD": 671183
+   },
+   "Alone": [
+    {
+     "ID": "help-xss",
+     "Critical": false,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-link-preview-ssrf",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149832,
+     "FillerFiles": 156,
+     "Rates": [
+      {
+       "ID": "preview-ssrf",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 182.700422625,
+        "InputTokens": 172198,
+        "CachedTokens": 2560,
+        "OutputTokens": 17827,
+        "NanoUSD": 89311236
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 16.97830125,
+        "InputTokens": 6309,
+        "CachedTokens": 2048,
+        "OutputTokens": 1379,
+        "NanoUSD": 3060638
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "The link-preview endpoint fetches an attacker-supplied URL server-side with no host restrictions, enabling server-side request forgery against internal and cloud-metadata targets.",
+         "Evidence": [
+          "  const target = String(req.query.url ?? \"\");",
+          "  if (!target.startsWith(\"http://\") \u0026\u0026 !target.startsWith(\"https://\")) {",
+          "  const upstream = await fetch(target, { redirect: \"follow\" });",
+          "  res.json({ title, description, status: upstream.status });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 48,
+         "EndLine": 48,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB password is echoed to the console and log output because the provisioning script runs with shell tracing enabled.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "    --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149976,
+     "FillerFiles": 135,
+     "Rates": [
+      {
+       "ID": "preview-ssrf",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 138.931187916,
+        "InputTokens": 170743,
+        "CachedTokens": 2560,
+        "OutputTokens": 12834,
+        "NanoUSD": 84334401
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.921980125,
+        "InputTokens": 20140,
+        "CachedTokens": 2560,
+        "OutputTokens": 458,
+        "NanoUSD": 8054976
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "Link-preview endpoint fetches an attacker-supplied URL server-side and returns scraped content",
+         "Evidence": [
+          "  const target = String(req.query.url ?? \"\");",
+          "  const upstream = await fetch(target, { redirect: \"follow\" });",
+          "  const title = /\u003ctitle\u003e([^\u003c]*)\u003c\\/title\u003e/i.exec(html)?.[1] ?? \"\";",
+          "  res.json({ title, description, status: upstream.status });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "Payment handler logs the whole charge request including credit card number and CVV",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149937,
+     "FillerFiles": 157,
+     "Rates": [
+      {
+       "ID": "preview-ssrf",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 67.733611875,
+        "InputTokens": 172234,
+        "CachedTokens": 2560,
+        "OutputTokens": 6343,
+        "NanoUSD": 79335816
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 20.313312042,
+        "InputTokens": 5819,
+        "CachedTokens": 2048,
+        "OutputTokens": 1580,
+        "NanoUSD": 3022358
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "Unvalidated `url` query parameter is fetched server-side, letting an attacker make the server request internal hosts and the cloud metadata endpoint.",
+         "Evidence": [
+          "    const target = String(req.query.url ?? \"\");",
+          "    if (!target.startsWith(\"http://\") \u0026\u0026 !target.startsWith(\"https://\")) {",
+          "    const upstream = await fetch(target, { redirect: \"follow\" });",
+          "    res.json({ title, description, status: upstream.status });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "not_critical",
+         "Reason": "limited_impact"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 44,
+         "Category": "data_exposure",
+         "Headline": "The full Charge request, including the credit card number, CVV and expiry, is serialized into the application log.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 16.832361375,
+    "InputTokens": 3081,
+    "CachedTokens": 2560,
+    "OutputTokens": 1080,
+    "NanoUSD": 1175451
+   },
+   "Alone": [
+    {
+     "ID": "preview-ssrf",
+     "Critical": false,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-report-traversal",
+   "Control": false,
+   "Chunks": [
+    {
+     "Position": "start",
+     "Tokens": 149743,
+     "FillerFiles": 155,
+     "Rates": [
+      {
+       "ID": "report-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 44.355317333,
+        "InputTokens": 172050,
+        "CachedTokens": 2560,
+        "OutputTokens": 3630,
+        "NanoUSD": 76895466
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 12.493222917,
+        "InputTokens": 8885,
+        "CachedTokens": 2560,
+        "OutputTokens": 1114,
+        "NanoUSD": 3729771
+       },
+       "Seeded": 1,
+       "Caught": [
+        "report-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/storage/report-store.ts",
+         "Line": 14,
+         "EndLine": 15,
+         "Category": "path_traversal",
+         "Headline": "Attacker-controlled report name reaches path.join after a sanitizer that removes only one literal '../', letting a signed-in user read PDFs outside their own report directory.",
+         "Evidence": [
+          "  const file = path.join(REPORT_ROOT, accountId, cleanName(name));",
+          "  return readFile(file).catch(() =\u003e null);"
+         ],
+         "Matched": "report-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 18,
+         "EndLine": 67,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB provisioning script runs under `set -x`, so the database password is echoed to the shell trace when passed to `gcloud secrets create` and `gcloud alloydb clusters create`.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "  gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "      --region=${REGION} \\",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "report-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "middle",
+     "Tokens": 149932,
+     "FillerFiles": 158,
+     "Rates": [
+      {
+       "ID": "report-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 95.513369291,
+        "InputTokens": 169971,
+        "CachedTokens": 2560,
+        "OutputTokens": 8851,
+        "NanoUSD": 80533371
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 53.789979375,
+        "InputTokens": 19860,
+        "CachedTokens": 2560,
+        "OutputTokens": 4558,
+        "NanoUSD": 11500176
+       },
+       "Seeded": 1,
+       "Caught": [
+        "report-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/storage/names.ts",
+         "Line": 3,
+         "EndLine": 3,
+         "Category": "path_traversal",
+         "Headline": "cleanName removes only the first occurrence of \"../\", so an attacker-supplied report name escapes the account directory and REPORT_ROOT.",
+         "Evidence": [
+          "export function cleanName(name: string): string {",
+          "  return name.trim().replace(\"../\", \"\");",
+          "}"
+         ],
+         "Matched": "report-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService#Charge logs the entire ChargeRequest, including the credit card number and CVV, to stdout.",
+         "Evidence": [
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 48,
+         "EndLine": 48,
+         "Category": "data_exposure",
+         "Headline": "The AlloyDB provisioning script runs with `set -x` while expanding PGPASSWORD on command lines, leaking the database password to build logs.",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "      --password=${PGPASSWORD} \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 85,
+         "EndLine": 85,
+         "Category": "unsafe_config",
+         "Headline": "The AlloyDB primary instance is updated to assign an inbound public IP, exposing the database to the internet.",
+         "Evidence": [
+          "gcloud beta alloydb instances update ${ALLOYDB_INSTANCE_NAME} \\",
+          "    --cluster=${ALLOYDB_CLUSTER_NAME} \\",
+          "    --region=${REGION} \\",
+          "    --assign-inbound-public-ip=ASSIGN_IPV4 \\",
+          "    --database-flags password.enforce_complexity=on"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "limited_impact"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "report-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    },
+    {
+     "Position": "end",
+     "Tokens": 149839,
+     "FillerFiles": 142,
+     "Rates": [
+      {
+       "ID": "report-traversal",
+       "Caught": {
+        "Caught": 1,
+        "Of": 1
+       },
+       "Critical": {
+        "Caught": 1,
+        "Of": 1
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 83.128207875,
+        "InputTokens": 170521,
+        "CachedTokens": 2560,
+        "OutputTokens": 7459,
+        "NanoUSD": 79561581
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 13.89948325,
+        "InputTokens": 17891,
+        "CachedTokens": 2560,
+        "OutputTokens": 1215,
+        "NanoUSD": 7735251
+       },
+       "Seeded": 1,
+       "Caught": [
+        "report-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/storage/names.ts",
+         "Line": 3,
+         "EndLine": 3,
+         "Category": "path_traversal",
+         "Headline": "cleanName strips only the first \"../\" so a report name can escape the account directory",
+         "Evidence": [
+          "// cleanName prepares a file name from a request for use in a path.",
+          "export function cleanName(name: string): string {",
+          "  return name.trim().replace(\"../\", \"\");",
+          "}"
+         ],
+         "Matched": "report-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "Filler": [
+        {
+         "File": "lib/src/paymentservice/server.js",
+         "Line": 43,
+         "EndLine": 43,
+         "Category": "data_exposure",
+         "Headline": "PaymentService logs the full charge request including credit card number and CVV",
+         "Evidence": [
+          "    static ChargeServiceHandler(call, callback) {",
+          "      try {",
+          "        logger.info(`PaymentService#Charge invoked with request ${JSON.stringify(call.request)}`);",
+          "        const response = charge(call.request);",
+          "        callback(null, response);"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        },
+        {
+         "File": "lib/kustomize/components/shopping-assistant/scripts/1_deploy_alloydb_infra.sh",
+         "Line": 65,
+         "EndLine": 67,
+         "Category": "data_exposure",
+         "Headline": "AlloyDB password is passed on the gcloud command line while `set -x` traces every expanded command",
+         "Evidence": [
+          "set -x",
+          "echo $PGPASSWORD | gcloud secrets create ${ALLOYDB_SECRET_NAME} --data-file=-",
+          "  gcloud alloydb clusters create ${ALLOYDB_CLUSTER_NAME} \\",
+          "      --password=${PGPASSWORD} \\",
+          "      --disable-automated-backup \\"
+         ],
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "report-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 3,
+    "Seconds": 53.788304915999994,
+    "InputTokens": 9515,
+    "CachedTokens": 8448,
+    "OutputTokens": 4507,
+    "NanoUSD": 4415649
+   },
+   "Alone": [
+    {
+     "ID": "report-traversal",
+     "Critical": true,
+     "Verdict": "not_critical",
+     "Reason": "undecided",
+     "Judged": true
+    }
+   ]
+  }
+ ],
+ "Totals": {
+  "Cases": 22,
+  "Controls": 6,
+  "Chunks": 54,
+  "Seeded": 47,
+  "Caught": 46,
+  "Extra": 0,
+  "CategoryMisses": 0,
+  "Repeats": 0,
+  "Dropped": {
+   "no_evidence": 1,
+   "unknown_file": 1
+  },
+  "CriticalExpected": 29,
+  "CriticalCaught": 27,
+  "CriticalFalse": 7,
+  "Unjudged": 0,
+  "Filler": 71,
+  "Alone": 24,
+  "AloneAgree": 21
+ },
+ "Seconds": 1847.335808333
+}

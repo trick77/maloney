@@ -21,7 +21,7 @@
 {{range .Repos}}    <tbody>
 {{if .Key}}    <tr class="grp"><th scope="rowgroup"><b>{{.Key}}</b> {{.Count}}</th><td>{{.Read}}</td><td></td><td></td><td>{{template "counts" .Counts}}</td><td></td></tr>
 {{end}}{{range .Repos}}    <tr>
-      <th scope="row"><span class="name">{{.Repo}}</span></th>
+      <th scope="row"><span class="name">{{.Repo}}</span>{{if .TeamNotes}}<span class="l2" title="The newest scan read .maloney/context.md">Team notes</span>{{end}}</th>
       <td class="read">{{template "cov" .Bar}}<span class="l2">{{.Read}}</span></td>
       <td class="state">{{template "pill" .State}}{{with .Next}}<span class="l2">{{.}}</span>{{end}}</td>
       <td class="when">{{if .When.Text}}<span title="{{.When.Title}}">{{.When.Text}}</span><span class="l2 code" title="{{.Branch}}">{{.Commit}}</span>{{else}}<span class="na">None</span>{{end}}</td>

@@ -178,7 +178,7 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.pr(team, "PAY", "refunds", 0, dayStart(4).Add(51*time.Minute))
 	cut := s.ended(team, "PAY", "fraud-rules", "3d2c1b0a99887766", store.ScanCompleted, store.EndChunkLimit, dayStart(3),
 		dayStart(2).Add(70*time.Minute))
-	_, err = d.DB.ExecContext(t.Context(), `UPDATE scans SET files_scanned = 12, files_skipped = 2 WHERE id = ?`, cut)
+	_, err = d.DB.ExecContext(t.Context(), `UPDATE scans SET files_scanned = 12, files_skipped = 2, team_notes = 1 WHERE id = ?`, cut)
 	s.must(err)
 	s.findings(cut, team, "PAY", "fraud-rules", store.FindingNotCritical, 2)
 	s.tooLarge(team, "DATA", "warehouse-monorepo", dayStart(2).Add(5*time.Minute))

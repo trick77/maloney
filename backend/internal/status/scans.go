@@ -55,7 +55,9 @@ type repoGroup struct {
 // repoView is a repository's row: Bar and Read are how much of its code was
 // read, Next says what happens next.
 type repoView struct {
-	Project, Repo  string
+	Project, Repo string
+	// TeamNotes: the newest scan had team notes.
+	TeamNotes      bool
 	Bar            coverCell
 	Read           string
 	State          cell
@@ -441,6 +443,7 @@ func repoRow(r teamRepo, read reading, t *config.Team, live bool, now time.Time)
 		return v
 	}
 	s := r.Status.LastScan
+	v.TeamNotes = s.TeamNotes
 	at := s.UpdatedAt
 	if s.FinishedAt != nil {
 		at = *s.FinishedAt

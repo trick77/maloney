@@ -593,7 +593,7 @@ func (m *fakeModel) scannedFiles() [][]string {
 // vulnFindings reads the files a scan prompt shows and reports every line
 // marked VULN, quoting it.
 func vulnFindings(prompt string) ([]any, []string) {
-	var findings []any
+	findings := []any{}
 	var shown []string
 	file := ""
 	for _, line := range strings.Split(prompt, "\n") {

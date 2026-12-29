@@ -79,7 +79,7 @@ func TestFixedAtReaderBroken(t *testing.T) {
 }
 
 // The next scan's start resolves the findings its commit fixed, and those
-// only.
+// only; one found again later is reopened.
 func TestScanStartResolves(t *testing.T) {
 	e := newEnv(t, 10)
 	repo := e.addRepo("PRJ", "a", goFiles(2))
@@ -113,6 +113,17 @@ func TestScanStartResolves(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "SELECT") {
 		t.Errorf("the evidence is in the log:\n%s", logs.String())
+	}
+
+	// The line comes back: the same finding is open again, not a new one.
+	e.commit(repo, "f01.go", vulnFile("f01"))
+	e.runDay(r, tm, day3)
+	open, err := store.OpenFindings(t.Context(), e.db, "t1", "PRJ", "a")
+	if err != nil || len(open) != 2 || open[0].ScanID != first.ID || open[1].ScanID != first.ID {
+		t.Errorf("open after day 3 = %+v, %v; want scan 1's two findings", open, err)
+	}
+	if n := strings.Count(logs.String(), "finding_reopened"); n != 1 {
+		t.Errorf("finding_reopened logged %d times, want once:\n%s", n, logs.String())
 	}
 }
 

@@ -25,13 +25,17 @@ type AnswerIDs struct {
 	Kept    []int64
 	Repeats []int64
 	Dropped []int64
+	// Reopened are the resolved rows a kept finding was marked a repeat of:
+	// found again, so open again.
+	Reopened []int64
 }
 
 // AnswerMarks are what the caller matched among an answer's kept findings
 // before storing it (scan.MatchKnown against RepoMutes, and against earlier
 // rows from FileFindings): Muted are indexes into Answer.Kept stored with
 // status muted; RepeatOf maps an index into Answer.Kept to the earlier
-// judged row whose verdict it inherits, stored with status repeat. Name the
+// judged row whose verdict it inherits, stored with status repeat; that row
+// is open again when it was resolved (AnswerIDs.Reopened). Name the
 // judged row itself, never another repeat: UnreportedCritical follows one
 // step. An index in both, or out of range, is an error. Every other kept
 // finding is stored unjudged.
@@ -138,6 +142,16 @@ func insertAnswer(ctx context.Context, q Querier, site FindingSite, ans scan.Ans
 			return AnswerIDs{}, err
 		}
 		ids.Kept = append(ids.Kept, id)
+		if row.RepeatOf == nil {
+			continue
+		}
+		reopened, err := reopen(ctx, q, *row.RepeatOf)
+		if err != nil {
+			return AnswerIDs{}, err
+		}
+		if reopened {
+			ids.Reopened = append(ids.Reopened, *row.RepeatOf)
+		}
 	}
 	for _, r := range ans.Repeats {
 		if r.Of < 0 || r.Of >= len(ids.Kept) {

@@ -67,6 +67,21 @@ func TestMigrateTwice(t *testing.T) {
 	}
 }
 
+// firstScan inserts a scan with the columns of 0001 alone.
+func firstScan(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, started_at, updated_at)
+		VALUES ('a', 'P', 'r', 'main', 'c1', 'running', ?1, ?1)`, formatTime(t0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // A database 0.0.1 left behind (0001 alone, a scan in it) takes the later
 // migrations: the scan reads back with no chunks counted.
 func TestMigrateFromFirstRelease(t *testing.T) {
@@ -83,15 +98,12 @@ func TestMigrateFromFirstRelease(t *testing.T) {
 		migrate.Options{Dialect: migrate.SQLite}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := InsertScan(t.Context(), db, newScan("a", "r", "c1"), t0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := firstScan(t, db)
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatalf("Migrate over 0001: %v", err)
 	}
 	s := mustScan(t)(GetScan(t.Context(), db, id))
-	if s.ChunksScanned != 0 || s.CommitID != "c1" {
+	if s.ChunksScanned != 0 || s.FilesUnchanged != 0 || s.CommitID != "c1" {
 		t.Errorf("scan after migrating = %+v", s)
 	}
 	if _, err := db.Exec(`UPDATE scans SET chunks_scanned = -1 WHERE id = ?`, id); err == nil {
@@ -119,10 +131,7 @@ func TestMigrateCommentFailures(t *testing.T) {
 	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
 		t.Fatal(err)
 	}
-	scanID, err := InsertScan(t.Context(), db, newScan("a", "r", "c1"), t0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	scanID := firstScan(t, db)
 	const id = 7
 	if _, err := db.Exec(`
 		INSERT INTO findings (id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line, category,

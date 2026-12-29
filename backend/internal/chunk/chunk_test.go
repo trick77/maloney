@@ -619,8 +619,13 @@ func TestBuild_resume(t *testing.T) {
 				seen := map[string]map[int]bool{}
 				skipped := map[string]string{}
 				scanned := 0
+				var finished []string
 				for _, ch := range straight {
 					scanned += ch.Scanned
+					if len(ch.Finished) != ch.Scanned {
+						t.Fatalf("finished %v, scanned %d", ch.Finished, ch.Scanned)
+					}
+					finished = append(finished, ch.Finished...)
 					for _, s := range ch.Skipped {
 						skipped[s.Path] = s.Reason
 					}
@@ -658,6 +663,11 @@ func TestBuild_resume(t *testing.T) {
 				}
 				if want := len(paths) - len(skipped); scanned != want {
 					t.Errorf("scanned = %d, want %d", scanned, want)
+				}
+				// Each finished once, in order, and none that was skipped.
+				want := slices.DeleteFunc(slices.Clone(paths), func(p string) bool { _, ok := skipped[p]; return ok })
+				if !slices.Equal(finished, want) {
+					t.Errorf("finished = %v, want %v", finished, want)
 				}
 			})
 		}

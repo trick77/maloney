@@ -215,7 +215,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			// Only skipped or empty files: nothing to ask about, so the
 			// cursor and the counters move without a call row.
 			if err := store.AdvanceCursor(ctx, db, s.ID, store.Advance{Next: ch.Next, Done: ch.Done,
-				Scanned: ch.Scanned, Skipped: len(ch.Skipped)}, r.now()); err != nil {
+				Scanned: ch.Scanned, Skipped: len(ch.Skipped), Read: readFiles(sr.tree, ch)}, r.now()); err != nil {
 				return err
 			}
 			if ch.Done {
@@ -258,6 +258,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day,
 				FileOIDs: fileOIDs(sr.tree, ch.Files)},
 			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
+			Read: readFiles(sr.tree, ch),
 		}, r.now())
 		if err != nil {
 			w.keepCalls(ctx, s.ID, call)
@@ -283,6 +284,18 @@ func fileOIDs(tree *gitrepo.Tree, fs []chunk.File) map[string]string {
 	for _, f := range fs {
 		if e, ok := tree.Entry(f.Path); ok {
 			out[f.Path] = e.OID()
+		}
+	}
+	return out
+}
+
+// readFiles are the files the chunk finished, with their blob ids from the
+// tree, as fileOIDs has them for the findings.
+func readFiles(tree *gitrepo.Tree, ch chunk.Chunk) []store.ReadFile {
+	var out []store.ReadFile
+	for _, p := range ch.Finished {
+		if e, ok := tree.Entry(p); ok {
+			out = append(out, store.ReadFile{Path: p, OID: e.OID()})
 		}
 	}
 	return out

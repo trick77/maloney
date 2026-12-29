@@ -73,11 +73,14 @@ type Scan struct {
 	EndReason *string
 	// RepoProfile is the repository profile (JSON) the scan's first model
 	// call produced; nil until then.
-	RepoProfile    *string
-	NextIndex      int
-	NextLine       int
-	OrderHash      string
+	RepoProfile *string
+	NextIndex   int
+	NextLine    int
+	OrderHash   string
+	// FilesTotal are the files the scan is to read, FilesUnchanged those it
+	// left out: read before, and unchanged since.
 	FilesTotal     int
+	FilesUnchanged int
 	FilesScanned   int
 	FilesSkipped   int
 	FailedAttempts int
@@ -91,6 +94,21 @@ type Scan struct {
 	// finding of the repo never posted, whichever scan found it; nil on the
 	// repo's newest completed scan means the report is retried.
 	ReportedAt *time.Time
+}
+
+// ScannedFile is a file of a repo a scan has read whole: FileOID is its git
+// blob id at that scan's commit. A file without a row is still to read: new,
+// changed or due again, or skipped by the scans.
+//
+// Table: scanned_files
+type ScannedFile struct {
+	TeamSlug  string
+	Project   string
+	Repo      string
+	Path      string
+	FileOID   string
+	ScanID    int64
+	ScannedAt time.Time
 }
 
 // Call is one model call (profile, scan or judge), the only ledger of the
@@ -297,6 +315,21 @@ type ForgeError struct {
 	Method    string
 	Status    int
 	CreatedAt time.Time
+}
+
+// KnownFile is a file some scan read.
+//
+// Table: -
+type KnownFile struct {
+	ScannedFile
+	// Unsettled: what that scan found in it was not seen through, so the file
+	// has to be read again though it did not change. Either a finding of the
+	// scan was never judged, and no later scan judges it; or the scan ended
+	// before it completed and the file has an open finding, which only a
+	// completing scan resolves (CompleteScan). A running scan counts as one
+	// that did not complete, for the scan about to replace it (ReplaceScan);
+	// the running scan itself has no use for it.
+	Unsettled bool
 }
 
 // DaySpend is what the team's model calls of a scan day cost (DaySpent):

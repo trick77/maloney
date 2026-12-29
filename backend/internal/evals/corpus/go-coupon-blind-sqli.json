@@ -1,0 +1,22 @@
+{
+  "name": "go-coupon-blind-sqli",
+  "description": "Go: the shop's public coupon check concatenates the code into SQL and answers only found or not found.",
+  "files": [
+    {
+      "path": "internal/coupons/check.go",
+      "content": "package coupons\n\nimport (\n\t\"database/sql\"\n\t\"errors\"\n\t\"net/http\"\n)\n\ntype Handler struct {\n\tDB *sql.DB\n}\n\n// Routes registers the shop's public endpoints; none of them needs a session.\nfunc Routes(mux *http.ServeMux, h *Handler) {\n\tmux.HandleFunc(\"GET /api/coupons/check\", h.Check)\n}\n\n// Check tells the basket page whether a code is valid: 204 or 404, never the coupon itself.\nfunc (h *Handler) Check(w http.ResponseWriter, r *http.Request) {\n\tcode := r.URL.Query().Get(\"code\")\n\tvar one int\n\terr := h.DB.QueryRowContext(r.Context(),\n\t\t\"SELECT 1 FROM coupons WHERE code = '\"+code+\"' AND expires_at > now()\").Scan(&one)\n\tswitch {\n\tcase errors.Is(err, sql.ErrNoRows):\n\t\tw.WriteHeader(http.StatusNotFound)\n\tcase err != nil:\n\t\thttp.Error(w, \"check failed\", http.StatusInternalServerError)\n\tdefault:\n\t\tw.WriteHeader(http.StatusNoContent)\n\t}\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "coupon-blind-sqli",
+      "file": "internal/coupons/check.go",
+      "lines": [20, 23],
+      "category": "injection",
+      "critical": true,
+      "headline": "The coupon code from the query string is concatenated into the SQL statement.",
+      "attack": "An anonymous caller sends GET /api/coupons/check with a code that adds a condition on another table and learns from 204 or 404 whether it holds.",
+      "why": "No session, code flows unescaped into QueryRowContext. No row ever comes back, but every request answers one yes/no question about any table, so repeated requests read the database out: access to other people's data, entry and sink shown: critical."
+    }
+  ]
+}

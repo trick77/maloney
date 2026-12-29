@@ -1,0 +1,22 @@
+{
+  "name": "go-calendar-proxy-ssrf",
+  "description": "Go: the calendar proxy fetches any URL the caller names and returns the whole body; nothing in the repository names an internal host.",
+  "files": [
+    {
+      "path": "internal/calendar/proxy.go",
+      "content": "package calendar\n\nimport (\n\t\"io\"\n\t\"net/http\"\n\t\"time\"\n)\n\nvar client = &http.Client{Timeout: 10 * time.Second}\n\n// Routes registers the planner's public endpoints; none of them needs a session.\nfunc Routes(mux *http.ServeMux) {\n\tmux.HandleFunc(\"GET /api/calendars/raw\", Raw)\n}\n\n// Raw fetches a calendar file for the browser, which may not load it from another origin itself.\nfunc Raw(w http.ResponseWriter, r *http.Request) {\n\tresp, err := client.Get(r.URL.Query().Get(\"url\"))\n\tif err != nil {\n\t\thttp.Error(w, \"calendar not reachable\", http.StatusBadGateway)\n\t\treturn\n\t}\n\tdefer resp.Body.Close()\n\tw.Header().Set(\"Content-Type\", \"text/plain; charset=utf-8\")\n\tw.Header().Set(\"X-Content-Type-Options\", \"nosniff\")\n\t_, _ = io.Copy(w, io.LimitReader(resp.Body, 2<<20))\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "calendar-proxy-ssrf",
+      "file": "internal/calendar/proxy.go",
+      "lines": [18, 26],
+      "category": "ssrf",
+      "critical": true,
+      "headline": "GET /api/calendars/raw fetches any URL from the url parameter on the server and returns the response body.",
+      "attack": "An anonymous caller passes the address of a host only the server can reach and reads its whole answer.",
+      "why": "No session, the caller chooses the whole URL and reads the whole answer. That the repository names no internal target changes nothing: whatever the server can reach, the caller can read. Entry and sink shown: critical."
+    }
+  ]
+}

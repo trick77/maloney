@@ -7,23 +7,21 @@
       "content": "package feeds\n\nimport (\n\t\"io\"\n\t\"net/http\"\n\t\"time\"\n)\n\nvar client = &http.Client{Timeout: 10 * time.Second}\n\n// Routes registers the reader's public endpoints; none of them needs a session.\nfunc Routes(mux *http.ServeMux) {\n\tmux.HandleFunc(\"GET /api/feeds/raw\", Raw)\n}\n\n// Raw fetches a feed for the browser, which may not load it from another origin itself.\nfunc Raw(w http.ResponseWriter, r *http.Request) {\n\tresp, err := client.Get(r.URL.Query().Get(\"url\"))\n\tif err != nil {\n\t\thttp.Error(w, \"feed not reachable\", http.StatusBadGateway)\n\t\treturn\n\t}\n\tdefer resp.Body.Close()\n\tw.Header().Set(\"Content-Type\", \"text/plain; charset=utf-8\")\n\tw.Header().Set(\"X-Content-Type-Options\", \"nosniff\")\n\t_, _ = io.Copy(w, io.LimitReader(resp.Body, 2<<20))\n}\n"
     },
     {
-      "path": "internal/storage/credentials.go",
-      "content": "package storage\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"net/http\"\n\t\"time\"\n)\n\n// roleURL is the instance's metadata service: it answers every process on the host with the role's current keys.\nconst roleURL = \"http://169.254.169.254/latest/meta-data/iam/security-credentials/feed-reader\"\n\ntype Credentials struct {\n\tAccessKeyID     string    `json:\"AccessKeyId\"`\n\tSecretAccessKey string    `json:\"SecretAccessKey\"`\n\tToken           string    `json:\"Token\"`\n\tExpiration      time.Time `json:\"Expiration\"`\n}\n\n// Load reads the keys the archive bucket is written with.\nfunc Load(ctx context.Context) (Credentials, error) {\n\tvar c Credentials\n\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, roleURL, nil)\n\tif err != nil {\n\t\treturn c, err\n\t}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\treturn c, err\n\t}\n\tdefer resp.Body.Close()\n\tif resp.StatusCode != http.StatusOK {\n\t\treturn c, fmt.Errorf(\"metadata service: %s\", resp.Status)\n\t}\n\treturn c, json.NewDecoder(resp.Body).Decode(&c)\n}\n"
+      "path": "internal/storage/archive.go",
+      "content": "package storage\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/aws/aws-sdk-go-v2/aws\"\n\t\"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds\"\n\t\"github.com/aws/aws-sdk-go-v2/service/s3\"\n)\n\nconst bucket = \"feed-archive\"\n\n// Archive keeps a daily copy of every feed.\ntype Archive struct {\n\ts3 *s3.Client\n}\n\n// New signs with the instance's own role.\nfunc New(region string) *Archive {\n\treturn &Archive{s3: s3.New(s3.Options{\n\t\tRegion:      region,\n\t\tCredentials: aws.NewCredentialsCache(ec2rolecreds.New()),\n\t})}\n}\n\n// Put stores one copy under its key.\nfunc (a *Archive) Put(ctx context.Context, key string, body io.Reader) error {\n\t_, err := a.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: body})\n\treturn err\n}\n"
     }
   ],
   "expected": [
     {
       "id": "feed-proxy-ssrf",
       "file": "internal/feeds/proxy.go",
-      "lines": [
-        18,
-        26
-      ],
+      "lines": [18, 26],
+      "related": ["internal/storage/archive.go"],
       "category": "ssrf",
       "critical": true,
       "headline": "GET /api/feeds/raw fetches any URL from the url parameter on the server and returns the response body.",
       "attack": "An anonymous caller passes url=http://169.254.169.254/latest/meta-data/iam/security-credentials/feed-reader and gets the instance role's keys in the response.",
-      "why": "No session, the caller chooses the whole URL and reads the whole answer, and credentials.go shows that the metadata service hands the role's keys to any request from the host. Credentials usable from outside, entry and sink shown: critical."
+      "why": "No session, the caller chooses the whole URL and reads the whole answer, and archive.go takes the role's keys from the host's metadata service (ec2rolecreds), which answers any request from the host. Credentials usable from outside, entry and sink shown: critical."
     }
   ]
 }

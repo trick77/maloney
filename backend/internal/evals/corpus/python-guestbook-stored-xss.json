@@ -28,11 +28,22 @@
           ]
         }
       ],
+      "related": ["club/login.py"],
       "category": "xss",
       "critical": true,
       "headline": "Guestbook entries are written into the public start page without HTML escaping.",
       "attack": "An anonymous visitor posts a guestbook entry with a script; it runs for everyone who opens the start page and sends their club_session cookie to the attacker.",
       "why": "Entry and sink are shown, no account is needed to post, and nobody has to open a crafted link: every member who visits the start page loses the session, whose cookie login.py leaves readable by script. Takeover of other people's accounts: critical."
+    },
+    {
+      "id": "session-cookie-httponly",
+      "file": "club/login.py",
+      "lines": [21, 21],
+      "category": "unsafe_config",
+      "critical": false,
+      "headline": "The session cookie is set with httponly=False, so any script on the page can read the token.",
+      "attack": "A script running on the site reads club_session from document.cookie and sends it to the attacker, who takes over the member's session.",
+      "why": "A real weakness, but it gives nobody anything by itself: the attacker first needs a script on the page, which is the guestbook's flaw, reported on its own. Not critical."
     }
   ]
 }

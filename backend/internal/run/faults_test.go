@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,6 +216,51 @@ func TestUnlistableProjectSkipped(t *testing.T) {
 	if got := e.dayOutcome("t1", day1); got != store.DayNothingToScan {
 		t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
 	}
+}
+
+// A failed listing is told with the repo list it is missing in, per team, until
+// the next one that is made: the project listed again clears it, a day on which
+// nothing could be listed leaves both as they were.
+func TestUnlistedProjectIsTold(t *testing.T) {
+	e := newEnv(t, 10)
+	e.addRepo("OPS", "a", goFiles(1))
+	e.addRepo("PRJ", "b", goFiles(1))
+	tm := team("t1", whole("ops"), whole("PRJ"))
+	r := e.runner()
+	ops, prj := store.RepoRef{Project: "OPS", Repo: "a"}, store.RepoRef{Project: "PRJ", Repo: "b"}
+	want := func(when string, repos []store.RepoRef, unlisted ...string) {
+		t.Helper()
+		if got := r.Repos("t1"); !slices.Equal(got, repos) {
+			t.Errorf("%s: repos = %v, want %v", when, got, repos)
+		}
+		if got := r.Unlisted("t1"); !slices.Equal(got, unlisted) {
+			t.Errorf("%s: unlisted = %v, want %v", when, got, unlisted)
+		}
+	}
+	want("before a day", nil)
+	e.bb.setFail(failList("OPS"))
+	e.runDay(r, tm, day1)
+	want("OPS failed", []store.RepoRef{prj}, "OPS")
+	if got := r.Unlisted("t2"); len(got) != 0 {
+		t.Errorf("another team's unlisted = %v", got)
+	}
+	r.Unlisted("t1")[0] = "changed"
+	want("its slice changed", []store.RepoRef{prj}, "OPS")
+
+	e.bb.setFail(func(method, _, _ string) error {
+		if method == "ListProjectRepos" {
+			return errors.New("down")
+		}
+		return nil
+	})
+	if err := r.RunDay(waittest.Context(t), tm, day2); err == nil {
+		t.Fatal("RunDay() = nil, want the listing error")
+	}
+	want("all failed", []store.RepoRef{prj}, "OPS")
+
+	e.bb.setFail(nil)
+	e.runDay(r, tm, day3)
+	want("listed again", []store.RepoRef{ops, prj})
 }
 
 // No project of the team could be listed: the day fails.

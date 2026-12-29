@@ -113,9 +113,10 @@ type Runner struct {
 	count func(string) int
 	locks *keyedLocks
 	// known is each team's repo list as its last scan day listed it, for
-	// the status page (Repos).
-	knownMu sync.Mutex
-	known   map[string][]store.RepoRef
+	// the status page (Repos), unlisted the projects missing in it (Unlisted).
+	knownMu  sync.Mutex
+	known    map[string][]store.RepoRef
+	unlisted map[string][]string
 	// judge is scan.Judge; tests replace it.
 	judge func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun
 }
@@ -132,7 +133,7 @@ func New(d Deps) (*Runner, error) {
 			d.Scan.MaxChunksPerRepo, d.Scan.ChunkTokens, d.Scan.MaxNanoUSDPerDay, d.Scan.RescanAfterDays)
 	}
 	r := &Runner{d: d, log: d.Log, now: d.Now, sleep: d.Sleep, count: d.Count, locks: newKeyedLocks(),
-		known: map[string][]store.RepoRef{}, judge: scan.Judge}
+		known: map[string][]store.RepoRef{}, unlisted: map[string][]string{}, judge: scan.Judge}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
 	}
@@ -207,10 +208,22 @@ func (r *Runner) Repos(team string) []store.RepoRef {
 	return slices.Clone(r.known[team])
 }
 
-func (r *Runner) setKnown(team string, refs []store.RepoRef) {
+// Unlisted are the keys (upper case) of the team's projects whose listing
+// failed when Repos was made: a repo of theirs missing there is unknown, not
+// given up. On the team's current server, as Repos is. A project the forge
+// says is gone is none.
+func (r *Runner) Unlisted(team string) []string {
 	r.knownMu.Lock()
 	defer r.knownMu.Unlock()
-	r.known[team] = refs
+	return slices.Clone(r.unlisted[team])
+}
+
+// setKnown replaces the team's listing whole, so a project listed again is no
+// longer unlisted.
+func (r *Runner) setKnown(team string, refs []store.RepoRef, unlisted []string) {
+	r.knownMu.Lock()
+	defer r.knownMu.Unlock()
+	r.known[team], r.unlisted[team] = refs, unlisted
 }
 
 // dayFormat is a scan day's name, as days.day stores it.

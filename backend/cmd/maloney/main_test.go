@@ -15,6 +15,8 @@ import (
 	"github.com/trick77/maloney/internal/config"
 )
 
+const adminToken = "admin-token-0123456789abcdefghij" //nolint:gosec // G101: a made-up value
+
 const teamsYAML = `teams:
   - slug: payments
     projects: [{key: PAY}]
@@ -49,6 +51,7 @@ func TestServe(t *testing.T) {
 	addr := freeAddr(t)
 	env := map[string]string{
 		config.EnvAddr:        addr,
+		config.EnvAdminToken:  adminToken,
 		config.EnvDataDir:     filepath.Join(dir, "data"),
 		config.EnvTeamsConfig: teams,
 		"BB_TOKEN":            "t",
@@ -111,6 +114,7 @@ func TestServePortTakenLogsNoStart(t *testing.T) {
 
 	err = serve(waittest.Context(t), lookup(map[string]string{
 		config.EnvAddr:        ln.Addr().String(),
+		config.EnvAdminToken:  adminToken,
 		config.EnvDataDir:     filepath.Join(dir, "data"),
 		config.EnvTeamsConfig: teams,
 		"BB_TOKEN":            "t",

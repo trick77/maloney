@@ -21,8 +21,8 @@ Content-Type: application/json
 
 {"action": "status", "targets": ["PLAT", "INFRA/terraform-core"]}
 
-### Statistics page: findings and report PRs of every team, last 30 days. No secret, no token.
-# With BACKEND_AUTH_MODE=oidc this and the two below need a browser session: here they answer 302 to /auth/login.
+### Statistics page: findings and report PRs of every team, last 30 days.
+# This and the two below need a browser session: without one they answer 303 to /login.
 GET {{host}}/findings
 
 ### The same for model cost and tokens

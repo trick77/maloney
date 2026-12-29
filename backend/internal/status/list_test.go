@@ -228,7 +228,7 @@ func TestFindingsListIsInert(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPSignOut, "'self'")
+	checkHeaders(t, res, prLinkRE.ReplaceAllString(body, "<a"), CSPForm, "'self'")
 	_, list := cutAt(t, body)
 	for _, where := range []string{"REASON", "HEADLINE", "CATEGORY", "EXPLANATION", "ATTACK", "FILE", "EVIDENCE", "PROOF", "MUTER", "WHY"} {
 		if want := html.EscapeString(strings.TrimPrefix(evil(where), bidi)); !strings.Contains(list, want) {

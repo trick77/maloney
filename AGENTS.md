@@ -20,11 +20,10 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
   on one server) abort. Every team line carries the `team` attr.
 - Forge-specific code only in `internal/bitbucket`, `internal/github`, `config`, `app`; everything else speaks
   `internal/forge`.
-- No secret in logs, the DB, `/readyz` or a future status page.
-- Sign-in = kit's `kit/auth`: stateless signed cookie, no session table, so no revocation; rotating
-  `BACKEND_SESSION_SECRET` signs everyone out. Only the status tabs sit behind it; onboarding and webhook keep their
-  own secrets.
-- DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
+- No secret in logs, the DB, `/readyz` or the status page.
+- Login = `BACKEND_ADMIN_TOKEN` (required) + optional OIDC, token only while the provider is down. Stateless signed
+  cookie (kit's `kit/auth`), no session table, so no revocation; the token derives its key: rotating it logs everyone
+  out. Only the status tabs sit behind it; onboarding and webhook keep their own secrets.- DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
   table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.
 - Tests: real SQLite file in `t.TempDir()`, never `:memory:`. Wait on events (`kit/waittest`), never sleeps.
 - Probes are exec (`maloney -healthcheck`): kit answers loopback only.

@@ -17,19 +17,18 @@ import (
 
 	kitauth "github.com/trick77/ship/kit/auth"
 	"golang.org/x/oauth2"
+
+	"github.com/trick77/maloney/internal/config"
 )
 
 const (
 	providerURL = "https://idp.example/authorize"
 	testCode    = "code-4711"
-	accessToken = "access-token-0815" //nolint:gosec // G101: a made-up value the log must not contain
+	accessToken = "access-token-0815"                //nolint:gosec // G101: a made-up value the log must not contain
+	testToken   = "admin-token-0123456789abcdefghij" //nolint:gosec // G101: a made-up value
 
-	failedPage    = "sign-in failed"
-	signedOutPage = "signed out"
-	secretPage    = "the guarded page"
+	secretPage = "the guarded page"
 )
-
-var testKey = bytes.Repeat([]byte("k"), 32)
 
 // fakeBackend is the provider without a network.
 type fakeBackend struct {
@@ -62,51 +61,62 @@ func (f *fakeBackend) Verify(context.Context, *oauth2.Token) (kitauth.Claims, st
 	return f.claims, f.nonce, f.verifyErr
 }
 
+// harness is the mounted login with a guarded page at every other path;
+// user is the user that page saw last, called whether it ran.
 type harness struct {
-	Deps
+	http.Handler
 	backend *fakeBackend
 	log     *bytes.Buffer
+	user    string
+	called  bool
 }
 
-func newHarness(t *testing.T) *harness {
+// newHarness is the login on opt, its token testToken unless set, a provider
+// beside it.
+func newHarness(t *testing.T, opt Options) *harness {
 	t.Helper()
-	sessions, err := NewSessions(testKey)
+	h := &harness{backend: &fakeBackend{claims: kitauth.Claims{Subject: "sub-1", PreferredUsername: "jan"}}, log: &bytes.Buffer{}}
+	cfg := OIDCConfig("https://idp.example", "maloney", "s3cret", "https://maloney.example/auth/callback")
+	if opt.Provider == nil {
+		opt.Provider = new(Provider)
+		opt.Provider.Store(kitauth.NewOIDCWithBackend(h.backend, cfg))
+	}
+	if opt.AdminToken == "" {
+		opt.AdminToken = testToken
+	}
+	opt.Log = slog.New(slog.NewTextHandler(h.log, nil))
+	a, err := New(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &fakeBackend{claims: kitauth.Claims{Subject: "sub-1", PreferredUsername: "jan"}}
-	log := &bytes.Buffer{}
-	cfg := OIDCConfig("https://idp.example", "maloney", "s3cret", "https://maloney.example/auth/callback")
-	return &harness{
-		Deps: Deps{
-			Sessions:  sessions,
-			Flow:      kitauth.NewOIDCWithBackend(backend, cfg),
-			Failed:    page(http.StatusForbidden, failedPage),
-			SignedOut: page(http.StatusOK, signedOutPage),
-			Log:       slog.New(slog.NewTextHandler(log, nil)),
-		},
-		backend: backend,
-		log:     log,
-	}
+	mux := http.NewServeMux()
+	a.Mount(mux)
+	mux.Handle("GET /", a.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.called, h.user = true, Username(r)
+		_, _ = io.WriteString(w, secretPage)
+	})))
+	h.Handler = mux
+	return h
 }
 
-func page(status int, text string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, text)
-	})
-}
-
-// do serves one request. The cookies are passed by hand: they are Secure, a
-// jar would withhold them from an http URL.
-func do(h http.Handler, method, target string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, target, nil)
+// do serves r. The cookies are passed by hand: they are Secure, a jar would
+// withhold them from an http URL.
+func do(h http.Handler, r *http.Request, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	for _, c := range cookies {
 		r.AddCookie(c)
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+func get(target string) *http.Request { return httptest.NewRequest(http.MethodGet, target, nil) }
+
+// postToken is the login form's post.
+func postToken(token string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, PathLogin, strings.NewReader(url.Values{"token": {token}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r
 }
 
 func setCookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
@@ -127,22 +137,37 @@ func assertNoStore(t *testing.T, w *httptest.ResponseRecorder) {
 
 func assertRedirect(t *testing.T, w *httptest.ResponseRecorder, to string) {
 	t.Helper()
-	if got := w.Header().Get("Location"); w.Code != http.StatusFound || got != to {
-		t.Fatalf("got %d to %q, want 302 to %q", w.Code, got, to)
+	assertNoStore(t, w)
+	if got := w.Header().Get("Location"); w.Code != http.StatusSeeOther || got != to {
+		t.Fatalf("got %d to %q, want 303 to %q", w.Code, got, to)
 	}
 }
 
-// login runs the first half and returns the state and the cookies set.
-func (h *harness) login(t *testing.T) (string, []*http.Cookie) {
+// assertLoginPage holds w to the login page with code and message.
+func assertLoginPage(t *testing.T, w *httptest.ResponseRecorder, code int, message string) {
 	t.Helper()
-	w := do(h.Login(), http.MethodGet, PathLogin)
+	assertNoStore(t, w)
+	if w.Code != code || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), `action="/login"`) ||
+		!strings.Contains(w.Body.String(), message) {
+		t.Errorf("got %d, want the login page with %d and %q: %s", w.Code, code, message, w.Body)
+	}
+	if c := setCookie(w, SessionCookie); c != nil {
+		t.Errorf("session cookie set: %v", c)
+	}
+}
+
+// start runs the provider flow's first half and returns the state and the
+// cookies set.
+func (h *harness) start(t *testing.T) (string, []*http.Cookie) {
+	t.Helper()
+	w := do(h, get(PathOIDC))
 	assertNoStore(t, w)
 	loc, err := url.Parse(w.Header().Get("Location"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if w.Code != http.StatusFound || !strings.HasPrefix(loc.String(), providerURL+"?") {
-		t.Fatalf("login answered %d to %q, want 302 to the provider", w.Code, loc)
+		t.Fatalf("the start answered %d to %q, want 302 to the provider", w.Code, loc)
 	}
 	for _, name := range []string{"maloney_oidc_state", "maloney_oidc_nonce", "maloney_oidc_pkce"} {
 		if c := setCookie(w, name); c == nil || c.Value == "" || !c.Secure || !c.HttpOnly {
@@ -156,15 +181,14 @@ func (h *harness) login(t *testing.T) (string, []*http.Cookie) {
 	return state, w.Result().Cookies()
 }
 
-func callbackURL(q url.Values) string { return "/auth/callback?" + q.Encode() }
+func callbackURL(q url.Values) string { return config.OIDCCallbackPath + "?" + q.Encode() }
 
-// signIn runs the whole flow and returns the session cookie.
-func (h *harness) signIn(t *testing.T) *http.Cookie {
+// oidcLogin runs the provider's whole flow and returns the session cookie.
+func (h *harness) oidcLogin(t *testing.T) *http.Cookie {
 	t.Helper()
-	state, cookies := h.login(t)
-	w := do(h.Callback(), http.MethodGet, callbackURL(url.Values{"code": {testCode}, "state": {state}}), cookies...)
+	state, cookies := h.start(t)
+	w := do(h, get(callbackURL(url.Values{"code": {testCode}, "state": {state}})), cookies...)
 	assertRedirect(t, w, "/")
-	assertNoStore(t, w)
 	if h.backend.gotCode != testCode {
 		t.Errorf("exchanged code %q, want %q", h.backend.gotCode, testCode)
 	}
@@ -175,89 +199,178 @@ func (h *harness) signIn(t *testing.T) *http.Cookie {
 	return session
 }
 
-// guarded is a page behind Require; user is what it saw, called whether it ran.
-func (h *harness) guarded() (page http.Handler, user *string, called *bool) {
-	user, called = new(string), new(bool)
-	return h.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*called, *user = true, Username(r)
-		_, _ = io.WriteString(w, secretPage)
-	})), user, called
+// tokenLogin posts the admin token and returns the session cookie.
+func (h *harness) tokenLogin(t *testing.T) *http.Cookie {
+	t.Helper()
+	w := do(h, postToken(testToken))
+	assertRedirect(t, w, "/")
+	session := setCookie(w, SessionCookie)
+	if session == nil {
+		t.Fatal("no session cookie")
+	}
+	return session
 }
 
 func (h *harness) assertRefused(t *testing.T, cookies ...*http.Cookie) {
 	t.Helper()
-	guarded, _, called := h.guarded()
-	w := do(guarded, http.MethodGet, "/", cookies...)
+	h.called = false
+	w := do(h, get("/"), cookies...)
 	assertRedirect(t, w, PathLogin)
-	assertNoStore(t, w)
-	if *called || strings.Contains(w.Body.String(), secretPage) {
+	if h.called || strings.Contains(w.Body.String(), secretPage) {
 		t.Error("the guarded page was served without a session")
 	}
 }
 
-func TestSignIn(t *testing.T) {
+func (h *harness) assertServed(t *testing.T, user string, session *http.Cookie) {
+	t.Helper()
+	h.called = false
+	w := do(h, get("/"), session)
+	if !h.called || w.Code != http.StatusOK || w.Body.String() != secretPage || h.user != user {
+		t.Errorf("guarded page: %d %q for user %q, want 200 for %s", w.Code, w.Body, h.user, user)
+	}
+}
+
+func TestLogin_oidc(t *testing.T) {
 	for name, claims := range map[string]kitauth.Claims{
 		"without groups": {Subject: "sub-1", PreferredUsername: "jan"},
 		"with groups":    {Subject: "sub-1", PreferredUsername: "jan", Groups: []string{"dev"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarness(t, Options{})
 			h.backend.claims = claims
-			session := h.signIn(t)
+			session := h.oidcLogin(t)
 			if !session.HttpOnly || !session.Secure || session.SameSite != http.SameSiteLaxMode || session.Path != "/" {
 				t.Errorf("session cookie = %v, want HttpOnly, Secure, SameSite=Lax, Path=/", session)
 			}
-			guarded, user, _ := h.guarded()
-			w := do(guarded, http.MethodGet, "/", session)
-			if w.Code != http.StatusOK || w.Body.String() != secretPage || *user != "jan" {
-				t.Errorf("guarded page: %d %q for user %q, want 200 for jan", w.Code, w.Body, *user)
+			h.assertServed(t, "jan", session)
+			if !strings.Contains(h.log.String(), "msg=login method=oidc user=jan") {
+				t.Errorf("log = %s, want the login", h.log)
 			}
 		})
 	}
 }
 
 // Groups nobody asked for must not push the cookie over the browsers' limit.
-func TestSignIn_manyGroups(t *testing.T) {
-	h := newHarness(t)
+func TestLogin_manyGroups(t *testing.T) {
+	h := newHarness(t, Options{})
 	for i := range 16 {
 		h.backend.claims.Groups = append(h.backend.claims.Groups, strings.Repeat(string(rune('a'+i)), 190))
 	}
-	session := h.signIn(t)
+	session := h.oidcLogin(t)
 	if n := len(session.Name) + len(session.Value); n >= 4096 {
 		t.Errorf("session cookie of %d bytes, want under 4096", n)
 	}
-	guarded, user, _ := h.guarded()
-	if w := do(guarded, http.MethodGet, "/", session); w.Code != http.StatusOK || *user != "jan" {
-		t.Errorf("guarded page: %d for user %q, want 200 for jan", w.Code, *user)
+	h.assertServed(t, "jan", session)
+}
+
+func TestLogin_token(t *testing.T) {
+	h := newHarness(t, Options{})
+	session := h.tokenLogin(t)
+	if !session.HttpOnly || !session.Secure || session.SameSite != http.SameSiteLaxMode || session.Path != "/" {
+		t.Errorf("session cookie = %v, want HttpOnly, Secure, SameSite=Lax, Path=/", session)
+	}
+	h.assertServed(t, AdminTokenUser, session)
+	if log := h.log.String(); !strings.Contains(log, "msg=login method=admin_token ip=192.0.2.1") || strings.Contains(log, testToken) {
+		t.Errorf("log = %s, want the login without the token", log)
 	}
 }
 
+// A wrong token gets the form again, with nothing of what was sent, and one
+// answer whatever was wrong with it.
+func TestLogin_wrongToken(t *testing.T) {
+	var bodies []string
+	for _, token := range []string{"hunter2-WRONG", testToken[:31], testToken + "x", ""} {
+		h := newHarness(t, Options{})
+		w := do(h, postToken(token))
+		assertLoginPage(t, w, http.StatusUnauthorized, "Login failed.")
+		if token != "" && (strings.Contains(w.Body.String(), token) || strings.Contains(h.log.String(), token)) {
+			t.Errorf("%q shows on the page or in the log", token)
+		}
+		if !strings.Contains(h.log.String(), "level=WARN msg=login_failed method=admin_token ip=192.0.2.1") {
+			t.Errorf("log = %s, want the failed login", h.log)
+		}
+		bodies = append(bodies, w.Body.String())
+	}
+	if len(slices.Compact(bodies)) != 1 {
+		t.Error("the pages differ by what was wrong with the token")
+	}
+}
+
+// The longest token config accepts logs in with every byte encoded as %XX;
+// a larger form, or one that does not parse, is refused.
+func TestLogin_formLimits(t *testing.T) {
+	longest := strings.Repeat("/", config.MaxAdminTokenBytes)
+	h := newHarness(t, Options{AdminToken: longest})
+	assertRedirect(t, do(h, postToken(longest)), "/")
+
+	assertLoginPage(t, do(h, postToken(strings.Repeat("x", maxFormBytes))), http.StatusRequestEntityTooLarge,
+		"The form is too large.")
+
+	r := httptest.NewRequest(http.MethodPost, PathLogin, strings.NewReader("token=%zz"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	assertLoginPage(t, do(h, r), http.StatusBadRequest, "The form could not be read.")
+}
+
+// The token counts in the form's body only: a URL ends up in logs.
+func TestLogin_tokenInURL(t *testing.T) {
+	h := newHarness(t, Options{})
+	r := httptest.NewRequest(http.MethodPost, PathLogin+"?token="+testToken, nil)
+	assertLoginPage(t, do(h, r), http.StatusUnauthorized, "Login failed.")
+}
+
+// The form is there without a session; with one the browser goes on.
+func TestForm(t *testing.T) {
+	h := newHarness(t, Options{})
+	assertLoginPage(t, do(h, get(PathLogin)), http.StatusOK, `href="`+PathOIDC+`"`)
+	assertRedirect(t, do(h, get(PathLogin), h.tokenLogin(t)), "/")
+}
+
+// Without a provider the login has no button and its routes do not exist; a
+// provider found later shows without a restart.
+func TestProvider_foundLater(t *testing.T) {
+	p := new(Provider)
+	h := newHarness(t, Options{Provider: p})
+	w := do(h, get(PathLogin))
+	assertLoginPage(t, w, http.StatusOK, "")
+	if strings.Contains(w.Body.String(), PathOIDC) {
+		t.Error("a button without a provider")
+	}
+	for _, path := range []string{PathOIDC, config.OIDCCallbackPath + "?code=x&state=y"} {
+		if w := do(h, get(path)); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d without a provider, want 404", path, w.Code)
+		}
+	}
+	h.assertServed(t, AdminTokenUser, h.tokenLogin(t))
+
+	p.Store(kitauth.NewOIDCWithBackend(h.backend, OIDCConfig("i", "c", "s", "r")))
+	assertLoginPage(t, do(h, get(PathLogin)), http.StatusOK, `href="`+PathOIDC+`"`)
+	h.assertServed(t, "jan", h.oidcLogin(t))
+}
+
 func TestCallback_client(t *testing.T) {
-	h := newHarness(t)
-	h.signIn(t)
+	h := newHarness(t, Options{})
+	h.oidcLogin(t)
 	if h.backend.gotClient != nil {
 		t.Errorf("exchange ran with client %v, want none", h.backend.gotClient)
 	}
-	h.Client = &http.Client{}
-	h.signIn(t)
-	if h.backend.gotClient != h.Client {
-		t.Errorf("exchange ran with client %v, want Deps.Client", h.backend.gotClient)
+	client := &http.Client{}
+	h = newHarness(t, Options{Client: client})
+	h.oidcLogin(t)
+	if h.backend.gotClient != client {
+		t.Errorf("exchange ran with client %v, want Options.Client", h.backend.gotClient)
 	}
 }
 
 func TestSession_endsAfterTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		session := h.signIn(t)
+		h := newHarness(t, Options{})
+		session := h.tokenLogin(t)
 		if want := time.Now().Add(24 * time.Hour); !session.Expires.Equal(want) {
 			t.Errorf("session cookie expires %v, want %v", session.Expires, want)
 		}
 
 		time.Sleep(SessionTTL - time.Second) // the bubble's clock
-		guarded, _, called := h.guarded()
-		if do(guarded, http.MethodGet, "/", session); !*called {
-			t.Fatal("refused before the session's end")
-		}
+		h.assertServed(t, AdminTokenUser, session)
 
 		time.Sleep(time.Second)
 		h.assertRefused(t, session)
@@ -265,16 +378,8 @@ func TestSession_endsAfterTTL(t *testing.T) {
 }
 
 func TestRequire_refuses(t *testing.T) {
-	h := newHarness(t)
-	session := h.signIn(t)
-	otherKey, err := NewSessions(bytes.Repeat([]byte("x"), 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	if err := otherKey.Issue(w, h.backend.claims); err != nil {
-		t.Fatal(err)
-	}
+	h := newHarness(t, Options{})
+	session := h.tokenLogin(t)
 
 	t.Run("no cookie", func(t *testing.T) { h.assertRefused(t) })
 	t.Run("tampered", func(t *testing.T) {
@@ -286,7 +391,78 @@ func TestRequire_refuses(t *testing.T) {
 		tampered.Value = first + session.Value[1:]
 		h.assertRefused(t, &tampered)
 	})
-	t.Run("signed with another key", func(t *testing.T) { h.assertRefused(t, setCookie(w, SessionCookie)) })
+	t.Run("after a new admin token", func(t *testing.T) {
+		newHarness(t, Options{AdminToken: "another-" + testToken}).assertRefused(t, session)
+	})
+}
+
+// A browser refused a page comes back to it after the login; its other
+// requests leave the page alone, and a forged cookie leads nowhere else.
+func TestNext(t *testing.T) {
+	h := newHarness(t, Options{})
+	const asked = "/findings?team=a;b&state=open"
+	ask := func(path string, header ...string) *http.Cookie {
+		r := get(path)
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := do(h, r)
+		assertRedirect(t, w, PathLogin)
+		return setCookie(w, nextCookie)
+	}
+	next := ask(asked, "Sec-Fetch-Mode", "navigate")
+	if next == nil || !next.HttpOnly || !next.Secure || next.SameSite != http.SameSiteLaxMode || next.MaxAge != 600 {
+		t.Fatalf("next cookie = %v, want it HttpOnly, Secure, SameSite=Lax, for 10 minutes", next)
+	}
+	if ask(asked, "Accept", "text/html,*/*") == nil {
+		t.Error("no next cookie for a browser without Sec-Fetch-Mode")
+	}
+	for _, header := range [][]string{{"Sec-Fetch-Mode", "no-cors", "Accept", "text/html"}, {"Accept", "image/*"}, nil} {
+		if c := ask("/icon.png", header...); c != nil {
+			t.Errorf("a request with %v set the next cookie: %v", header, c)
+		}
+	}
+
+	// A wrong token in between keeps the page.
+	if c := setCookie(do(h, postToken("wrong"), next), nextCookie); c != nil {
+		t.Errorf("a failed login touched the next cookie: %v", c)
+	}
+	state, cookies := h.start(t)
+	callback := get(callbackURL(url.Values{"code": {testCode}, "state": {state}}))
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"token":   do(h, postToken(testToken), next),
+		"oidc":    do(h, callback, append(cookies, next)...),
+		"session": do(h, get(PathLogin), h.tokenLogin(t), next),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRedirect(t, w, asked)
+			if c := setCookie(w, nextCookie); c == nil || c.MaxAge >= 0 {
+				t.Errorf("next cookie = %v, want it cleared", c)
+			}
+		})
+	}
+
+	for _, forged := range []string{url.QueryEscape("//evil.example"), "%zz"} {
+		assertRedirect(t, do(h, postToken(testToken), &http.Cookie{Name: nextCookie, Value: forged}), "/")
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{
+		"/findings?team=a":       "/findings?team=a",
+		"":                       "/",
+		"findings":               "/",
+		"//evil.example":         "/",
+		"/\\evil.example":        "/",
+		"https://evil.example/x": "/",
+		"/\t/evil.example":       "/",
+		"/\n/evil.example":       "/",
+		"/%zz":                   "/",
+	} {
+		if got := safeNext(in); got != want {
+			t.Errorf("safeNext(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestCallback_fails(t *testing.T) {
@@ -317,8 +493,8 @@ func TestCallback_fails(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			state, cookies := h.login(t)
+			h := newHarness(t, Options{})
+			state, cookies := h.start(t)
 			if tc.prepare != nil {
 				tc.prepare(h.backend)
 			}
@@ -327,14 +503,12 @@ func TestCallback_fails(t *testing.T) {
 				query = tc.query(state)
 			}
 
-			w := do(h.Callback(), http.MethodGet, callbackURL(query), cookies...)
+			w := do(h, get(callbackURL(query)), cookies...)
 
-			if w.Code != http.StatusForbidden || w.Body.String() != failedPage || w.Header().Get("Location") != "" {
-				t.Errorf("got %d %q, want the Failed page", w.Code, w.Body)
-			}
-			assertNoStore(t, w)
-			if c := setCookie(w, SessionCookie); c != nil {
-				t.Errorf("session cookie set: %v", c)
+			assertLoginPage(t, w, http.StatusUnauthorized, "Login did not complete.")
+			// Answered under /auth/: the page's files are one level up.
+			if !strings.Contains(w.Body.String(), `src="../icon.svg`) {
+				t.Error("the page's icon is not at ../")
 			}
 			log := h.log.String()
 			if !strings.Contains(log, "level=WARN msg=oidc_callback_failed") || !strings.Contains(log, tc.logged) {
@@ -350,19 +524,16 @@ func TestCallback_fails(t *testing.T) {
 }
 
 func TestLogout(t *testing.T) {
-	h := newHarness(t)
-	session := h.signIn(t)
-	w := do(h.Logout(), http.MethodPost, PathLogout, session)
-	if w.Code != http.StatusOK || w.Body.String() != signedOutPage {
-		t.Errorf("got %d %q, want the SignedOut page", w.Code, w.Body)
-	}
-	assertNoStore(t, w)
+	h := newHarness(t, Options{})
+	w := do(h, httptest.NewRequest(http.MethodPost, PathLogout, nil), h.tokenLogin(t))
+	assertRedirect(t, w, PathLogin)
 	if c := setCookie(w, SessionCookie); c == nil || c.MaxAge >= 0 || c.Value != "" {
 		t.Errorf("session cookie = %v, want it cleared", c)
 	}
 }
 
-func TestLogout_origin(t *testing.T) {
+// A post from another site neither logs out nor logs in.
+func TestPosts_origin(t *testing.T) {
 	for name, tc := range map[string]struct {
 		header, value string
 		refused       bool
@@ -373,35 +544,39 @@ func TestLogout_origin(t *testing.T) {
 		"same-origin":    {"Sec-Fetch-Site", "same-origin", false},
 		"own origin":     {"Origin", "https://maloney.example", false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			r := httptest.NewRequest(http.MethodPost, "https://maloney.example"+PathLogout, nil)
-			r.Header.Set(tc.header, tc.value)
-			w := httptest.NewRecorder()
-			h.Logout().ServeHTTP(w, r)
-			assertNoStore(t, w)
-			if tc.refused {
-				if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
-					t.Errorf("got %d, cookies %v, want 403 and none", w.Code, w.Result().Cookies())
+		for _, path := range []string{PathLogin, PathLogout} {
+			t.Run(name+path, func(t *testing.T) {
+				h := newHarness(t, Options{})
+				r := httptest.NewRequest(http.MethodPost, "https://maloney.example"+path, strings.NewReader("token="+testToken))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Header.Set(tc.header, tc.value)
+				w := do(h, r)
+				assertNoStore(t, w)
+				if tc.refused {
+					if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+						t.Errorf("got %d, cookies %v, want 403 and none", w.Code, w.Result().Cookies())
+					}
+					return
 				}
-				return
-			}
-			if c := setCookie(w, SessionCookie); w.Code != http.StatusOK || c == nil || c.MaxAge >= 0 {
-				t.Errorf("got %d, session cookie %v, want 200 and it cleared", w.Code, c)
-			}
-		})
+				if c := setCookie(w, SessionCookie); w.Code != http.StatusSeeOther || c == nil || (c.MaxAge < 0) != (path == PathLogout) {
+					t.Errorf("got %d, session cookie %v, want 303 and it set or cleared", w.Code, c)
+				}
+			})
+		}
 	}
 }
 
 func TestUsername_noSession(t *testing.T) {
-	if got := Username(httptest.NewRequest(http.MethodGet, "/", nil)); got != "" {
+	if got := Username(get("/")); got != "" {
 		t.Errorf("Username = %q, want none", got)
 	}
 }
 
-func TestNewSessions_shortKey(t *testing.T) {
-	if _, err := NewSessions(testKey[:31]); err == nil {
-		t.Error("a 31 byte key was accepted")
+// Without a token there is no login to build: its session key would be one
+// anybody can derive.
+func TestNew_noToken(t *testing.T) {
+	if _, err := New(Options{}); err == nil {
+		t.Error("an empty admin token was accepted")
 	}
 }
 

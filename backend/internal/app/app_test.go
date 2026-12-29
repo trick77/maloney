@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func team(slug, model string, projects ...config.ProjectScope) *config.Team {
 
 func testConfig(t *testing.T, teams ...*config.Team) *config.Config {
 	t.Helper()
-	return &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(),
+	return &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), AdminToken: adminToken,
 		Scan: config.Scan{DayStartHour: 2, MaxCallsPerDay: 3, MaxReposPerDay: 3, MaxChunksPerRepo: 10, ChunkTokens: 1000,
 			CloneMaxBytes: 1 << 20, MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: teams, Disabled: map[string]string{"old": "bitbucket.url: host required"}}
@@ -107,9 +108,9 @@ func newAppWith(t *testing.T, cfg *config.Config, opt Options) *App {
 }
 
 const (
-	// oidcSecret and sessionKey must never reach a log or a body.
+	// oidcSecret and adminToken must never reach a log or a body.
 	oidcSecret = "oidc-client-secret-LEAKCHECK"                  //nolint:gosec // G101: a made-up value
-	sessionKey = "session-key-LEAKCHECK-0123456789abcdef-012345" //nolint:gosec // G101: a made-up value
+	adminToken = "admin-token-LEAKCHECK-0123456789abcdef-012345" //nolint:gosec // G101: a made-up value
 	oidcUser   = "jan.muster"
 )
 
@@ -135,14 +136,12 @@ func (f *fakeProvider) Verify(context.Context, *oauth2.Token) (kitauth.Claims, s
 	return kitauth.Claims{Subject: "sub-1", PreferredUsername: oidcUser}, f.nonce, nil
 }
 
-// oidcConfig is testConfig behind a sign-in.
+// oidcConfig is testConfig with a provider.
 func oidcConfig(t *testing.T, teams ...*config.Team) *config.Config {
 	t.Helper()
 	cfg := testConfig(t, teams...)
-	cfg.AuthMode = config.AuthOIDC
 	cfg.PublicURL = "https://maloney.example.com"
 	cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret = "https://idp.example.invalid", "maloney", oidcSecret
-	cfg.SessionKey = []byte(sessionKey)
 	return cfg
 }
 
@@ -175,19 +174,38 @@ func cookieNamed(w *httptest.ResponseRecorder, name string) *http.Cookie {
 	return nil
 }
 
-// signIn runs login and callback through the app and returns the session.
-func signIn(t *testing.T, h http.Handler) *http.Cookie {
+// oidcLogin runs the provider's login through the app and returns the session.
+func oidcLogin(t *testing.T, h http.Handler) *http.Cookie {
 	t.Helper()
-	login := callWith(h, http.MethodGet, auth.PathLogin)
-	loc, err := url.Parse(login.Header().Get("Location"))
-	if err != nil || login.Code != http.StatusFound || loc.Host != "idp.example.invalid" {
-		t.Fatalf("login = %d to %v (%v), want 302 to the provider", login.Code, loc, err)
+	start := callWith(h, http.MethodGet, auth.PathOIDC)
+	loc, err := url.Parse(start.Header().Get("Location"))
+	if err != nil || start.Code != http.StatusFound || loc.Host != "idp.example.invalid" {
+		t.Fatalf("the start = %d to %v (%v), want 302 to the provider", start.Code, loc, err)
 	}
 	q := url.Values{"state": {loc.Query().Get("state")}, "code": {"x"}}
-	w := callWith(h, http.MethodGet, config.OIDCCallbackPath+"?"+q.Encode(), login.Result().Cookies()...)
+	return wantSession(t, callWith(h, http.MethodGet, config.OIDCCallbackPath+"?"+q.Encode(), start.Result().Cookies()...))
+}
+
+// postToken posts the login form.
+func postToken(h http.Handler, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, auth.PathLogin, strings.NewReader(url.Values{"token": {token}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// tokenLogin logs in with the admin token and returns the session.
+func tokenLogin(t *testing.T, h http.Handler) *http.Cookie {
+	t.Helper()
+	return wantSession(t, postToken(h, adminToken))
+}
+
+func wantSession(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
 	session := cookieNamed(w, auth.SessionCookie)
-	if w.Code != http.StatusFound || w.Header().Get("Location") != "/" || session == nil || session.Value == "" {
-		t.Fatalf("callback = %d to %q, session %v, want 302 to / with a session", w.Code, w.Header().Get("Location"), session)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || session == nil || session.Value == "" {
+		t.Fatalf("login = %d to %q, session %v, want 303 to / with a session", w.Code, w.Header().Get("Location"), session)
 	}
 	return session
 }
@@ -236,39 +254,32 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 func TestRoutes(t *testing.T) {
 	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
 	for path, want := range map[string]int{
-		"/":           http.StatusForbidden,
-		"/findings":   http.StatusForbidden,
-		"/cost":       http.StatusForbidden,
-		"/operations": http.StatusForbidden,
+		"/":           http.StatusSeeOther,
+		"/findings":   http.StatusSeeOther,
+		"/cost":       http.StatusSeeOther,
+		"/operations": http.StatusSeeOther,
+		"/login":      http.StatusOK,
+		"/logout":     http.StatusMethodNotAllowed,
 		"/icon.svg":   http.StatusOK,
 		"/healthz":    http.StatusOK,
 		"/readyz":     http.StatusOK,
 		"/nope":       http.StatusNotFound,
-		// No sign-in in mode none.
+		// No provider configured.
 		"/auth/login":    http.StatusNotFound,
 		"/auth/callback": http.StatusNotFound,
-		"/auth/logout":   http.StatusNotFound,
 	} {
 		if got := call(a.Handler, http.MethodGet, path); got != want {
 			t.Errorf("GET %s = %d, want %d", path, got, want)
 		}
 	}
-	if got := call(a.Handler, http.MethodPost, auth.PathLogout); got != http.StatusNotFound {
-		t.Errorf("POST %s = %d, want 404", auth.PathLogout, got)
+	w := callWith(a.Handler, http.MethodGet, auth.PathLogin)
+	if got := w.Header().Get("Content-Security-Policy"); got != status.CSPForm {
+		t.Errorf("CSP of the login page = %q, want status.CSPForm", got)
 	}
-	for _, path := range tabPaths {
-		w := callWith(a.Handler, http.MethodGet, path)
-		if got := w.Header().Get("Content-Security-Policy"); got != status.CSP {
-			t.Errorf("GET %s: CSP = %q, want status.CSP", path, got)
-		}
-		if !strings.Contains(w.Body.String(), config.EnvAuthMode+"="+config.AuthOIDC) {
-			t.Errorf("GET %s does not name the setting: %s", path, w.Body)
-		}
-		// The team served and the disabled one.
-		for _, not := range []string{"<form", "good", ">old<", "mimo-v2.6-pro", "<section"} {
-			if strings.Contains(w.Body.String(), not) {
-				t.Errorf("GET %s shows %q without sign-in", path, not)
-			}
+	// The team served, the disabled one, a provider's button.
+	for _, not := range []string{"good", ">old<", "mimo-v2.6-pro", "<section", auth.PathOIDC} {
+		if strings.Contains(w.Body.String(), not) {
+			t.Errorf("the login page shows %q", not)
 		}
 	}
 	_ = a.DB.Close()
@@ -279,9 +290,9 @@ func TestRoutes(t *testing.T) {
 
 // Without a valid session every tab redirects to the login and shows
 // nothing of the page.
-func TestOIDCRefusesWithoutSession(t *testing.T) {
+func TestTabsNeedASession(t *testing.T) {
 	a := newOIDCApp(t, &logBuf{})
-	tampered := *signIn(t, a.Handler)
+	tampered := *tokenLogin(t, a.Handler)
 	first := "A"
 	if strings.HasPrefix(tampered.Value, first) {
 		first = "B"
@@ -290,8 +301,8 @@ func TestOIDCRefusesWithoutSession(t *testing.T) {
 	for name, cookies := range map[string][]*http.Cookie{"no cookie": nil, "tampered": {&tampered}} {
 		for _, path := range tabPaths {
 			w := callWith(a.Handler, http.MethodGet, path, cookies...)
-			if w.Code != http.StatusFound || w.Header().Get("Location") != auth.PathLogin {
-				t.Errorf("%s: GET %s = %d to %q, want 302 to the login", name, path, w.Code, w.Header().Get("Location"))
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != auth.PathLogin {
+				t.Errorf("%s: GET %s = %d to %q, want 303 to the login", name, path, w.Code, w.Header().Get("Location"))
 			}
 			for _, part := range []string{"maloney", "wordmark", `class="tabs"`, "<main"} {
 				if strings.Contains(w.Body.String(), part) {
@@ -302,11 +313,9 @@ func TestOIDCRefusesWithoutSession(t *testing.T) {
 	}
 }
 
-// The sign-in guards the tabs only: everything else answers as without it.
-func TestOIDCLeavesTheRestAlone(t *testing.T) {
-	cfg := testConfig(t, team("good", "mimo-v2.6-pro"))
-	cfg.PublicURL = "https://maloney.example.com"
-	open, guarded := newApp(t, cfg, &logBuf{}).Handler, newOIDCApp(t, &logBuf{}).Handler
+// The login guards the tabs only: everything else answers without a session.
+func TestLoginLeavesTheRestAlone(t *testing.T) {
+	h := newOIDCApp(t, &logBuf{}).Handler
 	for _, tc := range []struct {
 		method, path string
 		want         int
@@ -322,27 +331,30 @@ func TestOIDCLeavesTheRestAlone(t *testing.T) {
 		{http.MethodPost, "/webhooks/old", http.StatusServiceUnavailable},
 		{http.MethodPost, "/webhooks/none", http.StatusNotFound},
 	} {
-		none, oidc := callWith(open, tc.method, tc.path), callWith(guarded, tc.method, tc.path)
-		if none.Code != tc.want || oidc.Code != tc.want {
-			t.Errorf("%s %s = %d in mode none, %d in mode oidc, want %d", tc.method, tc.path, none.Code, oidc.Code, tc.want)
+		if w := callWith(h, tc.method, tc.path); w.Code != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
 }
 
-func TestOIDCSignIn(t *testing.T) {
+// Either login opens every tab, its user in the header.
+func TestLoginOpensTheTabs(t *testing.T) {
 	a := newOIDCApp(t, &logBuf{})
-	session := signIn(t, a.Handler)
-	for _, path := range tabPaths {
-		w := callWith(a.Handler, http.MethodGet, path, session)
-		if w.Code != http.StatusOK {
-			t.Errorf("GET %s = %d, want 200", path, w.Code)
-		}
-		if got := w.Header().Get("Content-Security-Policy"); got != status.CSPSignOut {
-			t.Errorf("GET %s: CSP = %q, want status.CSPSignOut", path, got)
-		}
-		for _, part := range []string{oidcUser, `action="` + auth.PathLogout + `"`, "Sign out"} {
-			if !strings.Contains(w.Body.String(), part) {
-				t.Errorf("GET %s does not show %q", path, part)
+	for user, session := range map[string]*http.Cookie{
+		oidcUser: oidcLogin(t, a.Handler), auth.AdminTokenUser: tokenLogin(t, a.Handler),
+	} {
+		for _, path := range tabPaths {
+			w := callWith(a.Handler, http.MethodGet, path, session)
+			if w.Code != http.StatusOK {
+				t.Errorf("GET %s = %d, want 200", path, w.Code)
+			}
+			if got := w.Header().Get("Content-Security-Policy"); got != status.CSPForm {
+				t.Errorf("GET %s: CSP = %q, want status.CSPForm", path, got)
+			}
+			for _, part := range []string{"<b>" + user + "</b>", `action="` + auth.PathLogout + `"`, ">Logout<"} {
+				if !strings.Contains(w.Body.String(), part) {
+					t.Errorf("GET %s does not show %q", path, part)
+				}
 			}
 		}
 	}
@@ -350,10 +362,10 @@ func TestOIDCSignIn(t *testing.T) {
 
 func TestOIDCCallbackFails(t *testing.T) {
 	a := newOIDCApp(t, &logBuf{})
-	login := callWith(a.Handler, http.MethodGet, auth.PathLogin)
-	w := callWith(a.Handler, http.MethodGet, config.OIDCCallbackPath+"?state=forged&code=x", login.Result().Cookies()...)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `href="`+auth.PathLogin+`"`) {
-		t.Errorf("callback = %d %s, want a 400 page linking to the login", w.Code, w.Body)
+	start := callWith(a.Handler, http.MethodGet, auth.PathOIDC)
+	w := callWith(a.Handler, http.MethodGet, config.OIDCCallbackPath+"?state=forged&code=x", start.Result().Cookies()...)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `href="`+auth.PathOIDC+`"`) {
+		t.Errorf("callback = %d %s, want the login page with a 401", w.Code, w.Body)
 	}
 	if c := cookieNamed(w, auth.SessionCookie); c != nil {
 		t.Errorf("session cookie set: %v", c)
@@ -361,31 +373,23 @@ func TestOIDCCallbackFails(t *testing.T) {
 	if got := w.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
-	if got := w.Header().Get("Content-Security-Policy"); got != status.NoticeCSP {
-		t.Errorf("CSP = %q, want status.NoticeCSP", got)
+	if got := w.Header().Get("Content-Security-Policy"); got != status.CSPFormNested {
+		t.Errorf("CSP = %q, want status.CSPFormNested", got)
 	}
 }
 
-func TestOIDCLogout(t *testing.T) {
+func TestLogout(t *testing.T) {
 	a := newOIDCApp(t, &logBuf{})
-	session := signIn(t, a.Handler)
-	if got := callWith(a.Handler, http.MethodGet, auth.PathLogout, session).Code; got != http.StatusMethodNotAllowed {
-		t.Errorf("GET %s = %d, want 405", auth.PathLogout, got)
-	}
-	w := callWith(a.Handler, http.MethodPost, auth.PathLogout, session)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Signed out") ||
-		!strings.Contains(w.Body.String(), `href="`+auth.PathLogin+`"`) {
-		t.Errorf("logout = %d %s, want the signed-out page", w.Code, w.Body)
+	w := callWith(a.Handler, http.MethodPost, auth.PathLogout, oidcLogin(t, a.Handler))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != auth.PathLogin {
+		t.Errorf("logout = %d to %q, want 303 to the login page", w.Code, w.Header().Get("Location"))
 	}
 	if c := cookieNamed(w, auth.SessionCookie); c == nil || c.MaxAge >= 0 || c.Value != "" {
 		t.Errorf("session cookie = %v, want it cleared", c)
 	}
-	if w := callWith(a.Handler, http.MethodGet, "/"); w.Code != http.StatusFound || w.Header().Get("Location") != auth.PathLogin {
-		t.Errorf("GET / after logout = %d to %q, want 302 to the login", w.Code, w.Header().Get("Location"))
-	}
 }
 
-func TestOIDCLogoutCrossOrigin(t *testing.T) {
+func TestLogoutCrossOrigin(t *testing.T) {
 	a := newOIDCApp(t, &logBuf{})
 	r := httptest.NewRequest(http.MethodPost, auth.PathLogout, nil)
 	r.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -396,70 +400,160 @@ func TestOIDCLogoutCrossOrigin(t *testing.T) {
 	}
 }
 
-// An issuer that ends in a slash, as Auth0's does, is discovered, and the
-// requests after discovery have a timeout.
-func TestOIDCDiscovery(t *testing.T) {
-	var issuer string
+// discoveryServer is a provider's discovery document, a 503 while down. Its
+// issuer ends in a slash, as Auth0's does.
+func discoveryServer(t *testing.T, down *atomic.Bool) (issuer string) {
+	t.Helper()
 	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			http.NotFound(w, r)
 			return
 		}
+		base := "http://" + r.Host + "/"
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "authorize",
-			"token_endpoint": issuer + "token", "jwks_uri": issuer + "keys"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": base, "authorization_endpoint": base + "authorize",
+			"token_endpoint": base + "token", "jwks_uri": base + "keys"})
 	}))
-	defer idp.Close()
-	issuer = idp.URL + "/"
-	cfg := oidcConfig(t)
-	cfg.OIDCIssuer = issuer
+	t.Cleanup(idp.Close)
+	return idp.URL + "/"
+}
 
-	signIn, err := newSignIn(waittest.Context(t), cfg, nil, slog.New(slog.DiscardHandler))
+// hasButton reports whether the login page offers the provider.
+func hasButton(h http.Handler) bool {
+	return strings.Contains(callWith(h, http.MethodGet, auth.PathLogin).Body.String(), `href="`+auth.PathOIDC+`"`)
+}
+
+func TestOIDCDiscovery(t *testing.T) {
+	var logs logBuf
+	cfg := oidcConfig(t)
+	cfg.OIDCIssuer = discoveryServer(t, &atomic.Bool{})
+	opt := testOptions(t, &logs)
+	opt.OIDCWait = func(context.Context, time.Duration) bool {
+		t.Error("waited for a provider that answered")
+		return false
+	}
+	a := newAppWith(t, cfg, opt)
+	if !hasButton(a.Handler) || !strings.Contains(logs.String(), "oidc_ready issuer="+cfg.OIDCIssuer) {
+		t.Errorf("the provider is not on the login page: %s", logs.String())
+	}
+	if got := oidcClient().Timeout; got != OIDCRequestTimeout {
+		t.Errorf("the client's timeout = %v, want %v", got, OIDCRequestTimeout)
+	}
+}
+
+// A provider that is down at the start leaves the admin token's login; it is
+// asked again, with growing waits, until it answers.
+func TestOIDCProviderDownAtStart(t *testing.T) {
+	var logs logBuf
+	var down atomic.Bool
+	down.Store(true)
+	cfg := oidcConfig(t, team("good", "mimo-v2.6-pro"))
+	cfg.OIDCIssuer = discoveryServer(t, &down)
+	waits, goOn := make(chan time.Duration), make(chan struct{})
+	opt := testOptions(t, &logs)
+	opt.OIDCWait = func(ctx context.Context, d time.Duration) bool {
+		select {
+		case waits <- d:
+		case <-ctx.Done():
+			return false
+		}
+		select {
+		case <-goOn:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	a := newAppWith(t, cfg, opt)
+
+	for i, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		if got := waittest.Recv(t, "the wait after a failed discovery", waits); got != want {
+			t.Errorf("wait %d = %v, want %v", i+1, got, want)
+		}
+		if i == 0 {
+			if hasButton(a.Handler) || call(a.Handler, http.MethodGet, auth.PathOIDC) != http.StatusNotFound {
+				t.Error("the login offers a provider that is down")
+			}
+			if w := callWith(a.Handler, http.MethodGet, "/", tokenLogin(t, a.Handler)); w.Code != http.StatusOK {
+				t.Errorf("GET / with the admin token's session = %d, want 200", w.Code)
+			}
+			if got := call(a.Handler, http.MethodGet, "/readyz"); got != http.StatusOK {
+				t.Errorf("/readyz = %d, want 200", got)
+			}
+		}
+		if i == 5 {
+			down.Store(false)
+		}
+		goOn <- struct{}{}
+	}
+	waittest.For(t, "the provider's button", func() bool { return hasButton(a.Handler) })
+
+	got := logs.String()
+	if strings.Count(got, "oidc_discovery_failed") != 6 || strings.Count(got, "oidc_ready") != 1 {
+		t.Errorf("log = %s, want six failures and one ready", got)
+	}
+	if strings.Contains(got, oidcSecret) || strings.Contains(got, adminToken) {
+		t.Errorf("the log shows a secret: %s", got)
+	}
+}
+
+// Close ends the search for a provider that never answers.
+func TestCloseStopsDiscovery(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	cfg := oidcConfig(t)
+	cfg.OIDCIssuer = discoveryServer(t, &down)
+	a, err := New(t.Context(), cfg, testOptions(t, &logBuf{}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signIn.Client == nil || signIn.Client.Timeout != OIDCRequestTimeout {
-		t.Errorf("client = %v, want one with a timeout of %v", signIn.Client, OIDCRequestTimeout)
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	if err := waittest.Recv(t, "Close to return", closed); err != nil {
+		t.Errorf("Close = %v", err)
 	}
 }
 
-// A provider that cannot be reached aborts the boot, naming the variable.
-func TestOIDCUnreachableIssuerAbortsBoot(t *testing.T) {
-	cfg := oidcConfig(t, team("good", "mimo-v2.6-pro"))
-	cfg.OIDCIssuer = "https://127.0.0.1:1"
-	a, err := New(waittest.Context(t), cfg, testOptions(t, &logBuf{}))
+func TestNoAdminTokenAbortsBoot(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.AdminToken = ""
+	a, err := New(t.Context(), cfg, testOptions(t, &logBuf{}))
 	if err == nil {
 		_ = a.Close()
-		t.Fatal("the app was built without its provider")
+		t.Fatal("the app was built without an admin token")
 	}
-	if !strings.Contains(err.Error(), config.EnvOIDCIssuer) || errors.Unwrap(err) == nil {
-		t.Errorf("error = %v, want %s and the cause", err, config.EnvOIDCIssuer)
-	}
-	if strings.Contains(err.Error(), oidcSecret) || strings.Contains(err.Error(), sessionKey) {
-		t.Errorf("error shows a secret: %v", err)
+	if !strings.Contains(err.Error(), config.EnvAdminToken) {
+		t.Errorf("error = %v, want %s named", err, config.EnvAdminToken)
 	}
 }
 
-// Neither the client secret nor the session key shows in the log or in any
+// Neither the client secret nor the admin token shows in the log or in any
 // answer.
-func TestOIDCSecretsStayInside(t *testing.T) {
+func TestLoginSecretsStayInside(t *testing.T) {
 	var logs logBuf
 	a := newOIDCApp(t, &logs)
-	session := signIn(t, a.Handler)
+	session := tokenLogin(t, a.Handler)
 	seen := map[string]string{}
 	for _, path := range append([]string{"/readyz", config.OIDCCallbackPath + "?state=forged&code=x"}, tabPaths...) {
 		seen["GET "+path] = callWith(a.Handler, http.MethodGet, path, session).Body.String()
 	}
-	seen["POST logout"] = callWith(a.Handler, http.MethodPost, auth.PathLogout, session).Body.String()
+	seen["GET login"] = callWith(a.Handler, http.MethodGet, auth.PathLogin).Body.String()
+	seen["wrong token"] = postToken(a.Handler, adminToken+"x").Body.String()
 	seen["log"] = logs.String()
-	if !strings.Contains(seen["log"], "oidc_callback_failed") {
-		t.Errorf("the failed callback is not in the log: %s", seen["log"])
+	for _, event := range []string{"oidc_callback_failed", "login_failed", "msg=login "} {
+		if !strings.Contains(seen["log"], event) {
+			t.Errorf("%s is not in the log: %s", event, seen["log"])
+		}
 	}
 	for where, text := range seen {
 		if text == "" {
 			t.Errorf("%s is empty: nothing was checked", where)
 		}
-		for _, secret := range []string{oidcSecret, sessionKey} {
+		for _, secret := range []string{oidcSecret, adminToken} {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s shows %q: %s", where, secret, text)
 			}

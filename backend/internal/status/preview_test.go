@@ -27,7 +27,7 @@ func TestPreview(t *testing.T) {
 	}
 	now := time.Now().Truncate(time.Minute)
 	d := Deps{DB: openDB(t), Version: "0.4.1", Now: time.Now,
-		User: func(*http.Request) string { return "jane@example.com" }, LogoutPath: "/auth/logout",
+		User: func(*http.Request) string { return "jane@example.com" }, LogoutPath: "/logout",
 		Scan: config.Scan{DayStartHour: 2, DayStartMinute: 0, MaxCallsPerDay: 3, MaxReposPerDay: 1,
 			MaxNanoUSDPerDay: 3_000_000_000},
 		Teams: []*config.Team{

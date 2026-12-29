@@ -1,9 +1,8 @@
 // Package app builds the service from its configuration: the store, the
 // boot checks, one forge client (Bitbucket or GitHub) and one model client
 // per team, the daily scan runner and the HTTP surface (onboarding, webhook,
-// probes, and the status page behind its sign-in; without
-// BACKEND_AUTH_MODE=oidc the page shows nothing). main serves it; the end-to-end tests build it the
-// same way.
+// probes, and the status page behind its login). main serves it; the
+// end-to-end tests build it the same way.
 package app
 
 import (
@@ -27,8 +26,8 @@ import (
 	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
+	kitrun "github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
-	"golang.org/x/oauth2"
 
 	"github.com/trick77/maloney/internal/api"
 	"github.com/trick77/maloney/internal/auth"
@@ -50,14 +49,6 @@ import (
 // ShutdownTimeout bounds the drain of in-flight requests after SIGTERM.
 const ShutdownTimeout = 15 * time.Second
 
-// OIDCDiscoveryTimeout bounds the read of the provider's discovery document
-// at start.
-const OIDCDiscoveryTimeout = 30 * time.Second
-
-// OIDCRequestTimeout bounds every single request to the provider, the code
-// exchange and the key fetch above all.
-const OIDCRequestTimeout = 30 * time.Second
-
 // ClonesDir is the clones' directory inside the data dir.
 const ClonesDir = "clones"
 
@@ -77,9 +68,12 @@ type Options struct {
 	GitBin string
 	// Count counts tokens; nil is the tiktoken counter.
 	Count func(string) int
-	// OIDC is the provider behind the sign-in; nil discovers
-	// cfg.OIDCIssuer. Tests pass a fake.
+	// OIDC is the provider beside the admin token's login, used when cfg
+	// names one; nil discovers cfg.OIDCIssuer. Tests pass a fake.
 	OIDC kitauth.Backend
+	// OIDCWait is the wait before the next discovery of a provider that did
+	// not answer, false once ctx ended; nil is kit's run.Sleep.
+	OIDCWait func(ctx context.Context, d time.Duration) bool
 }
 
 // App is the built service.
@@ -89,18 +83,19 @@ type App struct {
 	Config *config.Config
 	DB     *sql.DB
 	Runner *run.Runner
-	// Handler is the one mux: probes, onboarding, webhook, status page. With
-	// config.AuthOIDC also the sign-in, and the page's tabs need a session;
-	// without it they show a notice only.
+	// Handler is the one mux: probes, onboarding, webhook, the login and the
+	// status page, whose tabs need a session.
 	Handler http.Handler
 	log     *slog.Logger
+	// stopOIDC ends the search for the OIDC provider and waits for its end.
+	stopOIDC func()
 }
 
 // New opens and migrates the store under cfg.DataDir, runs the boot checks,
 // builds every team's clients and wires the runner and the handler. A team
 // whose model client cannot be built is disabled (team_disabled, as a
 // teams.yaml fault); a claim another team's teams.yaml block holds aborts.
-// Close releases the store.
+// Close releases the store and ends what runs in the background.
 func New(ctx context.Context, cfg *config.Config, opt Options) (*App, error) {
 	log := opt.Log
 	if log == nil {
@@ -135,10 +130,13 @@ func New(ctx context.Context, cfg *config.Config, opt Options) (*App, error) {
 
 func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log *slog.Logger, now func() time.Time,
 	gitBin string) (*App, error) {
-	// First: an unreachable provider aborts before anything is written.
-	signIn, err := newSignIn(ctx, cfg, opt.OIDC, log)
+	if opt.OIDCWait == nil {
+		opt.OIDCWait = kitrun.Sleep
+	}
+	provider, client := new(auth.Provider), oidcClient()
+	login, err := auth.New(auth.Options{AdminToken: cfg.AdminToken, Provider: provider, Client: client, Log: log})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", config.EnvAdminToken, err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
 		return nil, err
@@ -219,82 +217,31 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 			}
 			return client.BrowseURL(project, repo, path, commit, line)
 		},
-	}
-	// Without a sign-in User stays nil: the tabs then show no team's data.
-	if signIn != nil {
-		pageDeps.User, pageDeps.LogoutPath = auth.Username, auth.PathLogout
+		User: auth.Username, LogoutPath: auth.PathLogout,
 	}
 	page := status.Routes(pageDeps)
-	tabs := page
-	if signIn != nil {
-		tabs = signIn.Require(page)
-		mux.Handle(auth.RouteLogin, signIn.Login())
-		mux.Handle(auth.RouteCallback, signIn.Callback())
-		mux.Handle(auth.RouteLogout, signIn.Logout())
-	}
+	tabs := login.Require(page)
+	login.Mount(mux)
 	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations} {
 		mux.Handle(route, tabs)
 	}
-	// Never behind the sign-in: the notice pages show them to the signed-out.
+	// Never behind the login: its page shows them to the logged-out.
 	mux.Handle(status.RouteFont, page)
 	mux.Handle(status.RouteIcon, page)
 	handler := httpx.Chain(mux, httpx.Recover(log), httpx.AccessLog(log, httpx.AccessLogOptions{}))
-	return &App{Config: served, DB: db, Runner: runner, Handler: handler, log: log}, nil
+
+	// Last: nothing after it can fail and leave it running.
+	ctx, cancel := context.WithCancel(ctx)
+	done := connectOIDC(ctx, cfg, provider, client, opt, log)
+	stopOIDC := func() { cancel(); <-done }
+	return &App{Config: served, DB: db, Runner: runner, Handler: handler, log: log, stopOIDC: stopOIDC}, nil
 }
 
-// newSignIn is the sign-in in front of the status page, nil when cfg runs
-// without one. A nil backend reads the issuer's discovery document, a
-// network call.
-func newSignIn(ctx context.Context, cfg *config.Config, backend kitauth.Backend, log *slog.Logger) (*auth.Deps, error) {
-	if cfg.AuthMode != config.AuthOIDC {
-		return nil, nil
-	}
-	sessions, err := auth.NewSessions(cfg.SessionKey)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", config.EnvSessionSecret, err)
-	}
-	oidcCfg := auth.OIDCConfig(cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret, cfg.OIDCRedirectURL())
-	client := oidcClient()
-	var flow *kitauth.OIDC
-	if backend != nil {
-		flow = kitauth.NewOIDCWithBackend(backend, oidcCfg)
-	} else {
-		ctx, cancel := context.WithTimeout(ctx, OIDCDiscoveryTimeout)
-		defer cancel()
-		// go-oidc keeps this context's client for the key fetches and drops
-		// its deadline. They are shared and ignore cancellation: without the
-		// client's timeout one stalled fetch blocks every later callback.
-		ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
-		if flow, err = kitauth.NewOIDC(ctx, oidcCfg); err != nil {
-			return nil, fmt.Errorf("%s: %w", config.EnvOIDCIssuer, err)
-		}
-	}
-	return &auth.Deps{
-		Sessions: sessions,
-		Flow:     flow,
-		Failed: status.Notice(status.NoticePage{Title: "Sign-in failed",
-			Text:      "The sign-in could not be completed. Try again; if it keeps failing, ask whoever runs this instance.",
-			LinkLabel: "Sign in", LinkHref: auth.PathLogin, Status: http.StatusBadRequest}),
-		SignedOut: status.Notice(status.NoticePage{Title: "Signed out",
-			Text:      "You are signed out of maloney. Your session at the sign-in provider may still be active.",
-			LinkLabel: "Sign in", LinkHref: auth.PathLogin}),
-		Client: client,
-		Log:    log,
-	}, nil
+// Close ends the search for the OIDC provider and releases the store.
+func (a *App) Close() error {
+	a.stopOIDC()
+	return a.DB.Close()
 }
-
-// oidcClient is the client for the sign-in provider: the default transport's
-// settings (proxy variables included) and a timeout.
-func oidcClient() *http.Client {
-	c := &http.Client{Timeout: OIDCRequestTimeout}
-	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		c.Transport = t.Clone()
-	}
-	return c
-}
-
-// Close releases the store.
-func (a *App) Close() error { return a.DB.Close() }
 
 // Serve serves the handler on srv and runs the daily scan beside it until
 // ctx ends or a shutdown signal arrives; then both stop and Serve returns

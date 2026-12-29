@@ -17,7 +17,7 @@
     <span>{{.MaxCalls}} budget calls, {{.MaxRepos}} {{if eq .MaxRepos 1}}repository{{else}}repositories{{end}} and {{.MaxUSD}} per team and day</span>
 {{- with .Account}}{{with .User}}
     <span><b>{{.}}</b></span>{{end}}
-    <form class="signout" method="post" action="{{.LogoutPath}}"><button>Sign out</button></form>{{end}}
+    <form class="logout" method="post" action="{{.LogoutPath}}"><button>Logout</button></form>{{end}}
   </div>
 </header>
 <main>
@@ -30,7 +30,7 @@
 </body>
 </html>{{end}}
 
-{{- define "notice"}}<!doctype html>
+{{- define "barehead"}}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -46,8 +46,24 @@
 </header>
 <main class="notice">
 <h1>{{.Title}}</h1>
-<p>{{.Text}}</p>
-{{if .LinkHref}}<p><a href="{{.LinkHref}}">{{.LinkLabel}}</a></p>
+{{end}}
+
+{{- define "notice"}}{{template "barehead" .}}<p>{{.Text}}</p>
+</main>
+</body>
+</html>{{end}}
+
+{{- define "login"}}{{template "barehead" .}}{{with .Error}}<p class="error" role="alert">{{.}}</p>
+{{end}}{{if .OIDCPath}}<p><a class="btn primary" href="{{.OIDCPath}}">Log in</a></p>
+<details{{if .TokenError}} open{{end}}>
+<summary>Use the admin token instead</summary>
+{{end}}<form class="token" method="post" action="{{.TokenPath}}">
+  <label for="token">Admin token</label>
+  <input id="token" type="password" name="token" autocomplete="current-password" required{{if or (not .OIDCPath) .TokenError}} autofocus{{end}}>
+  <button class="btn{{if not .OIDCPath}} primary{{end}}">Log in with token</button>
+  <p class="hint"><code>BACKEND_ADMIN_TOKEN</code> from the server's environment.</p>
+</form>
+{{if .OIDCPath}}</details>
 {{end}}</main>
 </body>
 </html>{{end}}

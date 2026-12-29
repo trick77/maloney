@@ -46,6 +46,12 @@ Each candidate gets exactly one `verdict`:
   - assumptions about code that is not shown;
   - test code and example code.
 
+Before rating `critical`, answer three questions from the shown code. They sharpen conditions 1 and 2; one that fails makes the candidate `not_critical`, however grave its kind of flaw usually is:
+
+1. Does a victim have to help? Fails when it works only after someone else opens a link or page the attacker prepared, as with reflected XSS or script taken from the page URL (`limited_impact`). Passes when the attacker's script is stored and runs for whoever uses the page anyway.
+2. Does the attacker get the result, or a lasting effect? Fails when only a fragment of an outgoing request's answer comes back (a title, a status, the time it took), when a weak hash or cipher matters only once the protected data has leaked some other way (`limited_impact`), and when no shown endpoint returns data or changes state through a loose setting (`path_not_shown`). Passes when the response body, a file, records or credentials come back to the attacker, code runs, or data changes. What an internal host might answer or do is an assumption, not a result.
+3. Must the attacker already hold a right that others do not? Fails with an admin or operator role, a copy of the database or access to the server (`needs_privileged_access`). An ordinary account is no such right, nor is reading the repository a credential is checked into.
+
 When in doubt between two verdicts, take the lower one.
 
 ## Reasons
@@ -53,7 +59,7 @@ When in doubt between two verdicts, take the lower one.
 Each candidate gets exactly one `reason`, one of these ids:
 - `critical`: all four conditions hold; only with verdict `critical`, and verdict `critical` only with it.
 - `needs_privileged_access`: reaching it takes an admin, operator or other privileged account, or access to the server.
-- `limited_impact`: reachable, but the consequence is none of those in condition 2.
+- `limited_impact`: reachable, but the consequence is none of those in condition 2, or question 1 or 2 fails.
 - `path_not_shown`: part of the path between entry point and sink is not in the shown code.
 - `test_or_example`: the code is test, fixture, sample or example code.
 - `local_only`: the code or configuration is only for local development or runs.

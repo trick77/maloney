@@ -189,6 +189,21 @@ func TestSecurityPromptAdditions(t *testing.T) {
 			{"", "- `not_attacker_controlled`: only for `injection`, `path_traversal`, `ssrf`, `xss` and " +
 				"`unsafe_deserialization`: the value at the sink comes from configuration, the environment, a constant " +
 				"or the server itself, never from a source an attacker controls; verdict `dropped`.\n"},
+			{"", "Before rating `critical`, answer three questions from the shown code. They sharpen conditions 1 and 2; " +
+				"one that fails makes the candidate `not_critical`, however grave its kind of flaw usually is:\n\n" +
+				"1. Does a victim have to help? Fails when it works only after someone else opens a link or page the " +
+				"attacker prepared, as with reflected XSS or script taken from the page URL (`limited_impact`). Passes " +
+				"when the attacker's script is stored and runs for whoever uses the page anyway.\n" +
+				"2. Does the attacker get the result, or a lasting effect? Fails when only a fragment of an outgoing " +
+				"request's answer comes back (a title, a status, the time it took), when a weak hash or cipher matters " +
+				"only once the protected data has leaked some other way (`limited_impact`), and when no shown endpoint " +
+				"returns data or changes state through a loose setting (`path_not_shown`). Passes when the response body, " +
+				"a file, records or credentials come back to the attacker, code runs, or data changes. What an internal " +
+				"host might answer or do is an assumption, not a result.\n" +
+				"3. Must the attacker already hold a right that others do not? Fails with an admin or operator role, a " +
+				"copy of the database or access to the server (`needs_privileged_access`). An ordinary account is no such " +
+				"right, nor is reading the repository a credential is checked into.\n\n"},
+			{"none of those in condition 2.", "none of those in condition 2, or question 1 or 2 fails."},
 			{"", JudgeNotesRules},
 			{"", JudgeNotes},
 		}, "ed1bcf38a136ae7e2c0300a6d4712c1422ae141a8d818d3f24338e3ebe05f1a8"},

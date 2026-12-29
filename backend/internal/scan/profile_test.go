@@ -289,7 +289,7 @@ func TestRenderProfilePrompt(t *testing.T) {
 		{File: chunk.File{Path: "pom.xml", Content: "<!-- {profile_files} {profile_repo} -->\n"}},
 		{File: chunk.File{Path: "README.md", Content: "# Acme\n"}, Note: "cut: lines 1-1 of 9 shown"},
 	}
-	got := RenderProfilePrompt(prompts.SecurityProfile, "PROJ/repo @ abc", Notes{}, shown)
+	got := RenderProfilePrompt(prompts.SecurityProfile, "PROJ/repo @ abc", shown)
 	if strings.Count(got, "## File: pom.xml") != 1 || strings.Count(got, "PROJ/repo @ abc") != 1 ||
 		!strings.Contains(got, "<!-- {profile_files} {profile_repo} -->") {
 		t.Errorf("not one pass:\n%s", got)

@@ -41,29 +41,25 @@ var SecurityProfile string
 
 // Placeholders of the security scan, judge and profile templates.
 const (
-	ProfileNotesRules = "{profile_notes_rules}"
-	ProfileRepo       = "{profile_repo}"
-	ProfileNotes      = "{profile_notes}"
-	ProfileFiles      = "{profile_files}"
-	ScanNotesRules    = "{scan_notes_rules}"
-	ScanRepo          = "{scan_repo}"
-	ScanNotes         = "{scan_notes}"
-	ScanProfile       = "{scan_profile}"
-	ScanLanguages     = "{scan_languages}"
-	ScanFiles         = "{scan_files}"
-	JudgeNotesRules   = "{judge_notes_rules}"
-	JudgeNotes        = "{judge_notes}"
-	JudgeProfile      = "{judge_profile}"
-	JudgeLanguages    = "{judge_languages}"
-	JudgeCandidates   = "{judge_candidates}"
-	JudgeFiles        = "{judge_files}"
+	ProfileRepo     = "{profile_repo}"
+	ProfileFiles    = "{profile_files}"
+	ScanNotesRules  = "{scan_notes_rules}"
+	ScanRepo        = "{scan_repo}"
+	ScanNotes       = "{scan_notes}"
+	ScanProfile     = "{scan_profile}"
+	ScanLanguages   = "{scan_languages}"
+	ScanFiles       = "{scan_files}"
+	JudgeNotesRules = "{judge_notes_rules}"
+	JudgeNotes      = "{judge_notes}"
+	JudgeProfile    = "{judge_profile}"
+	JudgeLanguages  = "{judge_languages}"
+	JudgeCandidates = "{judge_candidates}"
+	JudgeFiles      = "{judge_files}"
 )
 
 var (
 	//go:embed notes.txt
 	notesRules string
-	//go:embed notes_profile.txt
-	notesProfile string
 	//go:embed notes_scan.txt
 	notesScan string
 	//go:embed notes_judge.txt
@@ -76,15 +72,16 @@ const (
 	NotesRulesHeading = "How to read the team notes"
 )
 
-// What a model is told about the team notes, one section per template: what
-// they are and are not, then what the call does with them. Instructions, so
-// they stand above the untrusted input line, the notes below it. Only a
-// repository with notes gets either: the prompts of any other stay byte for
-// byte what they are without the feature.
+// What the scan and the judge are told about the team notes: what they are
+// and are not, then what the call does with them. Instructions, so they stand
+// above the untrusted input line, the notes below it. Only a repository with
+// notes gets either: the prompts of any other stay byte for byte what they are
+// without the feature. The profile call never sees notes: its answer is stored
+// and taken over by later scans, so an echoed note would outlive the notes and
+// pass for something read in the code.
 var (
-	NotesRulesProfile = Section(NotesRulesHeading, notesRules+"\n"+notesProfile)
-	NotesRulesScan    = Section(NotesRulesHeading, notesRules+"\n"+notesScan)
-	NotesRulesJudge   = Section(NotesRulesHeading, notesRules+"\n"+notesJudge)
+	NotesRulesScan  = Section(NotesRulesHeading, notesRules+"\n"+notesScan)
+	NotesRulesJudge = Section(NotesRulesHeading, notesRules+"\n"+notesJudge)
 )
 
 var (

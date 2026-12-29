@@ -40,8 +40,8 @@ type scanRun struct {
 	// plan is the whole repo: the profile, the judge and the language notes
 	// use it whatever the scan reads.
 	plan *files.Plan
-	// notes are the team notes at the scan's commit: every call of the scan
-	// shows them, a resumed one the same.
+	// notes are the team notes at the scan's commit: every scan and judge call
+	// shows them, a resumed one the same; the profile call does not.
 	notes scan.Notes
 	// list are the plan's files the scan reads, in the plan's order; its
 	// cursor counts in it (newList, resumeList). forget is newList's.
@@ -434,7 +434,7 @@ func (w *dayWork) profile(ctx context.Context, sr *scanRun) error {
 	}
 	repoName := s.Project + "/" + s.Repo + " @ " + s.CommitID
 	res := scan.Profile(ctx, w.asker, scan.ProfileRequest{
-		Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, sr.notes, shown)})
+		Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, shown)})
 	w.worked = true
 	call := store.ProfileCall(w.callSite(s), res)
 	if ctx.Err() != nil {

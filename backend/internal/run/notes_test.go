@@ -14,9 +14,10 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// Every call of a scan shows the team notes of its commit, a resumed scan's
-// too when the branch has other notes by then. The log says how long they
-// are, never what they say.
+// Every scan and judge call shows the team notes of the scan's commit, a
+// resumed scan's too when the branch has other notes by then; the profile
+// call, whose answer is stored, shows none. The log says how long they are,
+// never what they say.
 func TestTeamNotes(t *testing.T) {
 	const old, changed = "Behind the gateway, NOTESMARK.", "Public since today."
 	e := newEnv(t, 2)
@@ -46,6 +47,12 @@ func TestTeamNotes(t *testing.T) {
 	kinds := map[string]int{}
 	for i, p := range e.model.prompts {
 		kinds[e.model.kinds[i]]++
+		if e.model.kinds[i] == scan.ProfileSchemaName {
+			if strings.Contains(p, "NOTESMARK") || strings.Contains(strings.ToLower(p), "team note") {
+				t.Error("the profile call shows the notes, or speaks of them")
+			}
+			continue
+		}
 		if !strings.Contains(p, "\n> "+old+"\n") || strings.Contains(p, changed) {
 			t.Errorf("call %d (%s) does not show the notes of the scan's commit", i, e.model.kinds[i])
 		}

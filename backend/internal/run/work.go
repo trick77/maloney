@@ -44,6 +44,9 @@ type scanRun struct {
 	// cursor counts in it (newList, resumeList). forget is newList's.
 	list   []string
 	forget []string
+	// known is the repository profile a scan about to start takes over
+	// (knownProfile), nil for none.
+	known *string
 }
 
 func (sr *scanRun) close() {
@@ -166,8 +169,8 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 }
 
 // work scans the running scan from its cursor while calls and money remain:
-// the profile first, before its first chunk with something to show, then
-// chunk by chunk. At the last chunk, or once Scan.MaxChunksPerRepo chunks were
+// the profile first, unless it took one over (knownProfile), before its first
+// chunk with something to show, then chunk by chunk. At the last chunk, or once Scan.MaxChunksPerRepo chunks were
 // answered (store.EndChunkLimit), it completes the scan, judged and reported
 // whatever the day spent; when the
 // calls or the day's money run out first (spent), it judges what was found
@@ -330,11 +333,28 @@ func storedProfile(s *store.Scan) string {
 	if s.RepoProfile == nil {
 		return ""
 	}
-	p, ok := scan.ParseProfile(*s.RepoProfile)
+	return profileText(*s.RepoProfile)
+}
+
+// profileText is a stored profile as prompt text, "" for an empty one.
+func profileText(profile string) string {
+	p, ok := scan.ParseProfile(profile)
 	if !ok {
 		return ""
 	}
 	return scan.RenderProfile(p)
+}
+
+// knownProfile is the repo's profile as its scans know it (store.LastProfile),
+// nil when none says anything or it is due again (cutoff): how a repository
+// protects itself changes rarely, and the profile's call would take one from
+// the day of a scan that may need no more than one.
+func (w *dayWork) knownProfile(ctx context.Context, repo gitrepo.Repo) (*string, error) {
+	profile, at, err := store.LastProfile(ctx, w.r.d.DB, repo.Team, repo.Project, repo.Slug)
+	if err != nil || !at.After(w.r.cutoff()) || profileText(profile) == "" {
+		return nil, err
+	}
+	return &profile, nil
 }
 
 func chunkPaths(fs []chunk.File) []string {

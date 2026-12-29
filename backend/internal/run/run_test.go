@@ -166,7 +166,9 @@ func TestHeadMovedScanFinishes(t *testing.T) {
 }
 
 // The clone lost the running scan's commit and the branch moved on: the
-// scan cannot go on and is replaced by one at the new head.
+// scan cannot go on and is replaced by one at the new head. That one reads
+// the file the old scan had read too: only a scan that completes says whether
+// its finding is still there.
 func TestCloneGoneHeadMoved(t *testing.T) {
 	e := newEnv(t, 2)
 	r := e.addRepo("PRJ", "a", goFiles(2))
@@ -595,7 +597,7 @@ func TestRotationUsesBitbucketSpelling(t *testing.T) {
 	}
 	e.commit(aaa, "f02.go", vulnFile("f02"))
 	e.commit(api, "f02.go", vulnFile("f02"))
-	e.scan.MaxCallsPerDay = 2
+	e.scan.MaxCallsPerDay = 1
 
 	e.runDay(e.runner(), tm, day2)
 	scans = e.scans("t1")

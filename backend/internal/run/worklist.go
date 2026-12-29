@@ -79,7 +79,7 @@ func (r *Runner) cutoff() time.Time {
 func (sr *scanRun) newScan(branch, commit string, fixed []store.Finding) store.NewScan {
 	return store.NewScan{TeamSlug: sr.repo.Team, Project: sr.repo.Project, Repo: sr.repo.Slug, Branch: branch,
 		CommitID: commit, OrderHash: files.HashPaths(sr.list), FilesTotal: len(sr.list),
-		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Fixed: idsOf(fixed)}
+		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Profile: sr.known, Fixed: idsOf(fixed)}
 }
 
 // nothingNew reports whether a scan of the repo at head has nothing to read,

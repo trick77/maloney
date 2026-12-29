@@ -310,7 +310,7 @@ func TestMissed(t *testing.T) {
 
 // A scan that replaces one whose commit is gone checks its own commit.
 func TestReplacingScanResolves(t *testing.T) {
-	e := newEnv(t, 3) // the profile and two chunks
+	e := newEnv(t, 3) // one chunk short of day two's files
 	repo := e.addRepo("PRJ", "a", goFiles(1))
 	tm := team("t1", whole("PRJ"))
 	e.runDay(e.runner(), tm, day1)
@@ -319,7 +319,7 @@ func TestReplacingScanResolves(t *testing.T) {
 		t.Fatalf("scan 1 = %+v, want completed", first)
 	}
 
-	// Day 2's scan sees the line still there and is left running.
+	// Day 2's scan starts with the line still there and is left running.
 	for name, body := range goFiles(5) {
 		if name != "f01.go" {
 			e.commit(repo, name, body)

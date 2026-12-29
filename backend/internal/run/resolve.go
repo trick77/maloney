@@ -30,6 +30,12 @@ func (w *dayWork) openNew(ctx context.Context, repo gitrepo.Repo, commit string)
 		return nil, nil, err
 	}
 	sr.list, sr.forget = newList(sr.plan, sr.tree, known, w.r.cutoff())
+	if len(sr.list) > 0 {
+		if sr.known, err = w.knownProfile(ctx, repo); err != nil {
+			sr.close()
+			return nil, nil, err
+		}
+	}
 	fixed, err := fixedAt(ctx, chunk.SourceReader(sr.tree), open)
 	if err != nil {
 		sr.close()

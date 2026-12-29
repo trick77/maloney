@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
 
@@ -37,6 +38,9 @@ type NewScan struct {
 	// scan's files are the ones without a row and the ones it recorded itself,
 	// whatever happens in between.
 	Forget []string
+	// Profile is the repository profile taken over from an earlier scan
+	// (LastProfile), nil for a scan that asks for its own.
+	Profile *string
 	// Fixed are the repo's open findings (OpenFindings) CommitID no longer
 	// holds: resolved by the scan in the transaction that starts it, so a
 	// crash leaves no scan whose commit was never checked.
@@ -107,10 +111,10 @@ func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, rea
 	at := formatTime(now)
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
-		       files_total, files_unchanged, started_at, updated_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		       files_total, files_unchanged, repo_profile, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, s.FilesUnchanged,
-		at, at, finished)
+		s.Profile, at, at, finished)
 	if err != nil {
 		return 0, fmt.Errorf("insert scan: %w", err)
 	}
@@ -404,6 +408,30 @@ func RunningScan(ctx context.Context, q Querier, team string) (*Scan, error) {
 func LastScan(ctx context.Context, q Querier, team, project, repo string) (*Scan, error) {
 	return oneScan(ctx, q, scanSelect+` WHERE team_slug = ? AND project_key = ? AND repo_slug = ?
 		ORDER BY id DESC LIMIT 1`, team, project, repo)
+}
+
+// LastProfile is the repository profile of the repo's newest completed scan
+// that asked the model for it, with when that scan started; "" for none. A
+// scan that took its profile over is passed by: the profile would otherwise
+// get younger with every scan and never be asked for again.
+func LastProfile(ctx context.Context, q Querier, team, project, repo string) (string, time.Time, error) {
+	var profile, started string
+	err := q.QueryRowContext(ctx, `
+		SELECT s.repo_profile, s.started_at FROM scans s
+		WHERE s.team_slug = ? AND s.project_key = ? AND s.repo_slug = ? AND s.status = ? AND s.repo_profile IS NOT NULL
+		  AND EXISTS (SELECT 1 FROM calls c
+		              WHERE c.scan_id = s.id AND c.team_slug = s.team_slug AND c.project_key = s.project_key
+		                AND c.repo_slug = s.repo_slug AND c.kind = ? AND c.outcome = ?)
+		ORDER BY s.id DESC LIMIT 1`,
+		team, project, repo, ScanCompleted, CallProfile, llm.OutcomeOK.String()).Scan(&profile, &started)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("last profile: %w", err)
+	}
+	at, err := parseTime("started_at", started)
+	return profile, at, err
 }
 
 // RotationOrder sorts the candidate repos (the team's repos the caller

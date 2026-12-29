@@ -188,6 +188,62 @@ func TestRescanAfterDays(t *testing.T) {
 	}
 }
 
+// The profile is asked for once and taken over, by a scan after a scan that
+// took it over too, until it is due again.
+func TestProfileTakenOver(t *testing.T) {
+	e := newEnv(t, 20)
+	e.scan.RescanAfterDays = 30
+	repo := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	first := e.lastScan("t1", "PRJ", "a")
+	if first.RepoProfile == nil {
+		t.Fatalf("scan 1 = %+v, want its profile stored", first)
+	}
+	change := func(n int, day string) *store.Scan {
+		t.Helper()
+		e.clock.Advance(14 * 24 * time.Hour)
+		e.commit(repo, "f01.go", vulnFile("f01")+fmt.Sprintf("// change %d\n", n))
+		if got := e.filesOn(tm, day); !slices.Equal(got, []string{"f01.go"}) {
+			t.Fatalf("%s read %q, want f01.go", day, got)
+		}
+		return e.lastScan("t1", "PRJ", "a")
+	}
+	for n, day := range []string{day2, day3} {
+		s := change(n+1, day)
+		if s.RepoProfile == nil || *s.RepoProfile != *first.RepoProfile || e.model.calls(scan.ProfileSchemaName) != 1 ||
+			e.budgetUsed("t1", day) != 1 {
+			t.Errorf("%s: scan = %+v after %d profile calls, want scan 1's profile and one call", day, s,
+				e.model.calls(scan.ProfileSchemaName))
+		}
+	}
+	// 42 days after scan 1, 14 after the one before.
+	if change(3, day4); e.model.calls(scan.ProfileSchemaName) != 2 {
+		t.Errorf("profile calls = %d, want a second after 30 days", e.model.calls(scan.ProfileSchemaName))
+	}
+}
+
+// A profile given up on is stored empty and tells the next scan nothing: it
+// asks again.
+func TestEmptyProfileNotTakenOver(t *testing.T) {
+	e := newEnv(t, 20)
+	repo := e.addRepo("PRJ", "a", goFiles(1))
+	e.model.failProfiles = MaxFailures
+	tm := team("t1", whole("PRJ"))
+	for _, day := range []string{day1, day2, day3, day4} {
+		e.runDay(e.runner(), tm, day)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted || storedProfile(s) != "" {
+		t.Fatalf("scan = %+v, want completed with the empty profile", s)
+	}
+	e.commit(repo, "f01.go", vulnFile("f01")+"// changed\n")
+	e.runDay(e.runner(), tm, "2026-12-18")
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanCompleted || storedProfile(s) == "" ||
+		e.model.calls(scan.ProfileSchemaName) != MaxFailures+1 {
+		t.Errorf("scan = %+v after %d profile calls, want its own profile", s, e.model.calls(scan.ProfileSchemaName))
+	}
+}
+
 // A new head that changed no file to read costs a clone once and no call: its
 // scan completes empty, resolves nothing, and takes no repo of the day from
 // another.

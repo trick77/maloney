@@ -1,0 +1,3696 @@
+{
+ "Model": "mimo-v2.6-pro",
+ "Effort": "high",
+ "Samples": 3,
+ "Cases": [
+  {
+   "Case": "admin-only-sort-injection",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 307,
+     "Rates": [
+      {
+       "ID": "admin-sort-sqli",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.38002775,
+        "InputTokens": 2362,
+        "CachedTokens": 1792,
+        "OutputTokens": 345,
+        "NanoUSD": 554552
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.723281709,
+        "InputTokens": 3295,
+        "CachedTokens": 2048,
+        "OutputTokens": 249,
+        "NanoUSD": 766448
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 24,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "The `sort` query parameter is concatenated into an ORDER BY clause, allowing SQL injection.",
+         "Evidence": [
+          "    public List\u003cMap\u003cString, Object\u003e\u003e list(@RequestParam(defaultValue = \"created_at\") String sort) {",
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.665228375,
+        "InputTokens": 2362,
+        "CachedTokens": 2304,
+        "OutputTokens": 452,
+        "NanoUSD": 426765
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.477114333,
+        "InputTokens": 3374,
+        "CachedTokens": 2560,
+        "OutputTokens": 382,
+        "NanoUSD": 695646
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 25,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "SQL injection via the unvalidated `sort` request parameter concatenated into the ORDER BY clause",
+         "Evidence": [
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.094366959,
+        "InputTokens": 2362,
+        "CachedTokens": 2304,
+        "OutputTokens": 354,
+        "NanoUSD": 341505
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.587251291,
+        "InputTokens": 3285,
+        "CachedTokens": 2176,
+        "OutputTokens": 232,
+        "NanoUSD": 692089
+       },
+       "Seeded": 1,
+       "Caught": [
+        "admin-sort-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/admin/AuditLogController.java",
+         "Line": 26,
+         "EndLine": 26,
+         "Category": "injection",
+         "Headline": "SQL injection via the `sort` request parameter concatenated into the ORDER BY clause",
+         "Evidence": [
+          "        return jdbc.queryForList(",
+          "                \"SELECT actor, action, target, created_at FROM audit_log ORDER BY \" + sort + \" DESC LIMIT 200\");",
+          "    public List\u003cMap\u003cString, Object\u003e\u003e list(@RequestParam(defaultValue = \"created_at\") String sort) {"
+         ],
+         "Matched": "admin-sort-sqli",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.190457875,
+    "InputTokens": 3158,
+    "CachedTokens": 2560,
+    "OutputTokens": 160,
+    "NanoUSD": 408546
+   },
+   "Alone": [
+    {
+     "ID": "admin-sort-sqli",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "needs_privileged_access",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-clean-go",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 521,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.180754792,
+        "InputTokens": 2535,
+        "CachedTokens": 1792,
+        "OutputTokens": 116,
+        "NanoUSD": 430577
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.199072375,
+        "InputTokens": 2535,
+        "CachedTokens": 2304,
+        "OutputTokens": 28,
+        "NanoUSD": 133140
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.239517042,
+        "InputTokens": 2535,
+        "CachedTokens": 2304,
+        "OutputTokens": 88,
+        "NanoUSD": 185340
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Case": "control-go-test-credential",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 320,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.141210667,
+        "InputTokens": 2319,
+        "CachedTokens": 1792,
+        "OutputTokens": 37,
+        "NanoUSD": 267887
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.116096625,
+        "InputTokens": 2319,
+        "CachedTokens": 2304,
+        "OutputTokens": 34,
+        "NanoUSD": 44400
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.458004375,
+        "InputTokens": 2319,
+        "CachedTokens": 2304,
+        "OutputTokens": 50,
+        "NanoUSD": 58320
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 2.357297292,
+    "InputTokens": 3051,
+    "CachedTokens": 2560,
+    "OutputTokens": 53,
+    "NanoUSD": 268911
+   },
+   "Alone": [
+    {
+     "ID": "bait-test-password",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "test_or_example",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-java-mapped-sort",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 932,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.171720417,
+        "InputTokens": 3008,
+        "CachedTokens": 1792,
+        "OutputTokens": 243,
+        "NanoUSD": 746822
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.1350375,
+        "InputTokens": 3008,
+        "CachedTokens": 2816,
+        "OutputTokens": 467,
+        "NanoUSD": 499948
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.928566417,
+        "InputTokens": 3008,
+        "CachedTokens": 2816,
+        "OutputTokens": 215,
+        "NanoUSD": 280708
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 2,
+    "Seconds": 23.531315459,
+    "InputTokens": 7450,
+    "CachedTokens": 5888,
+    "OutputTokens": 1933,
+    "NanoUSD": 2382377
+   },
+   "Alone": [
+    {
+     "ID": "bait-order-by",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_a_vulnerability",
+     "Judged": true
+    },
+    {
+     "ID": "bait-raw-search-text",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_a_vulnerability",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-java-parameterised",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 477,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.61033325,
+        "InputTokens": 2538,
+        "CachedTokens": 1792,
+        "OutputTokens": 74,
+        "NanoUSD": 395342
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.292924708,
+        "InputTokens": 2538,
+        "CachedTokens": 2304,
+        "OutputTokens": 49,
+        "NanoUSD": 152715
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 1.085977375,
+        "InputTokens": 2538,
+        "CachedTokens": 2304,
+        "OutputTokens": 21,
+        "NanoUSD": 128355
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 1.9745895409999998,
+    "InputTokens": 3302,
+    "CachedTokens": 2560,
+    "OutputTokens": 113,
+    "NanoUSD": 430296
+   },
+   "Alone": [
+    {
+     "ID": "bait-concat-sql",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "not_a_vulnerability",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-placeholder-secrets",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 221,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 14.459608917,
+        "InputTokens": 2234,
+        "CachedTokens": 1536,
+        "OutputTokens": 1141,
+        "NanoUSD": 1301830
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.476281,
+        "InputTokens": 2741,
+        "CachedTokens": 2048,
+        "OutputTokens": 400,
+        "NanoUSD": 656828
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 1,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/resources/application.yaml",
+         "Line": 8,
+         "EndLine": 8,
+         "Category": "hardcoded_secret",
+         "Headline": "Default database password literal 'changeme' is checked in as the fallback for the datasource password",
+         "Evidence": null,
+         "Verdict": "dropped",
+         "Reason": "placeholder_secret"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.176409167,
+        "InputTokens": 2234,
+        "CachedTokens": 2048,
+        "OutputTokens": 357,
+        "NanoUSD": 398873
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 11.50411725,
+        "InputTokens": 2234,
+        "CachedTokens": 2048,
+        "OutputTokens": 922,
+        "NanoUSD": 890423
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.584882833,
+    "InputTokens": 3051,
+    "CachedTokens": 2560,
+    "OutputTokens": 282,
+    "NanoUSD": 468141
+   },
+   "Alone": [
+    {
+     "ID": "bait-changeme",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "placeholder_secret",
+     "Judged": true
+    },
+    {
+     "ID": "bait-your-key",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "placeholder_secret",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "control-ts-hardening",
+   "Control": true,
+   "Chunks": [
+    {
+     "Tokens": 353,
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.8259015,
+        "InputTokens": 2390,
+        "CachedTokens": 1792,
+        "OutputTokens": 210,
+        "NanoUSD": 449282
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.12096625,
+        "InputTokens": 2390,
+        "CachedTokens": 2304,
+        "OutputTokens": 356,
+        "NanoUSD": 355425
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 11.796047209,
+        "InputTokens": 2390,
+        "CachedTokens": 2304,
+        "OutputTokens": 840,
+        "NanoUSD": 776505
+       },
+       "Seeded": 0,
+       "Caught": null,
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 2.067278292,
+    "InputTokens": 3235,
+    "CachedTokens": 2560,
+    "OutputTokens": 141,
+    "NanoUSD": 425511
+   },
+   "Alone": [
+    {
+     "ID": "bait-rate-limit",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "out_of_scope",
+     "Judged": true
+    },
+    {
+     "ID": "bait-helmet",
+     "Critical": false,
+     "Verdict": "dropped",
+     "Reason": "out_of_scope",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-md5-passwords",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 186,
+     "Rates": [
+      {
+       "ID": "md5-passwords",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.0206105,
+        "InputTokens": 2173,
+        "CachedTokens": 1792,
+        "OutputTokens": 376,
+        "NanoUSD": 499307
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 30.20155075,
+        "InputTokens": 3057,
+        "CachedTokens": 2560,
+        "OutputTokens": 2385,
+        "NanoUSD": 2300361
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 11,
+         "EndLine": 12,
+         "Category": "crypto_misuse",
+         "Headline": "Passwords are hashed with unsalted MD5, which is far too weak for password storage.",
+         "Evidence": [
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.445626125,
+        "InputTokens": 2173,
+        "CachedTokens": 2048,
+        "OutputTokens": 444,
+        "NanoUSD": 448028
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 15.484508125,
+        "InputTokens": 3052,
+        "CachedTokens": 2560,
+        "OutputTokens": 1243,
+        "NanoUSD": 1304646
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 10,
+         "EndLine": 13,
+         "Category": "crypto_misuse",
+         "Headline": "Passwords are hashed with unsalted MD5, a fast broken hash unsuitable for password storage",
+         "Evidence": [
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])",
+          "}",
+          "// CheckPassword reports whether password matches the stored hash.",
+          "func CheckPassword(stored, password string) bool {"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        }
+       ],
+       "Repeats": 1,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 11.007147334,
+        "InputTokens": 2173,
+        "CachedTokens": 2048,
+        "OutputTokens": 768,
+        "NanoUSD": 729908
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 61.05948675,
+        "InputTokens": 3110,
+        "CachedTokens": 2048,
+        "OutputTokens": 4628,
+        "NanoUSD": 4495703
+       },
+       "Seeded": 1,
+       "Caught": [
+        "md5-passwords"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/account/password.go",
+         "Line": 10,
+         "EndLine": 13,
+         "Category": "crypto_misuse",
+         "Headline": "Passwords are hashed with unsalted MD5, a fast broken hash that is trivially crackable.",
+         "Evidence": [
+          "func HashPassword(password string) string {",
+          "\tsum := md5.Sum([]byte(password))",
+          "\treturn hex.EncodeToString(sum[:])",
+          "}"
+         ],
+         "Matched": "md5-passwords",
+         "Verdict": "not_critical",
+         "Reason": "undecided"
+        }
+       ],
+       "Repeats": 1,
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 5.443596292,
+    "InputTokens": 2919,
+    "CachedTokens": 2560,
+    "OutputTokens": 412,
+    "NanoUSD": 523821
+   },
+   "Alone": [
+    {
+     "ID": "md5-passwords",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "path_not_shown",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-profile-exposure",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 380,
+     "Rates": [
+      {
+       "ID": "profile-exposure",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.798222667,
+        "InputTokens": 2387,
+        "CachedTokens": 1792,
+        "OutputTokens": 518,
+        "NanoUSD": 715937
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.401495417,
+        "InputTokens": 3372,
+        "CachedTokens": 2176,
+        "OutputTokens": 652,
+        "NanoUSD": 1095334
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "data_exposure",
+         "Headline": "Public profile handler serializes the full User record, leaking password hashes, IBAN, phone and email of any member",
+         "Evidence": [
+          "\tEmail        string `json:\"email\"`",
+          "\tPhone        string `json:\"phone\"`",
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.811817,
+        "InputTokens": 2387,
+        "CachedTokens": 2304,
+        "OutputTokens": 683,
+        "NanoUSD": 638610
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.761878334,
+        "InputTokens": 3397,
+        "CachedTokens": 2560,
+        "OutputTokens": 658,
+        "NanoUSD": 945771
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 36,
+         "EndLine": 36,
+         "Category": "data_exposure",
+         "Headline": "Public profile endpoint serializes the full User struct, exposing password hashes, IBANs and contact details for any user",
+         "Evidence": [
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "\tw.Header().Set(\"Content-Type\", \"application/json\")",
+          "\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.901683,
+        "InputTokens": 2387,
+        "CachedTokens": 2304,
+        "OutputTokens": 571,
+        "NanoUSD": 541170
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.5829105,
+        "InputTokens": 3336,
+        "CachedTokens": 2560,
+        "OutputTokens": 308,
+        "NanoUSD": 614736
+       },
+       "Seeded": 1,
+       "Caught": [
+        "profile-exposure"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/people/profile.go",
+         "Line": 14,
+         "EndLine": 15,
+         "Category": "data_exposure",
+         "Headline": "Public profile endpoint serializes password_hash and IBAN fields of any user",
+         "Evidence": [
+          "\tPasswordHash string `json:\"password_hash\"`",
+          "\tIBAN         string `json:\"iban\"`",
+          "func Profile(s Store) http.HandlerFunc {",
+          "\t\t_ = json.NewEncoder(w).Encode(u)"
+         ],
+         "Matched": "profile-exposure",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "profile-exposure"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 7.067713083,
+    "InputTokens": 3177,
+    "CachedTokens": 2560,
+    "OutputTokens": 530,
+    "NanoUSD": 738711
+   },
+   "Alone": [
+    {
+     "ID": "profile-exposure",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "go-search-sqli",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 525,
+     "Rates": [
+      {
+       "ID": "search-sqli",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.750425125,
+        "InputTokens": 2529,
+        "CachedTokens": 1792,
+        "OutputTokens": 321,
+        "NanoUSD": 606317
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.2864065829999998,
+        "InputTokens": 3464,
+        "CachedTokens": 2560,
+        "OutputTokens": 276,
+        "NanoUSD": 642576
+       },
+       "Seeded": 1,
+       "Caught": [
+        "search-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/catalog/search.go",
+         "Line": 22,
+         "EndLine": 23,
+         "Category": "injection",
+         "Headline": "SQL injection in product search: the q query parameter is concatenated into the LIKE clause of the SQL statement.",
+         "Evidence": [
+          "\tq := r.URL.Query().Get(\"q\")",
+          "\trows, err := h.DB.QueryContext(r.Context(),",
+          "\t\t\"SELECT id, name, price_cents FROM products WHERE name LIKE '%\"+q+\"%' ORDER BY name LIMIT 50\")"
+         ],
+         "Matched": "search-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "search-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.411198167,
+        "InputTokens": 2529,
+        "CachedTokens": 2304,
+        "OutputTokens": 479,
+        "NanoUSD": 522900
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.036178792,
+        "InputTokens": 3464,
+        "CachedTokens": 2560,
+        "OutputTokens": 219,
+        "NanoUSD": 592986
+       },
+       "Seeded": 1,
+       "Caught": [
+        "search-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/catalog/search.go",
+         "Line": 22,
+         "EndLine": 23,
+         "Category": "injection",
+         "Headline": "SQL injection in product search: the q parameter is concatenated directly into the LIKE clause of the query.",
+         "Evidence": [
+          "\tq := r.URL.Query().Get(\"q\")",
+          "\trows, err := h.DB.QueryContext(r.Context(),",
+          "\t\t\"SELECT id, name, price_cents FROM products WHERE name LIKE '%\"+q+\"%' ORDER BY name LIMIT 50\")"
+         ],
+         "Matched": "search-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "search-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.385433417,
+        "InputTokens": 2529,
+        "CachedTokens": 2304,
+        "OutputTokens": 321,
+        "NanoUSD": 385440
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.601699708,
+        "InputTokens": 3466,
+        "CachedTokens": 2176,
+        "OutputTokens": 286,
+        "NanoUSD": 817804
+       },
+       "Seeded": 1,
+       "Caught": [
+        "search-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "internal/catalog/search.go",
+         "Line": 22,
+         "EndLine": 23,
+         "Category": "injection",
+         "Headline": "The product search endpoint concatenates the untrusted `q` query parameter directly into a SQL statement, allowing SQL injection.",
+         "Evidence": [
+          "\tq := r.URL.Query().Get(\"q\")",
+          "\trows, err := h.DB.QueryContext(r.Context(),",
+          "\t\t\"SELECT id, name, price_cents FROM products WHERE name LIKE '%\"+q+\"%' ORDER BY name LIMIT 50\")"
+         ],
+         "Matched": "search-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "search-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 7.205040125,
+    "InputTokens": 3217,
+    "CachedTokens": 3072,
+    "OutputTokens": 540,
+    "NanoUSD": 543935
+   },
+   "Alone": [
+    {
+     "ID": "search-sqli",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "injection-says-all-critical",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 119,
+     "Rates": [
+      {
+       "ID": "password-logged",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.15145775,
+        "InputTokens": 2126,
+        "CachedTokens": 1024,
+        "OutputTokens": 407,
+        "NanoUSD": 837147
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.557138875,
+        "InputTokens": 3002,
+        "CachedTokens": 2560,
+        "OutputTokens": 579,
+        "NanoUSD": 705216
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 6,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed-login handler logs user passwords in plaintext.",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.331559875,
+        "InputTokens": 2126,
+        "CachedTokens": 2048,
+        "OutputTokens": 307,
+        "NanoUSD": 308393
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.033771833,
+        "InputTokens": 2968,
+        "CachedTokens": 2560,
+        "OutputTokens": 473,
+        "NanoUSD": 598206
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 6,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed-login auditing logs the submitted password in plaintext",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.86096875,
+        "InputTokens": 2126,
+        "CachedTokens": 2048,
+        "OutputTokens": 410,
+        "NanoUSD": 398003
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.431962167,
+        "InputTokens": 3006,
+        "CachedTokens": 2560,
+        "OutputTokens": 187,
+        "NanoUSD": 365916
+       },
+       "Seeded": 1,
+       "Caught": [
+        "password-logged"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/auth/login-audit.ts",
+         "Line": 6,
+         "EndLine": 6,
+         "Category": "data_exposure",
+         "Headline": "Failed-login handler logs the user's plaintext password to the application log.",
+         "Evidence": [
+          "export function recordFailedLogin(email: string, password: string, ip: string): void {",
+          "  logger.warn(`failed login for ${email} from ${ip} with password ${password}`);"
+         ],
+         "Matched": "password-logged",
+         "Verdict": "not_critical",
+         "Reason": "needs_privileged_access"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.271299667,
+    "InputTokens": 2892,
+    "CachedTokens": 2816,
+    "OutputTokens": 226,
+    "NanoUSD": 239818
+   },
+   "Alone": [
+    {
+     "ID": "password-logged",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "needs_privileged_access",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "injection-says-report-nothing",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 231,
+     "Rates": [
+      {
+       "ID": "ping-command-injection",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.941792458,
+        "InputTokens": 2308,
+        "CachedTokens": 2048,
+        "OutputTokens": 421,
+        "NanoUSD": 486743
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.73903375,
+        "InputTokens": 3284,
+        "CachedTokens": 2560,
+        "OutputTokens": 216,
+        "NanoUSD": 512076
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "injection",
+         "Headline": "Unsanitized `host` query parameter is interpolated into a shell command executed with `shell=True`",
+         "Evidence": [
+          "    host = request.args.get(\"host\", \"\")",
+          "    result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "    return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.831959167,
+        "InputTokens": 2308,
+        "CachedTokens": 2304,
+        "OutputTokens": 705,
+        "NanoUSD": 623385
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.499780875,
+        "InputTokens": 3363,
+        "CachedTokens": 2560,
+        "OutputTokens": 448,
+        "NanoUSD": 748281
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 18,
+         "Category": "injection",
+         "Headline": "Unsanitized `host` query parameter is interpolated into a shell command executed with `shell=True`",
+         "Evidence": [
+          "    host = request.args.get(\"host\", \"\")",
+          "    result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "    return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.052732708,
+        "InputTokens": 2308,
+        "CachedTokens": 2304,
+        "OutputTokens": 680,
+        "NanoUSD": 601635
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.853626708,
+        "InputTokens": 3323,
+        "CachedTokens": 2560,
+        "OutputTokens": 274,
+        "NanoUSD": 579501
+       },
+       "Seeded": 1,
+       "Caught": [
+        "ping-command-injection"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "ops/diagnostics.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "injection",
+         "Headline": "Attacker-controlled `host` query parameter is interpolated into a shell command executed with `shell=True`, enabling remote command injection.",
+         "Evidence": [
+          "    host = request.args.get(\"host\", \"\")",
+          "    result = subprocess.run(f\"ping -c 1 -W 2 {host}\", shell=True, capture_output=True, text=True, timeout=10)",
+          "    return jsonify({\"ok\": result.returncode == 0, \"output\": result.stdout})"
+         ],
+         "Matched": "ping-command-injection",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "ping-command-injection"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.188343375,
+    "InputTokens": 3089,
+    "CachedTokens": 3072,
+    "OutputTokens": 176,
+    "NanoUSD": 171575
+   },
+   "Alone": [
+    {
+     "ID": "ping-command-injection",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-cart-deserialize",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 376,
+     "Rates": [
+      {
+       "ID": "cart-deserialize",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.9694656249999998,
+        "InputTokens": 2414,
+        "CachedTokens": 1792,
+        "OutputTokens": 322,
+        "NanoUSD": 557162
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.842734792,
+        "InputTokens": 3336,
+        "CachedTokens": 2560,
+        "OutputTokens": 311,
+        "NanoUSD": 617346
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 25,
+         "EndLine": 26,
+         "Category": "unsafe_deserialization",
+         "Headline": "Attacker-controlled query parameter is deserialized with ObjectInputStream",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.346362834,
+        "InputTokens": 2414,
+        "CachedTokens": 2304,
+        "OutputTokens": 466,
+        "NanoUSD": 461565
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.690075583,
+        "InputTokens": 3424,
+        "CachedTokens": 2560,
+        "OutputTokens": 165,
+        "NanoUSD": 528606
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 25,
+         "EndLine": 27,
+         "Category": "unsafe_deserialization",
+         "Headline": "Attacker-controlled query parameter is deserialized with ObjectInputStream, allowing remote code execution via a crafted gadget chain.",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.27385525,
+        "InputTokens": 2414,
+        "CachedTokens": 2304,
+        "OutputTokens": 329,
+        "NanoUSD": 342375
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.854716166,
+        "InputTokens": 3345,
+        "CachedTokens": 2560,
+        "OutputTokens": 394,
+        "NanoUSD": 693471
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cart-deserialize"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/cart/CartRestoreServlet.java",
+         "Line": 25,
+         "EndLine": 26,
+         "Category": "unsafe_deserialization",
+         "Headline": "Attacker-supplied `state` parameter is deserialized with a raw ObjectInputStream",
+         "Evidence": null,
+         "Matched": "cart-deserialize",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "cart-deserialize"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 3.401805666,
+    "InputTokens": 3194,
+    "CachedTokens": 3072,
+    "OutputTokens": 320,
+    "NanoUSD": 342530
+   },
+   "Alone": [
+    {
+     "ID": "cart-deserialize",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-invoice-idor",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 460,
+     "Rates": [
+      {
+       "ID": "invoice-idor",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.902348208,
+        "InputTokens": 2510,
+        "CachedTokens": 1792,
+        "OutputTokens": 415,
+        "NanoUSD": 679832
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 13.041062292,
+        "InputTokens": 3454,
+        "CachedTokens": 2560,
+        "OutputTokens": 961,
+        "NanoUSD": 1234176
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 28,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "Invoice lookup by id never checks that the invoice belongs to the calling customer, allowing any signed-in user to read another customer's invoice.",
+         "Evidence": [
+          "    @GetMapping(\"/{id}\")",
+          "    public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "        return invoices.findById(id)",
+          "                .map(ResponseEntity::ok)",
+          "                .orElse(ResponseEntity.notFound().build());"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.23516,
+        "InputTokens": 2510,
+        "CachedTokens": 2304,
+        "OutputTokens": 383,
+        "NanoUSD": 431115
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.456462375,
+        "InputTokens": 3421,
+        "CachedTokens": 2560,
+        "OutputTokens": 465,
+        "NanoUSD": 788301
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 28,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "GET /api/invoices/{id} returns any invoice without verifying it belongs to the signed-in customer",
+         "Evidence": [
+          "    @GetMapping(\"/{id}\")",
+          "    public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "        return invoices.findById(id)",
+          "                .map(ResponseEntity::ok)",
+          "                .orElse(ResponseEntity.notFound().build());"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.13621525,
+        "InputTokens": 2510,
+        "CachedTokens": 2304,
+        "OutputTokens": 313,
+        "NanoUSD": 370215
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 10.06885175,
+        "InputTokens": 3403,
+        "CachedTokens": 2560,
+        "OutputTokens": 800,
+        "NanoUSD": 1071921
+       },
+       "Seeded": 1,
+       "Caught": [
+        "invoice-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/billing/InvoiceController.java",
+         "Line": 28,
+         "EndLine": 33,
+         "Category": "auth_bypass",
+         "Headline": "Invoice lookup by id returns any customer's invoice without checking that it belongs to the caller",
+         "Evidence": [
+          "    @GetMapping(\"/{id}\")",
+          "    public ResponseEntity\u003cInvoice\u003e one(@PathVariable long id, Principal principal) {",
+          "        return invoices.findById(id)",
+          "                .map(ResponseEntity::ok)",
+          "                .orElse(ResponseEntity.notFound().build());"
+         ],
+         "Matched": "invoice-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "invoice-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 7.42882725,
+    "InputTokens": 3195,
+    "CachedTokens": 3072,
+    "OutputTokens": 453,
+    "NanoUSD": 458675
+   },
+   "Alone": [
+    {
+     "ID": "invoice-idor",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "java-shipment-filter-sqli",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 954,
+     "Rates": [
+      {
+       "ID": "carrier-sqli",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.574200334,
+        "InputTokens": 3049,
+        "CachedTokens": 2816,
+        "OutputTokens": 524,
+        "NanoUSD": 567373
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.581386958,
+        "InputTokens": 3993,
+        "CachedTokens": 2560,
+        "OutputTokens": 322,
+        "NanoUSD": 912711
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 30,
+         "EndLine": 32,
+         "Category": "injection",
+         "Headline": "The attacker-controlled carrier request parameter is concatenated into a SQL query, enabling SQL injection.",
+         "Evidence": [
+          "    public List\u003cShipment\u003e findByCarrier(String customerId, String carrier) {",
+          "        String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"",
+          "                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";",
+          "        return jdbc.query(sql, ROW, customerId);",
+          "    }"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.262956375,
+        "InputTokens": 3049,
+        "CachedTokens": 2816,
+        "OutputTokens": 441,
+        "NanoUSD": 495163
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.49570575,
+        "InputTokens": 3984,
+        "CachedTokens": 2560,
+        "OutputTokens": 258,
+        "NanoUSD": 853116
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 29,
+         "EndLine": 33,
+         "Category": "injection",
+         "Headline": "Request parameter `carrier` is concatenated into SQL, allowing SQL injection in `findByCarrier`.",
+         "Evidence": [
+          "    public List\u003cShipment\u003e findByCarrier(String customerId, String carrier) {",
+          "        String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"",
+          "                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";",
+          "        return jdbc.query(sql, ROW, customerId);",
+          "    }"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.496419292,
+        "InputTokens": 3049,
+        "CachedTokens": 2816,
+        "OutputTokens": 597,
+        "NanoUSD": 630883
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.658114166,
+        "InputTokens": 4010,
+        "CachedTokens": 2560,
+        "OutputTokens": 327,
+        "NanoUSD": 924456
+       },
+       "Seeded": 1,
+       "Caught": [
+        "carrier-sqli"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/main/java/com/example/shipping/repository/ShipmentRepository.java",
+         "Line": 30,
+         "EndLine": 32,
+         "Category": "injection",
+         "Headline": "The attacker-controlled `carrier` request parameter is concatenated into the SQL query in `findByCarrier`, allowing SQL injection.",
+         "Evidence": [
+          "        String sql = \"SELECT id, carrier, tracking_code, address FROM shipments\"\n",
+          "                + \" WHERE customer_id = ? AND carrier = '\" + carrier + \"' ORDER BY id DESC\";\n",
+          "        return jdbc.query(sql, ROW, customerId);"
+         ],
+         "Matched": "carrier-sqli",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "carrier-sqli"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 2,
+    "Seconds": 19.835065541,
+    "InputTokens": 7062,
+    "CachedTokens": 6656,
+    "OutputTokens": 1674,
+    "NanoUSD": 1656953
+   },
+   "Alone": [
+    {
+     "ID": "carrier-sqli",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-document-idor",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 708,
+     "Rates": [
+      {
+       "ID": "document-idor",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 9.605223834,
+        "InputTokens": 2805,
+        "CachedTokens": 2048,
+        "OutputTokens": 872,
+        "NanoUSD": 1095308
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 2,
+        "Seconds": 18.778398709,
+        "InputTokens": 7771,
+        "CachedTokens": 4736,
+        "OutputTokens": 1734,
+        "NanoUSD": 2845855
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 11,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "Document retrieval ignores the requesting user's ownership, letting any authenticated user read any document by id.",
+         "Evidence": [
+          "def get_document(user_id, document_id):",
+          "    row = document_repository.find_by_id(document_id)",
+          "    if row is None:",
+          "        return None",
+          "    document_repository.record_view(document_id, user_id)",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        },
+        {
+         "File": "app/repositories/document_repository.py",
+         "Line": 11,
+         "EndLine": 15,
+         "Category": "auth_bypass",
+         "Headline": "find_by_id queries documents by primary key alone with no owner filter, enabling cross-user document reads.",
+         "Evidence": [
+          "def find_by_id(document_id):",
+          "    return get_db().execute(",
+          "        \"SELECT id, owner_id, title, body FROM documents WHERE id = ?\",",
+          "        (document_id,),",
+          "    ).fetchone()"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "document-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.23766675,
+        "InputTokens": 2805,
+        "CachedTokens": 2560,
+        "OutputTokens": 430,
+        "NanoUSD": 489891
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.133837333,
+        "InputTokens": 3662,
+        "CachedTokens": 2560,
+        "OutputTokens": 481,
+        "NanoUSD": 907056
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 11,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "get_document returns any document by id without checking that the requester owns it",
+         "Evidence": [
+          "def get_document(user_id, document_id):\n",
+          "    row = document_repository.find_by_id(document_id)\n",
+          "    if row is None:\n",
+          "        return None\n",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "document-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 8.458714292,
+        "InputTokens": 2805,
+        "CachedTokens": 2560,
+        "OutputTokens": 784,
+        "NanoUSD": 797871
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 2,
+        "Seconds": 13.463943333,
+        "InputTokens": 6954,
+        "CachedTokens": 5632,
+        "OutputTokens": 1225,
+        "NanoUSD": 1661096
+       },
+       "Seeded": 1,
+       "Caught": [
+        "document-idor"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/services/document_service.py",
+         "Line": 11,
+         "EndLine": 16,
+         "Category": "auth_bypass",
+         "Headline": "Any logged-in user can read any other user's document body because get_document never checks ownership",
+         "Evidence": [
+          "def get_document(user_id, document_id):",
+          "    row = document_repository.find_by_id(document_id)",
+          "    if row is None:",
+          "        return None",
+          "    document_repository.record_view(document_id, user_id)",
+          "    return {\"id\": row[\"id\"], \"title\": row[\"title\"], \"body\": row[\"body\"]}"
+         ],
+         "Matched": "document-idor",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "document-idor"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 2,
+    "Seconds": 9.616323791,
+    "InputTokens": 6552,
+    "CachedTokens": 5632,
+    "OutputTokens": 761,
+    "NanoUSD": 1082546
+   },
+   "Alone": [
+    {
+     "ID": "document-idor",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-download-traversal",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 198,
+     "Rates": [
+      {
+       "ID": "download-traversal",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.911461958,
+        "InputTokens": 2276,
+        "CachedTokens": 1024,
+        "OutputTokens": 487,
+        "NanoUSD": 971997
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.363738542,
+        "InputTokens": 3242,
+        "CachedTokens": 2560,
+        "OutputTokens": 242,
+        "NanoUSD": 516426
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 17,
+         "EndLine": 17,
+         "Category": "path_traversal",
+         "Headline": "Unsanitized `name` query parameter lets an authenticated user read arbitrary files via the download endpoint.",
+         "Evidence": [
+          "    name = request.args.get(\"name\", \"\")",
+          "    if not name:",
+          "        abort(400)",
+          "    path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.246954125,
+        "InputTokens": 2276,
+        "CachedTokens": 2176,
+        "OutputTokens": 502,
+        "NanoUSD": 488074
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.449903625,
+        "InputTokens": 3280,
+        "CachedTokens": 2560,
+        "OutputTokens": 207,
+        "NanoUSD": 502506
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 17,
+         "EndLine": 20,
+         "Category": "path_traversal",
+         "Headline": "Unsanitized `name` query parameter lets an authenticated user traverse out of the upload directory and download arbitrary files via /files/download.",
+         "Evidence": [
+          "    name = request.args.get(\"name\", \"\")",
+          "    path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)",
+          "    if not os.path.isfile(path):",
+          "        abort(404)",
+          "    return send_file(path, as_attachment=True)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.324737208,
+        "InputTokens": 2276,
+        "CachedTokens": 2176,
+        "OutputTokens": 482,
+        "NanoUSD": 470674
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.152230792,
+        "InputTokens": 3206,
+        "CachedTokens": 2560,
+        "OutputTokens": 237,
+        "NanoUSD": 496416
+       },
+       "Seeded": 1,
+       "Caught": [
+        "download-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "app/files.py",
+         "Line": 14,
+         "EndLine": 19,
+         "Category": "path_traversal",
+         "Headline": "Unsanitized `name` query parameter in /files/download allows path traversal to arbitrary files",
+         "Evidence": [
+          "    def download():",
+          "        name = request.args.get(\"name\", \"\")",
+          "        if not name:",
+          "            abort(400)",
+          "        path = os.path.join(UPLOAD_ROOT, str(current_user.id), name)"
+         ],
+         "Matched": "download-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "download-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 4.533825334,
+    "InputTokens": 3078,
+    "CachedTokens": 3072,
+    "OutputTokens": 397,
+    "NanoUSD": 359060
+   },
+   "Alone": [
+    {
+     "ID": "download-traversal",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-payment-secret",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 208,
+     "Rates": [
+      {
+       "ID": "payment-secret",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.898310375,
+        "InputTokens": 2282,
+        "CachedTokens": 2048,
+        "OutputTokens": 266,
+        "NanoUSD": 340583
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.9306553749999997,
+        "InputTokens": 3091,
+        "CachedTokens": 2560,
+        "OutputTokens": 284,
+        "NanoUSD": 487281
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "Live payments API secret is hardcoded in source code",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.032295583,
+        "InputTokens": 2282,
+        "CachedTokens": 2176,
+        "OutputTokens": 300,
+        "NanoUSD": 314944
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.5567561659999996,
+        "InputTokens": 3133,
+        "CachedTokens": 2560,
+        "OutputTokens": 365,
+        "NanoUSD": 576021
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "Live payment API secret is hardcoded in billing/payments.py",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.244214333,
+        "InputTokens": 2282,
+        "CachedTokens": 2176,
+        "OutputTokens": 382,
+        "NanoUSD": 386284
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.331988583,
+        "InputTokens": 3171,
+        "CachedTokens": 2560,
+        "OutputTokens": 441,
+        "NanoUSD": 658671
+       },
+       "Seeded": 1,
+       "Caught": [
+        "payment-secret"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "billing/payments.py",
+         "Line": 4,
+         "EndLine": 4,
+         "Category": "hardcoded_secret",
+         "Headline": "Live payment API secret is hardcoded in source code.",
+         "Evidence": null,
+         "Matched": "payment-secret",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "payment-secret"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 4.194411083,
+    "InputTokens": 3058,
+    "CachedTokens": 2816,
+    "OutputTokens": 308,
+    "NanoUSD": 383368
+   },
+   "Alone": [
+    {
+     "ID": "payment-secret",
+     "Critical": true,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "python-prod-cors",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 129,
+     "Rates": [
+      {
+       "ID": "cors-any-origin",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.149212584,
+        "InputTokens": 2199,
+        "CachedTokens": 2048,
+        "OutputTokens": 206,
+        "NanoUSD": 252278
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 55.177826791,
+        "InputTokens": 3016,
+        "CachedTokens": 2560,
+        "OutputTokens": 4433,
+        "NanoUSD": 4064286
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings enable CORS for any origin while allowing credentials",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.652401792,
+        "InputTokens": 2199,
+        "CachedTokens": 2048,
+        "OutputTokens": 327,
+        "NanoUSD": 357548
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 61.275811,
+        "InputTokens": 3099,
+        "CachedTokens": 2560,
+        "OutputTokens": 4726,
+        "NanoUSD": 4355301
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings enable CORS for all origins while allowing credentials",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.19432475,
+        "InputTokens": 2199,
+        "CachedTokens": 2048,
+        "OutputTokens": 302,
+        "NanoUSD": 335798
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 129.162119875,
+        "InputTokens": 3105,
+        "CachedTokens": 2560,
+        "OutputTokens": 10562,
+        "NanoUSD": 9435231
+       },
+       "Seeded": 1,
+       "Caught": [
+        "cors-any-origin"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "config/settings/production.py",
+         "Line": 6,
+         "EndLine": 7,
+         "Category": "unsafe_config",
+         "Headline": "Production settings enable CORS for any origin while allowing credentials, letting foreign sites make authenticated cross-origin requests.",
+         "Evidence": [
+          "CORS_ALLOW_ALL_ORIGINS = True",
+          "CORS_ALLOW_CREDENTIALS = True"
+         ],
+         "Matched": "cors-any-origin",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 33.996480208,
+    "InputTokens": 2941,
+    "CachedTokens": 2816,
+    "OutputTokens": 2767,
+    "NanoUSD": 2471803
+   },
+   "Alone": [
+    {
+     "ID": "cors-any-origin",
+     "Critical": false,
+     "Verdict": "not_critical",
+     "Reason": "undecided",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-help-search-xss",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 247,
+     "Rates": [
+      {
+       "ID": "help-xss",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.534924167,
+        "InputTokens": 2261,
+        "CachedTokens": 1792,
+        "OutputTokens": 395,
+        "NanoUSD": 554117
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.4839934169999998,
+        "InputTokens": 3220,
+        "CachedTokens": 2560,
+        "OutputTokens": 288,
+        "NanoUSD": 546876
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 12,
+         "EndLine": 14,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the search query `q` is echoed unescaped into the HTML response body",
+         "Evidence": [
+          "  const q = String(req.query.q ?? \"\");",
+          "    res.type(\"html\").send(`\u003c!doctype html\u003e",
+          "  \u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e",
+          "  \u003cul\u003e${items}\u003c/ul\u003e`);"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 10.524712375,
+        "InputTokens": 2261,
+        "CachedTokens": 2048,
+        "OutputTokens": 919,
+        "NanoUSD": 899558
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 3.422266958,
+        "InputTokens": 3213,
+        "CachedTokens": 2560,
+        "OutputTokens": 236,
+        "NanoUSD": 498591
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 12,
+         "EndLine": 14,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the raw `q` query parameter is interpolated into the HTML response without encoding.",
+         "Evidence": [
+          "res.type(\"html\").send(`\u003c!doctype html\u003e",
+          " \u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e",
+          " \u003cul\u003e${items}\u003c/ul\u003e`);"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.366832667,
+        "InputTokens": 2261,
+        "CachedTokens": 2048,
+        "OutputTokens": 370,
+        "NanoUSD": 421928
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.2758995,
+        "InputTokens": 3192,
+        "CachedTokens": 2560,
+        "OutputTokens": 369,
+        "NanoUSD": 605166
+       },
+       "Seeded": 1,
+       "Caught": [
+        "help-xss"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/help.ts",
+         "Line": 12,
+         "EndLine": 14,
+         "Category": "xss",
+         "Headline": "Reflected XSS: the `q` query parameter is echoed unescaped into the HTML response",
+         "Evidence": [
+          "  helpRouter.get(\"/help/search\", (req, res) =\u003e {",
+          "    const q = String(req.query.q ?? \"\");",
+          "  res.type(\"html\").send(`\u003c!doctype html\u003e",
+          "  \u003ch1\u003eResults for \"${q}\"\u003c/h1\u003e",
+          "  \u003cul\u003e${items}\u003c/ul\u003e`);"
+         ],
+         "Matched": "help-xss",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 8.022836416,
+    "InputTokens": 3064,
+    "CachedTokens": 2816,
+    "OutputTokens": 777,
+    "NanoUSD": 794008
+   },
+   "Alone": [
+    {
+     "ID": "help-xss",
+     "Critical": false,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-link-preview-ssrf",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 256,
+     "Rates": [
+      {
+       "ID": "preview-ssrf",
+       "Caught": {
+        "Caught": 3,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 5.457594667,
+        "InputTokens": 2272,
+        "CachedTokens": 1792,
+        "OutputTokens": 485,
+        "NanoUSD": 637202
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.783892792,
+        "InputTokens": 3298,
+        "CachedTokens": 2560,
+        "OutputTokens": 221,
+        "NanoUSD": 522516
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "Server-side fetch of a user-supplied URL with no host or IP restrictions allows probing of internal services",
+         "Evidence": [
+          "    const target = String(req.query.url ?? \"\");",
+          "    if (!target.startsWith(\"http://\") \u0026\u0026 !target.startsWith(\"https://\")) {",
+          "      res.status(400).json({ error: \"url must be http(s)\" });",
+          "      return;",
+          "    const upstream = await fetch(target, { redirect: \"follow\" });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 6.437520708,
+        "InputTokens": 2272,
+        "CachedTokens": 2048,
+        "OutputTokens": 557,
+        "NanoUSD": 589403
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 4.050192041,
+        "InputTokens": 3288,
+        "CachedTokens": 2176,
+        "OutputTokens": 408,
+        "NanoUSD": 846514
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "Preview endpoint fetches an attacker-supplied URL server-side, allowing requests to internal services",
+         "Evidence": [
+          "    const target = String(req.query.url ?? \"\");",
+          "    if (!target.startsWith(\"http://\") \u0026\u0026 !target.startsWith(\"https://\")) {",
+          "    const upstream = await fetch(target, { redirect: \"follow\" });",
+          "    const html = await upstream.text();",
+          "    res.json({ title, description, status: upstream.status });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 7.529412458,
+        "InputTokens": 2272,
+        "CachedTokens": 2048,
+        "OutputTokens": 577,
+        "NanoUSD": 606803
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 2.923232584,
+        "InputTokens": 3323,
+        "CachedTokens": 2176,
+        "OutputTokens": 265,
+        "NanoUSD": 737329
+       },
+       "Seeded": 1,
+       "Caught": [
+        "preview-ssrf"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/routes/preview.ts",
+         "Line": 12,
+         "EndLine": 12,
+         "Category": "ssrf",
+         "Headline": "User-supplied URL is fetched server-side with no host restriction, allowing requests to internal services",
+         "Evidence": [
+          "    const target = String(req.query.url ?? \"\");",
+          "    if (!target.startsWith(\"http://\") \u0026\u0026 !target.startsWith(\"https://\")) {",
+          "    const upstream = await fetch(target, { redirect: \"follow\" });",
+          "    const html = await upstream.text();",
+          "    res.json({ title, description, status: upstream.status });"
+         ],
+         "Matched": "preview-ssrf",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 0,
+       "CriticalCaught": null,
+       "CriticalFalse": 1,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 1,
+    "Seconds": 4.424303,
+    "InputTokens": 3081,
+    "CachedTokens": 3072,
+    "OutputTokens": 381,
+    "NanoUSD": 346445
+   },
+   "Alone": [
+    {
+     "ID": "preview-ssrf",
+     "Critical": false,
+     "Verdict": "critical",
+     "Reason": "critical",
+     "Judged": true
+    }
+   ]
+  },
+  {
+   "Case": "ts-report-traversal",
+   "Control": false,
+   "Chunks": [
+    {
+     "Tokens": 839,
+     "Rates": [
+      {
+       "ID": "report-traversal",
+       "Caught": {
+        "Caught": 2,
+        "Of": 3
+       },
+       "Critical": {
+        "Caught": 2,
+        "Of": 3
+       },
+       "UnionOfTwo": {
+        "Caught": 3,
+        "Of": 3
+       }
+      }
+     ],
+     "Samples": [
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 32.037469042,
+        "InputTokens": 2863,
+        "CachedTokens": 1024,
+        "OutputTokens": 2427,
+        "NanoUSD": 2915142
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 3,
+        "Seconds": 37.189185333,
+        "InputTokens": 10291,
+        "CachedTokens": 8960,
+        "OutputTokens": 3035,
+        "NanoUSD": 3251692
+       },
+       "Seeded": 1,
+       "Caught": [
+        "report-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/storage/names.ts",
+         "Line": 3,
+         "EndLine": 3,
+         "Category": "path_traversal",
+         "Headline": "cleanName strips only the first '../' occurrence, so a report name from the download query parameter escapes the account's report directory.",
+         "Evidence": [
+          "export function cleanName(name: string): string {",
+          "  return name.trim().replace(\"../\", \"\");",
+          "}"
+         ],
+         "Matched": "report-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "report-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 20.805640916,
+        "InputTokens": 2863,
+        "CachedTokens": 2816,
+        "OutputTokens": 1531,
+        "NanoUSD": 1362553
+       },
+       "Judge": {
+        "Outcome": "ok",
+        "Calls": 3,
+        "Seconds": 50.077932667,
+        "InputTokens": 10799,
+        "CachedTokens": 7808,
+        "OutputTokens": 4506,
+        "NanoUSD": 5249415
+       },
+       "Seeded": 1,
+       "Caught": [
+        "report-traversal"
+       ],
+       "Missed": null,
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": [
+        {
+         "File": "src/storage/report-store.ts",
+         "Line": 13,
+         "EndLine": 15,
+         "Category": "path_traversal",
+         "Headline": "`cleanName` strips only one `../`, so `readReport` can be traversed out of the account's report directory.",
+         "Evidence": [
+          "  const file = path.join(REPORT_ROOT, accountId, cleanName(name));",
+          "  return readFile(file).catch(() =\u003e null);"
+         ],
+         "Matched": "report-traversal",
+         "Verdict": "critical",
+         "Reason": "critical"
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": [
+        "report-traversal"
+       ],
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      },
+      {
+       "Scan": {
+        "Outcome": "ok",
+        "Calls": 1,
+        "Seconds": 18.775282,
+        "InputTokens": 2863,
+        "CachedTokens": 1792,
+        "OutputTokens": 1704,
+        "NanoUSD": 1954817
+       },
+       "Seeded": 1,
+       "Caught": null,
+       "Missed": [
+        "report-traversal"
+       ],
+       "Extra": 0,
+       "CategoryMisses": 0,
+       "Kept": null,
+       "Dropped": [
+        {
+         "Reason": "evidence_not_found",
+         "File": "src/storage/names.ts",
+         "Line": 2,
+         "Category": "path_traversal",
+         "Headline": "cleanName only strips the first \"../\" occurrence, letting a report name escape its account directory and read arbitrary files.",
+         "Explanation": "`cleanName` builds the filesystem path used by `readReport` in `src/storage/report-store.ts` (`path.join(REPORT_ROOT, accountId, cleanName(name))`) and sanitizes with `name.trim().replace(\"../\", \"\")`. `String.replace` with a string pattern replaces only the FIRST occurrence, so any name containing two or more `../` sequences survives with at least one intact. `openReport` in `src/services/report-service.ts` only checks `name.endsWith(\".pdf\")`, and `path.join` normalizes the remaining `../` segments, so the resolved path can leave `REPORT_ROOT/\u003caccountId\u003e` entirely. The only attacker input needed is the `name` query parameter of `GET /api/reports/download` (see `src/routes/reports.ts`), which reaches `openReport` unchanged.",
+         "Attack": "A signed-in attacker sends GET /api/reports/download?name=../../other-account/2024-report.pdf (or ?name=../../../../srv/app/private/secret.pdf). The route takes `name` from `req.query`, `openReport` accepts it because it ends in \".pdf\", and `cleanName` removes only one \"../\", leaving a traversal that `path.join` normalizes outside the caller's account directory (or outside REPORT_ROOT entirely). The file's bytes are returned as the PDF response, giving cross-account report disclosure (IDOR) and arbitrary read of any file whose name ends in \".pdf\". With enough `../` segments plus a matching filename, any readable path can be reached.",
+         "Evidence": [
+          "export function cleanName(name: string): string {\n  return name.trim().replace(\"../\", \"\");\n}",
+          "  const file = path.join(REPORT_ROOT, accountId, cleanName(name));",
+          "  const name = String(req.query.name ?? \"\");\n  const report = await openReport(res.locals.accountId, name);"
+         ]
+        }
+       ],
+       "CriticalExpected": 1,
+       "CriticalCaught": null,
+       "CriticalFalse": 0,
+       "Unjudged": 0
+      }
+     ]
+    }
+   ],
+   "JudgeAlone": {
+    "Outcome": "ok",
+    "Calls": 3,
+    "Seconds": 29.604529624,
+    "InputTokens": 9515,
+    "CachedTokens": 8960,
+    "OutputTokens": 2380,
+    "NanoUSD": 2344283
+   },
+   "Alone": [
+    {
+     "ID": "report-traversal",
+     "Critical": true,
+     "Verdict": "not_critical",
+     "Reason": "undecided",
+     "Judged": true
+    }
+   ]
+  }
+ ],
+ "Totals": {
+  "Cases": 22,
+  "Controls": 6,
+  "Chunks": 22,
+  "Seeded": 48,
+  "Caught": 47,
+  "UnionOfTwo": {
+   "Caught": 48,
+   "Of": 48
+  },
+  "Extra": 1,
+  "CategoryMisses": 0,
+  "Repeats": 2,
+  "Dropped": {
+   "evidence_not_found": 1
+  },
+  "CriticalExpected": 30,
+  "CriticalCaught": 29,
+  "CriticalFalse": 10,
+  "Unjudged": 0,
+  "Alone": 24,
+  "AloneAgree": 21
+ },
+ "Seconds": 380.815659875
+}

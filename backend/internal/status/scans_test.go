@@ -335,7 +335,8 @@ func TestRepositoriesOfAnUnlistedProject(t *testing.T) {
 		if n := strings.Count(body, gone); n != 1 || strings.Contains(body, `<span class="nm">deleted</span>`) {
 			t.Errorf("%d repositories said to be given up, want the deleted one alone", n)
 		}
-		wantAll(t, page(t, d, "/"), repositories+`2</td>`, "<b>1</b>in no report PR")
+		wantAll(t, page(t, d, "/"), repositories+`2</td>`, "<b>1</b>in no report PR",
+			`<span class="l2">2 more in 1 repository not in the latest list</span>`)
 		body = page(t, d, "/findings?team=alpha")
 		wantAll(t, body, tileOf("Critical", "1"), tileOf("Oldest open", "2d"))
 		if n := strings.Count(body, note); n != 2 {
@@ -350,7 +351,8 @@ func TestRepositoriesOfAnUnlistedProject(t *testing.T) {
 
 	// Listed again without the repository: now it is known to be gone.
 	refs = refs[:1]
-	wantAll(t, page(t, d, "/?team=alpha"), "<b>All 1</b> repository is read in full.", "No critical finding is open.",
+	wantAll(t, page(t, d, "/?team=alpha"), "<b>All 1</b> repository is read in full.",
+		"No critical finding is open in a listed repository. <b>3</b> are open in 2 repositories that are not in their team&#39;s latest list.",
 		`<b>OPS</b> 0 repositories, 1 not in the latest list</th>`)
 	wantAll(t, page(t, d, "/"), repositories+`1</td>`)
 	wantAll(t, page(t, d, "/operations?team=alpha"), tileOf(scanned, `1<span class="of"> of 1</span>`))

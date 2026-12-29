@@ -383,10 +383,15 @@ func TestFiguresLeaveOutRepositoriesGivenUp(t *testing.T) {
 	d.Repos = func(string) []store.RepoRef { return refs }
 
 	const overview, scans, findings, operations = "/", "/?team=alpha", "/findings?team=alpha", "/operations?team=alpha"
-	const two, none, note = `<span class="bad">2 critical findings</span> are open`, "No critical finding is open.",
+	const two, none, note = `<span class="bad">2 critical findings</span> are open`,
+		"No critical finding is open in a listed repository. <b>2</b> are open in 1 repository that is not in its team&#39;s latest list.",
 		"Repository not in the team&#39;s latest list"
 	for _, path := range []string{overview, scans, findings} {
-		wantAll(t, page(t, d, path), two)
+		body := page(t, d, path)
+		wantAll(t, body, two)
+		if strings.Contains(body, "latest list") {
+			t.Errorf("%s: findings left out before there is a list", path)
+		}
 	}
 	wantAll(t, page(t, d, overview), "<b>2</b>in no report PR")
 	body := page(t, d, findings)
@@ -402,7 +407,8 @@ func TestFiguresLeaveOutRepositoriesGivenUp(t *testing.T) {
 	for _, path := range []string{overview, scans, findings} {
 		wantAll(t, page(t, d, path), none)
 	}
-	wantAll(t, page(t, d, overview), `<td data-label="Critical open"><span class="na">None</span></td>`)
+	wantAll(t, page(t, d, overview), `<td data-label="Critical open"><div><span class="na">None</span>`+
+		`<span class="l2">2 in 1 repository not in the latest list</span></div></td>`)
 	body = page(t, d, findings)
 	wantAll(t, body, tileOf("Critical", "0"), tileOf("Not critical", "1"), tileOf("Oldest open", "2d"), `Open now</span><b>1<`,
 		// found in the period, whoever holds the repository now

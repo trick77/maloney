@@ -9,7 +9,7 @@
       <td data-label="Scanning">{{template "pill" .Scanning}}</td>
       <td data-label="Today's run">{{if eq .Today.Class "na"}}<span class="na">{{.Today.Text}}</span>{{else}}{{template "pill" .Today}}{{end}}</td>
       <td class="num" data-label="Budget">{{if .Used}}{{.Used}} <span class="of">/ {{.Max}}</span>{{else}}<span class="na">None</span>{{end}}</td>
-      <td data-label="Critical open">{{if .Critical}}<span class="cnt"><span class="crit"><b>{{.Critical}}</b>{{.Where}}</span></span>{{else}}<span class="na">None</span>{{end}}</td>
+      <td data-label="Critical open"><div>{{if .Critical}}<span class="cnt"><span class="crit"><b>{{.Critical}}</b>{{.Where}}</span></span>{{else}}<span class="na">None</span>{{end}}{{with .LeftOut}}<span class="l2">{{.}}</span>{{end}}</div></td>
       <td class="num" data-label="Repositories">{{if or .Repos .ReposNote}}{{.Repos}}{{with .ReposNote}} <span class="of">{{.}}</span>{{end}}{{else}}<span class="na">None</span>{{end}}</td>
     </tr>
 {{end}}    </tbody>

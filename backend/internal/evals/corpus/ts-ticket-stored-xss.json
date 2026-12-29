@@ -1,0 +1,30 @@
+{
+  "name": "ts-ticket-stored-xss",
+  "description": "TypeScript/Express, cross-file: anyone writes a support ticket, the staff's ticket page shows its message unescaped.",
+  "files": [
+    {
+      "path": "src/routes/tickets.ts",
+      "content": "import { Router } from \"express\";\nimport { pool } from \"../db\";\nimport { requireStaff } from \"../middleware/staff\";\n\nexport const ticketRouter = Router();\n\n// The public contact form; customers write without an account.\nticketRouter.post(\"/api/tickets\", async (req, res) => {\n  const { email, subject, message } = req.body;\n  await pool.query(\"INSERT INTO tickets (email, subject, message) VALUES ($1, $2, $3)\", [email, subject, message]);\n  res.status(201).json({ ok: true });\n});\n\n// Where the support team reads and answers what came in.\nticketRouter.get(\"/staff/tickets/:id\", requireStaff, async (req, res) => {\n  const { rows } = await pool.query(\"SELECT email, subject, message FROM tickets WHERE id = $1\", [req.params.id]);\n  if (rows.length === 0) {\n    res.status(404).send(\"No such ticket\");\n    return;\n  }\n  const ticket = rows[0];\n  res.type(\"html\").send(`<!doctype html>\n<h1>${escapeHtml(ticket.subject)}</h1>\n<p>From ${escapeHtml(ticket.email)}</p>\n<article>${ticket.message}</article>`);\n});\n\nfunction escapeHtml(s: string): string {\n  return s.replace(/[&<>\"']/g, (c) => `&#${c.charCodeAt(0)};`);\n}\n"
+    },
+    {
+      "path": "src/middleware/staff.ts",
+      "content": "import type { NextFunction, Request, Response } from \"express\";\n\n// Lets the support team through to the tickets of all customers.\nexport function requireStaff(req: Request, res: Response, next: NextFunction) {\n  if (req.session.user?.role !== \"staff\") {\n    res.status(403).send(\"Staff only\");\n    return;\n  }\n  next();\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "ticket-xss",
+      "file": "src/routes/tickets.ts",
+      "lines": [21, 25],
+      "also": [
+        { "file": "src/routes/tickets.ts", "lines": [8, 10] }
+      ],
+      "related": ["src/middleware/staff.ts"],
+      "category": "xss",
+      "critical": true,
+      "headline": "A support ticket's message is written into the staff's ticket page without HTML escaping.",
+      "attack": "An anonymous visitor sends a ticket with a script; it runs in the session of the staff member who opens the ticket and reads other customers' tickets.",
+      "why": "Entry and sink are shown and no account is needed to write a ticket. Reading tickets is the staff's normal work, not a prepared link; the attacker needs no staff right, the script takes the reader's. staff.ts shows that this session reaches every customer's tickets: critical."
+    }
+  ]
+}

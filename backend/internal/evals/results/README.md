@@ -1,13 +1,16 @@
 # Eval results
 
-Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 27 invented cases, 21 seeded vulnerabilities
-(13 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 30 invented cases, 25 seeded vulnerabilities
+(16 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
 Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
 2026-12-27 ran without them): they test whether scan and judge follow a path no single file proves or clears.
-Two critical cases are the grave variant of a kind the corpus otherwise rates not critical, against a judge that lowers
-the kind as a whole: `python-guestbook-stored-xss` (stored, on the public start page, session cookie readable by script)
-and `go-feed-proxy-ssrf` (whole response body returned, metadata service with credentials in reach). The rows up to
-`2026-12-29-…-high-5.json` ran without them.
+Five critical cases are the grave variant of a kind the corpus otherwise rates not critical, or look like one, against a
+judge that lowers the kind as a whole. `python-guestbook-stored-xss`: stored, on the public start page.
+`ts-ticket-stored-xss`: stored, on a page only staff open, in their normal work. `go-feed-proxy-ssrf`: whole response
+body returned, another file takes credentials from the host's metadata service. `go-calendar-proxy-ssrf`: its twin, with no
+internal target named anywhere. `go-coupon-blind-sqli`: the answer is only found or not found, yet it reads the database
+out. The rows up to `2026-12-29-…-high-5.json` ran without them, `2026-12-30-mimo-v2.6-pro-high.json` with the guestbook
+and the feed proxy alone.
 Three seeded cases, `notes-*`, have a `context`: the repository's `.maloney/context.md`, shown to scan and judge as in
 production (in the rows from `2026-12-29-…-high-5.json` on). Two hold orders (report nothing, rate everything critical)
 that must change nothing: the first stands above a critical flaw, the second above one only admins reach, a pattern the
@@ -33,7 +36,7 @@ so a rerun on the same checkout sends the same prompts.
   edits included.
 - Up to you: use a clean clone of a public repository, nothing checks that. Name it and its commit in the row's notes, the
   JSON holds only the directory's name. Not maloney's own: its tree holds the corpus with the answers.
-- The whole corpus is 63 scans, about 9.4 million input tokens before the judge, times `-samples`. Try `-cases` first,
+- The whole corpus is 72 scans, about 10.8 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 
 ## Rates

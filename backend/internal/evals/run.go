@@ -305,7 +305,7 @@ func judge(ctx context.Context, opt Options, c Case, ch shownChunk, cands []scan
 
 // aloneCandidates is every expected entry and bait candidate of the case as a
 // judge candidate: the claim as written, the evidence the first non-blank
-// lines of its range.
+// lines of its range, the related files as a scan's finding names them.
 func aloneCandidates(c Case) ([]scan.Candidate, []Expectation) {
 	exps := slices.Concat(c.Expected, c.JudgeCandidates)
 	content := map[string][]string{}
@@ -323,6 +323,7 @@ func aloneCandidates(c Case) ([]scan.Candidate, []Expectation) {
 		cands[i] = scan.Candidate{ID: i + 1, Finding: scan.Finding{
 			File: e.File, Line: e.Lines[0], EndLine: e.Lines[1], Category: e.Category,
 			Headline: e.Headline, Explanation: e.Headline, Attack: e.Attack, Evidence: ev,
+			Related: e.Related,
 		}}
 	}
 	return cands, exps

@@ -169,7 +169,12 @@ type Finding struct {
 	// CommentFailures counts the times the forge refused its comment as a bad
 	// request (FailComment); at MaxCommentFailures it is given up.
 	CommentFailures int
-	CreatedAt       time.Time
+	// ResolvedAt is when a scan's start found a judged finding fixed,
+	// ResolvedScanID that scan; nil while it is open, and again once it is
+	// found again. Never set on a repeat: the row it repeats carries it.
+	ResolvedAt     *time.Time
+	ResolvedScanID *int64
+	CreatedAt      time.Time
 }
 
 // PR is the PR a scan reports its critical findings in. PRID is nil while

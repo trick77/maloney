@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"strings"
 )
 
 // A finding's identity is overlap: the same file and at least one shared
@@ -25,15 +26,35 @@ import (
 func EvidenceHashes(f Finding) []string {
 	out := []string{}
 	for _, e := range f.Evidence {
-		n := normalize(e)
-		if n == "" {
-			continue
+		if h := identityHash(e); h != "" {
+			out = append(out, h)
 		}
-		sum := sha256.Sum256([]byte(n))
-		out = append(out, hex.EncodeToString(sum[:]))
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// identityHash is one line's hash in EvidenceHashes, "" for a blank line.
+func identityHash(line string) string {
+	n := normalize(line)
+	if n == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(n))
+	return hex.EncodeToString(sum[:])
+}
+
+// LineHashes are the hashes of content's non-blank lines as EvidenceHashes
+// makes them: a finding whose hashes share none with its file's LineHashes
+// quotes nothing the file still holds.
+func LineHashes(content string) map[string]bool {
+	out := map[string]bool{}
+	for line := range strings.SplitSeq(content, "\n") {
+		if h := identityHash(line); h != "" {
+			out[h] = true
+		}
+	}
+	return out
 }
 
 // Overlaps reports whether two findings are one: the same file and at least

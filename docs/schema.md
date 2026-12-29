@@ -169,6 +169,8 @@ Go types:
 | `reported_at` | TEXT | yes |  |  |
 | `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `comment_failures` | INTEGER | no | `0` |  |
+| `resolved_at` | TEXT | yes |  |  |
+| `resolved_scan_id` | INTEGER | yes |  |  |
 
 Indexes:
 
@@ -459,6 +461,8 @@ erDiagram
         TEXT reported_at
         TEXT created_at
         INTEGER comment_failures
+        TEXT resolved_at
+        INTEGER resolved_scan_id
     }
     forge_errors {
         INTEGER id PK

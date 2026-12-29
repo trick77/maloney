@@ -31,6 +31,10 @@ type NewScan struct {
 	CommitID   string
 	OrderHash  string
 	FilesTotal int
+	// Fixed are the repo's open findings (OpenFindings) CommitID no longer
+	// holds: resolved by the scan in the transaction that starts it, so a
+	// crash leaves no scan whose commit was never checked.
+	Fixed []int64
 }
 
 // ErrScanRunning is InsertScan for a team that has a running scan: at most
@@ -62,7 +66,8 @@ const (
 )
 
 // InsertScan starts a running scan at cursor 0 (started_at = updated_at =
-// now) and returns its id; ErrScanRunning when the team has one running.
+// now), resolves s.Fixed and returns its id; ErrScanRunning when the team has
+// one running.
 func InsertScan(ctx context.Context, db *sql.DB, s NewScan, now time.Time) (int64, error) {
 	var id int64
 	err := inTx(ctx, db, func(tx *sql.Tx) error {
@@ -82,7 +87,11 @@ func insertRunning(ctx context.Context, tx *sql.Tx, s NewScan, now time.Time) (i
 	if running > 0 {
 		return 0, ErrScanRunning
 	}
-	return insertScanRow(ctx, tx, s, ScanRunning, nil, nil, now)
+	id, err := insertScanRow(ctx, tx, s, ScanRunning, nil, nil, now)
+	if err != nil {
+		return 0, err
+	}
+	return id, resolve(ctx, tx, id, s.Fixed, now)
 }
 
 func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, reason, finished *string, now time.Time) (int64, error) {

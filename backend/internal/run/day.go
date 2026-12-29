@@ -481,7 +481,8 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 // start tries a repo for a new scan: skipped when its default branch is
 // unchanged since its last completed scan (or since it was found too large),
 // or while it has a live report PR (a declined one reopened on the forge
-// included); else fetched, ordered and scanned.
+// included); else fetched, ordered, its open findings checked against the new
+// commit (fixedAt) and scanned.
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
 	db := r.d.DB
@@ -566,7 +567,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		w.passOver(ctx, project, slug, "fetch", err)
 		return nil
 	}
-	sr, err := w.open(ctx, repo, commit)
+	sr, fixed, err := w.openNew(ctx, repo, commit)
 	if err != nil {
 		w.recordFetch(ctx, repo, nil, st, nil)
 		if ctx.Err() != nil {
@@ -577,7 +578,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		return nil
 	}
 	id, err := store.InsertScan(ctx, db, store.NewScan{TeamSlug: w.team.Slug, Project: project, Repo: slug, Branch: branch,
-		CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files)}, r.now())
+		CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files), Fixed: idsOf(fixed)}, r.now())
 	if err != nil {
 		w.recordFetch(ctx, repo, nil, st, nil)
 		sr.close()
@@ -591,6 +592,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
 		"files", len(sr.plan.Files))
+	w.logResolved(ctx, sr.scan, fixed)
 	return w.work(ctx, sr)
 }
 

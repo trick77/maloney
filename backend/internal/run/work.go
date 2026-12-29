@@ -129,15 +129,17 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 }
 
 // replace ends the running scan, whose commit the clone no longer holds,
-// and starts one at commit, the one fetched in its place.
+// and starts one at commit, the one fetched in its place, the repo's open
+// findings checked against it (fixedAt).
 func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo, commit string) error {
 	db := w.r.d.DB
-	sr, err := w.open(ctx, repo, commit)
+	sr, fixed, err := w.openNew(ctx, repo, commit)
 	if err != nil {
 		return w.gitFailure(ctx, s, repo, "open", err)
 	}
 	id, err := store.ReplaceScan(ctx, db, s.ID, store.EndHeadMoved, store.NewScan{TeamSlug: w.team.Slug, Project: s.Project,
-		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files)}, w.r.now())
+		Repo: s.Repo, Branch: s.Branch, CommitID: commit, OrderHash: sr.plan.Hash(), FilesTotal: len(sr.plan.Files),
+		Fixed: idsOf(fixed)}, w.r.now())
 	if err != nil {
 		sr.close()
 		return err
@@ -149,6 +151,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	w.worked = true
 	w.r.log.InfoContext(ctx, "scan_replaced", "project", s.Project, "repo", s.Repo, "old_scan", s.ID, "scan", id,
 		"commit", shortSHA(commit))
+	w.logResolved(ctx, sr.scan, fixed)
 	return w.work(ctx, sr)
 }
 

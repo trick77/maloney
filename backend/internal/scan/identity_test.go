@@ -21,6 +21,23 @@ func TestEvidenceHashes(t *testing.T) {
 	}
 }
 
+// A file's lines hash as the evidence quoting them does, whatever the
+// indentation and line ending; its blank lines are none.
+func TestLineHashes(t *testing.T) {
+	got := LineHashes("func f() {\r\n\r\n\tq :=   r.Get()\r\n}\r\n")
+	if len(got) != 3 {
+		t.Errorf("hashes = %d, want 3: the blank line is none", len(got))
+	}
+	for _, h := range EvidenceHashes(Finding{Evidence: []string{"q := r.Get()", "func f() {"}}) {
+		if !got[h] {
+			t.Errorf("a quoted line's hash %s is not among the file's", h)
+		}
+	}
+	if got[EvidenceHashes(Finding{Evidence: []string{"q := r.Post()"}})[0]] {
+		t.Error("a line the file does not hold is among its hashes")
+	}
+}
+
 func TestOverlaps(t *testing.T) {
 	h := func(lines ...string) []string { return EvidenceHashes(Finding{Evidence: lines}) }
 	if !Overlaps("a.go", h("x()", "y()"), "a.go", h("y()", "z()")) {

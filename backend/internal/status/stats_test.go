@@ -132,7 +132,7 @@ func TestFindingsTab(t *testing.T) {
 		tileOf("Median time to close", "2d"), tileOf("Oldest open", "12d"), tileOf("Reopens", "1"),
 		`aria-label="Report PRs by state: merged 2, declined 1, open now 1"`,
 		`merged</span><b>2<span class="of">50 %</span></b>`, `<rect class="k2" x="50.00%" width="25.00%" height="8">`)
-	if strings.Contains(body, "crypto_misuse") {
+	if figures, _ := cutAt(t, body); strings.Contains(figures, "crypto_misuse") {
 		t.Error("a sixth category is named")
 	}
 	order := []int{}
@@ -377,7 +377,7 @@ func TestThinTeam(t *testing.T) {
 	wantAll(t, body, tileOf("Findings created", "9"), naTile("Muted", "fewer than 10 reported findings"),
 		naTile("Categories", "fewer than 10 reported findings"), naTile("Median time to close", "none closed"),
 		naTile("Oldest open", "none open"))
-	if strings.Contains(body, "ssrf") {
+	if figures, _ := cutAt(t, body); strings.Contains(figures, "ssrf") {
 		t.Error("categories ranked under the threshold")
 	}
 	body = page(t, d, "/cost")

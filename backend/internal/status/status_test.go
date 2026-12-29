@@ -151,7 +151,8 @@ func TestPRLinkOnGitHub(t *testing.T) {
 }
 
 // Nothing of a finding's text, its file, the repo profile or a team's
-// secrets reaches the page.
+// secrets reaches the page, but for the Findings tab's list: it shows the
+// texts and files, and still no profile, related name or secret.
 func TestPageLeaksNothing(t *testing.T) {
 	d := deps(t, []*config.Team{alpha()}, map[string]string{"off": "webhook_secret_env: environment variable X is empty"})
 	seedAlpha(t, &d)
@@ -164,6 +165,15 @@ func TestPageLeaksNothing(t *testing.T) {
 		{"/operations", tileOf("Repositories scanned", `1<span class="of"> of 4</span>`)},
 	} {
 		_, body := get(t, Routes(d), tab.path)
+		if tab.path == "/findings" {
+			figures, list := cutAt(t, body)
+			for _, m := range []string{markRelated, markProfile, markToken, markWebhook, markAPIKey} {
+				if strings.Contains(list, m) {
+					t.Errorf("the findings list carries %s", m)
+				}
+			}
+			body = figures
+		}
 		for _, m := range []string{markHeadline, markExplain, markAttack, markEvidence, markFile, markCategory, markJudge,
 			markProof, markRelated, markProfile, markToken, markWebhook, markAPIKey, "LEAK"} {
 			if strings.Contains(body, m) {

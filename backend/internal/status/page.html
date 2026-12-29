@@ -25,7 +25,7 @@
 {{range .Tabs}}  <a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
 {{end}}</nav>{{end}}
 
-{{- define "foot"}}<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}. Counts only: finding texts stay in the report PRs.</div>
+{{- define "foot"}}<div class="foot">Rendered {{.Rendered}}. Times in {{.Zone}}.</div>
 </main>
 </body>
 </html>{{end}}

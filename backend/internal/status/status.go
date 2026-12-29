@@ -5,9 +5,11 @@
 // and icon embedded too: no page makes a request off this host or runs a
 // script.
 //
-// It shows figures, states and references only: never a finding's text, a
-// file path, a repository profile or a secret. The view is built from an
-// allowlist of fields; *config.Team never reaches the template.
+// The Findings tab also lists the findings with their texts, files and quoted
+// lines, those not fixed yet among them; the other tabs show figures, states
+// and references only. No tab shows a repository profile or a secret, and
+// without a sign-in none shows anything. The view is built from an allowlist
+// of fields; *config.Team never reaches the template.
 package status
 
 import (
@@ -70,15 +72,21 @@ type Deps struct {
 	// LogoutPath is where the sign-out form posts.
 	LogoutPath string
 
-	// account is the request's, set by forRequest.
+	// BrowseURL is a file's page on the team's forge at commit, at line; ""
+	// or a nil func is no link.
+	BrowseURL func(t *config.Team, project, repo, path, commit string, line int) string
+
+	// account and filter are the request's, set by forRequest.
 	account *accountView
+	filter  listFilter
 }
 
-// forRequest is d for one request, its user looked up.
+// forRequest is d for one request, its user looked up and its filter read.
 func (d Deps) forRequest(r *http.Request) Deps {
 	if d.User != nil {
 		d.account = &accountView{User: d.User(r), LogoutPath: d.LogoutPath}
 	}
+	d.filter = filterOf(r.URL.Query())
 	return d
 }
 

@@ -34,7 +34,7 @@ const maxMuteReason = 500
 // MuteReply reports whether a reply's text mutes the finding, and the reason
 // it gives. A mute is either language's phrase alone, ignoring case,
 // surrounding whitespace and one trailing period, or the phrase, a colon and
-// the reason, which is the rest of the reply: cleaned (clean), trimmed, cut
+// the reason, which is the rest of the reply: cleaned (Clean), trimmed, cut
 // at maxMuteReason. Nothing fuzzier: a reply that discusses whether the
 // finding is a false positive must not mute it, and a colon with nothing
 // after it is a reply not finished.
@@ -47,7 +47,7 @@ func MuteReply(text string) (reason string, mute bool) {
 	if !isMutePhrase(phrase) {
 		return "", false
 	}
-	reason = strings.TrimSpace(clean(rest))
+	reason = strings.TrimSpace(Clean(rest))
 	if r := []rune(reason); len(r) > maxMuteReason {
 		reason = strings.TrimSpace(string(r[:maxMuteReason]))
 	}
@@ -235,21 +235,11 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 
 	masked := false
 	block := func(label string, lines []string) {
-		var out []string
-		// A key on one line and its literal on the next show it only together.
-		secret := f.HasSecret || scan.SecretLike(strings.Join(lines, "\n"))
-		for _, l := range lines {
-			if strings.TrimSpace(l) == "" {
-				continue
-			}
-			if secret || scan.SecretLike(l) {
-				l, masked = maskLine(l), true
-			}
-			out = append(out, clean(l))
-		}
+		out, hid := QuotedLines(lines, f.HasSecret)
 		if len(out) == 0 {
 			return
 		}
+		masked = masked || hid
 		body := strings.Join(out, "\n")
 		fence := strings.Repeat("`", max(3, longestRun(body, '`')+1))
 		b.WriteString(label + "\n\n" + fence + "\n" + body + "\n" + fence + "\n\n")
@@ -263,6 +253,28 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 	}
 	b.WriteString(fmt.Sprintf(tx.mute, MutePhrase(lang)) + "\n")
 	return b.String()
+}
+
+// QuotedLines are a finding's evidence or proof lines as they may be shown to
+// a reader, in a comment or on the status page: blank ones left out, cleaned
+// (Clean), and masked when hasSecret says the finding holds a secret or the
+// lines look like one; masked tells whether any was. They are not escaped.
+func QuotedLines(lines []string, hasSecret bool) (out []string, masked bool) {
+	for _, l := range lines {
+		// Before the masking: a dropped character could split a secret there
+		// and join it again after.
+		if l = Clean(l); strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	// A key on one line and its literal on the next show it only together.
+	secret := hasSecret || scan.SecretLike(strings.Join(out, "\n"))
+	for i, l := range out {
+		if secret || scan.SecretLike(l) {
+			out[i], masked = maskLine(l), true
+		}
+	}
+	return out, masked
 }
 
 // secretMask stands in for whatever a masked line held.
@@ -301,7 +313,7 @@ func maskLine(l string) string {
 func prose(s string) string {
 	var out []string
 	blank := false
-	for _, line := range strings.Split(clean(s), "\n") {
+	for _, line := range strings.Split(Clean(s), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			blank = len(out) > 0
@@ -371,9 +383,9 @@ func leadingDigits(s string) int {
 	return i
 }
 
-// clean drops control and bidi-override characters (tabs and newlines
+// Clean drops control and bidi-override characters (tabs and newlines
 // stay): they can hide or reorder what a reader sees.
-func clean(s string) string {
+func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\t':
@@ -390,7 +402,7 @@ func clean(s string) string {
 // codeSpan is s as inline code, delimited by a backtick run longer than any
 // in s; newlines become spaces (a code span is one line).
 func codeSpan(s string) string {
-	s = strings.Join(strings.Fields(clean(s)), " ")
+	s = strings.Join(strings.Fields(Clean(s)), " ")
 	ticks := strings.Repeat("`", longestRun(s, '`')+1)
 	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
 		s = " " + s + " "

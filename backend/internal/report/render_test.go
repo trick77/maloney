@@ -1,6 +1,7 @@
 package report
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -263,6 +264,26 @@ func TestSecretMasked(t *testing.T) {
 	got = renderComment(config.EN, f, "u", commit)
 	if strings.Contains(got, "hunter2pass") {
 		t.Errorf("proof secret over two lines not masked:\n%s", got)
+	}
+}
+
+func TestQuotedLines(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lines     []string
+		hasSecret bool
+		want      []string
+		masked    bool
+	}{
+		{"nothing", nil, true, nil, false},
+		{"plain, blank and control characters out", []string{"a\x07 := b()", " \u202e ", "\tc()\r"}, false, []string{"a := b()", "\tc()"}, false},
+		{"flagged", []string{"a := b()", "c()"}, true, []string{"a := ****", "****"}, true},
+		// Shown without the invisible character, it would be the secret.
+		{"split by a dropped character", []string{"AKIAABCD\u200eEFGHIJKLMNOP"}, false, []string{"****"}, true}, // ship:allow-secret: fake key shape
+	} {
+		if got, masked := QuotedLines(tc.lines, tc.hasSecret); !slices.Equal(got, tc.want) || masked != tc.masked {
+			t.Errorf("%s: %q, %v; want %q, %v", tc.name, got, masked, tc.want, tc.masked)
+		}
 	}
 }
 

@@ -224,7 +224,7 @@ func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 	e.dropFileOIDs()
 
 	// scanned runs a day whose scan must complete, and returns the file's rows
-	// and whether the finding is still to post.
+	// and whether the finding is still to post at the next commit.
 	scanned := func(day string) ([]store.Finding, bool) {
 		t.Helper()
 		before := len(e.scans("t1"))
@@ -236,7 +236,7 @@ func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 		if err != nil || len(rows) == 0 {
 			t.Fatalf("%s: %s's findings = %+v, %v", day, file, rows, err)
 		}
-		post, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a")
+		post, err := store.UnreportedCritical(t.Context(), e.db, "t1", "PRJ", "a", "the next commit")
 		if err != nil {
 			t.Fatal(err)
 		}

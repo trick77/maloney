@@ -641,7 +641,7 @@ func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate
 // (store.MaxCommentFailures) is such a call, and leaves nothing to retry.
 func (w *dayWork) reportSettled(ctx context.Context, s *store.Scan, res report.Result, failed bool) error {
 	r := w.r
-	settled, err := store.ReportSettled(ctx, r.d.DB, s.TeamSlug, s.Project, s.Repo)
+	settled, err := store.ReportSettled(ctx, r.d.DB, s.TeamSlug, s.Project, s.Repo, s.CommitID)
 	if err != nil {
 		return err
 	}

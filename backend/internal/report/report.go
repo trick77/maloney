@@ -142,7 +142,8 @@ func Settle(ctx context.Context, d Deps, team *config.Team, project, repo string
 
 // Report posts the unreported critical findings of the completed scan's repo
 // (store.UnreportedCritical), found by this scan or an earlier one and not
-// fixed since, into the repo's report PR, opening one when the repo
+// fixed since, nor posted at this scan's commit before, into the repo's report
+// PR, opening one when the repo
 // has none live and its latest PR, declined, was not reopened on the forge
 // (Reopened); a reopened one is recorded open and posted into. A reopen
 // check that fails is logged and counts as not reopened. Nothing to
@@ -225,7 +226,7 @@ func (r *run) report(ctx context.Context) error {
 			return err
 		}
 	}
-	fs, err := store.UnreportedCritical(ctx, r.db, r.team.Slug, r.scan.Project, r.scan.Repo)
+	fs, err := store.UnreportedCritical(ctx, r.db, r.team.Slug, r.scan.Project, r.scan.Repo, r.scan.CommitID)
 	if err != nil {
 		return err
 	}
@@ -273,8 +274,8 @@ func (r *run) report(ctx context.Context) error {
 // closed since) when it holds any finding never posted: under the comment
 // cap the ones posted before would take the next PR's slots again and
 // again, and the rest would never get a turn. The team saw them in the PR
-// it closed; the report of a later scan posts them again while they are open.
-// When every finding was posted before, fs is reported as it is.
+// it closed; the report of a later scan at another commit posts them again
+// while they are open. When every finding was posted before, fs is reported as it is.
 func neverPostedFirst(fs []store.Finding) []store.Finding {
 	var fresh []store.Finding
 	for _, f := range fs {

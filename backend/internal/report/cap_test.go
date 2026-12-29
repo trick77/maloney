@@ -40,9 +40,14 @@ func mustReport(t *testing.T, d Deps, scanID int64) Result {
 	return res
 }
 
+// settled reports whether the report of P/r's last scan is settled.
 func settled(t *testing.T, db *sql.DB) bool {
 	t.Helper()
-	ok, err := store.ReportSettled(t.Context(), db, "red", "P", "r")
+	s, err := store.LastScan(t.Context(), db, "red", "P", "r")
+	if err != nil || s == nil {
+		t.Fatalf("last scan = %+v, %v", s, err)
+	}
+	ok, err := store.ReportSettled(t.Context(), db, "red", "P", "r", s.CommitID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +347,7 @@ func TestCommentFailuresCountRefusalsOnly(t *testing.T) {
 			for range store.MaxCommentFailures {
 				_, _ = Report(t.Context(), d, testTeam(config.EN), scanID)
 			}
-			fs, err := store.UnreportedCritical(t.Context(), db, "red", "P", "r")
+			fs, err := store.UnreportedCritical(t.Context(), db, "red", "P", "r", commit)
 			if err != nil || len(fs) != 1 || fs[0].CommentFailures != 0 {
 				t.Errorf("findings to post = %+v, %v; want the finding, no failure counted", fs, err)
 			}

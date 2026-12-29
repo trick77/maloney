@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/store"
@@ -181,14 +182,7 @@ func TestReportOfEarlierScansFindings(t *testing.T) {
 	// Declined: the next scan's report posts again what it did not find
 	// fixed.
 	bb.prs[0].state = "DECLINED"
-	fourth, err := store.InsertScan(t.Context(), db, store.NewScan{TeamSlug: "red", Project: "P", Repo: "r", Branch: "main",
-		CommitID: "dddddddddddd", OrderHash: "h", FilesTotal: 1, Fixed: ids[1:]}, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.EndScan(t.Context(), db, fourth, store.ScanCompleted, "", t0); err != nil {
-		t.Fatal(err)
-	}
+	fourth := newScanAt(t, db, "dddddddddddd", t0.Add(time.Hour), ids[1:]...)
 	mustReport(t, deps(db, bb), fourth)
 	if got := bb.headlines(*livePR(t, db).PRID); strings.Join(got, ",") != "found again" {
 		t.Errorf("second PR comments = %v, want the open one, not the fixed one", got)
@@ -295,7 +289,7 @@ func TestStuckOpeningWithDeclinedPR(t *testing.T) {
 }
 
 // The live PR was declined on Bitbucket and the webhook missed it: the row
-// is closed and the findings go into a new PR.
+// is closed and the next commit's scan posts the findings into a new PR.
 func TestLivePRClosedOnBitbucket(t *testing.T) {
 	db := openTestDB(t)
 	bb := newFakeBB()
@@ -306,14 +300,59 @@ func TestLivePRClosedOnBitbucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	bb.prs[0].state = "DECLINED"
-	if _, err := Report(t.Context(), d, testTeam(config.EN), scanID); err != nil {
-		t.Fatal(err)
-	}
+	mustReport(t, d, newScanAt(t, db, "c2", t0.Add(time.Hour)))
 	if len(bb.created) != 2 || bb.created[1].FromBranch != day+"-2" {
 		t.Fatalf("created = %+v", bb.created)
 	}
 	if len(bb.comments) != 2 || bb.comments[1].prID == bb.comments[0].prID {
 		t.Errorf("comments = %+v", bb.comments)
+	}
+}
+
+// The team declined the PR and changed nothing: a further scan of the same
+// commit posts none of its findings again, only one never posted, alone. Once
+// the commit is another, what is still open is posted again.
+func TestDeclinedAtSameCommit(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	at := func(h int) time.Time {
+		now := t0.Add(time.Duration(h) * time.Hour)
+		d.Clock = fixedClock{now}
+		return now
+	}
+	first := newScanAt(t, db, commit, at(0))
+	old := insert(t, db, finding(first, "a.go", "declined", "q := a + b"))
+	mustReport(t, d, first)
+	bb.prs[0].state = "DECLINED"
+
+	second := newScanAt(t, db, commit, at(1))
+	before := len(bb.writes())
+	if res := mustReport(t, d, second); res != (Result{}) || len(bb.writes()) != before {
+		t.Errorf("same commit: report = %+v, wrote %v; want nothing", res, bb.writes()[before:])
+	}
+	if !settled(t, db) {
+		t.Error("same commit: not settled with its one finding held back")
+	}
+	if open, err := store.OpenFindings(t.Context(), db, "red", "P", "r"); err != nil || len(open) != 1 || open[0].ID != old[0] {
+		t.Errorf("open findings = %+v, %v; want the declined one", open, err)
+	}
+
+	third := newScanAt(t, db, commit, at(2))
+	insert(t, db, finding(third, "b.go", "never posted", "eval(x)"))
+	if res := mustReport(t, d, third); res != (Result{Opened: true, Posted: 1}) {
+		t.Errorf("same commit, a new finding: report = %+v, want it posted alone", res)
+	}
+	if got := bb.headlines(*livePR(t, db).PRID); strings.Join(got, ",") != "never posted" {
+		t.Errorf("second PR comments = %v", got)
+	}
+	if desc := bb.created[1].Description; !strings.Contains(desc, "found 1 critical finding in") {
+		t.Errorf("second PR description = %s", desc)
+	}
+	bb.prs[1].state = "DECLINED"
+
+	if res := mustReport(t, d, newScanAt(t, db, "c2", at(3))); res != (Result{Opened: true, Posted: 2}) || !settled(t, db) {
+		t.Errorf("next commit: report = %+v, want both posted again, settled", res)
 	}
 }
 

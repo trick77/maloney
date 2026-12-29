@@ -480,7 +480,9 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 // A repository read over the days: the first scan ends at the chunk limit, the
 // next goes on with the rest at the same head, a commit brings the changed
 // file, those that import it and those it imports, and a head nothing changed
-// on is neither cloned nor asked about. The finding of a file not read again stays open.
+// on is neither cloned nor asked about. The one finding, its PR declined each
+// time, stays open, its file not read again, and is reported again only at
+// another head.
 func TestIncrementalScan(t *testing.T) {
 	ctx := t.Context()
 	e := newE2EWith(t, func(s *config.Scan) { s.MaxChunksPerRepo, s.ChunkTokens = 3, 220 }, config.KindBitbucket,
@@ -553,16 +555,31 @@ func TestIncrementalScan(t *testing.T) {
 			t.Errorf("day %d: scan = %+v, want completed %q with %d files unchanged", n, s, end, unchanged)
 		}
 	}
+	// wantPRs checks the report PRs so far, each holding audit.js's finding and
+	// declined at the end of its day, and that nothing is left to report.
+	wantPRs := func(n, count int) {
+		t.Helper()
+		prs := e.f.PRs(fakes.SeedProject, fakes.SeedClean)
+		if len(prs) != count || len(prs[count-1].Comments) != 1 {
+			t.Errorf("day %d: PRs = %+v, want %d with one comment each", n, prs, count)
+		}
+		if s := lastScan(t, e.a, fakes.SeedClean); s.ReportedAt == nil {
+			t.Errorf("day %d: scan = %+v, want it reported", n, s)
+		}
+	}
 
 	chunks, profiles := runDay(1)
 	want(1, store.EndChunkLimit, 0, chunks, profiles, [][]string{{"main.go", "go.mod"}, {"web/audit.js"}, {"web/db.js"}}, 1)
+	wantPRs(1, 1)
 
 	chunks, profiles = runDay(2)
 	want(2, "", 4, chunks, profiles, [][]string{{"web/orders.js"}, {"web/users.js"}, {"web/zip.js"}}, 0)
+	wantPRs(2, 1)
 
 	commit("web/db.js", db+"exports.drop = (id) => store.del(id);\n")
 	chunks, profiles = runDay(3)
 	want(3, "", 4, chunks, profiles, [][]string{{"web/db.js"}, {"web/orders.js"}, {"web/users.js"}}, 0)
+	wantPRs(3, 2)
 	open, err := store.OpenFindings(ctx, e.a.DB, "e2e", fakes.SeedProject, fakes.SeedClean)
 	if err != nil || len(open) != 1 || open[0].File != "web/audit.js" {
 		t.Errorf("open findings after day 3 = %+v, %v; want audit.js's, its file read on day 1 alone", open, err)

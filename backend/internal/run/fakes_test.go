@@ -741,12 +741,12 @@ func (f *fakeReporter) Report(ctx context.Context, _ *config.Team, scanID int64,
 	if err != nil || s == nil {
 		return report.Result{}, cmp.Or(err, fmt.Errorf("scan %d not found", scanID))
 	}
-	fs, err := store.UnreportedCritical(ctx, f.db, s.TeamSlug, s.Project, s.Repo)
+	fs, err := store.UnreportedCritical(ctx, f.db, s.TeamSlug, s.Project, s.Repo, s.CommitID)
 	if err != nil {
 		return report.Result{}, err
 	}
 	for _, fd := range fs {
-		if err := store.MarkReported(ctx, f.db, fd.ID, 0, fd.ID, time.Unix(0, 0)); err != nil {
+		if err := store.MarkReported(ctx, f.db, fd.ID, 0, fd.ID, f.now()); err != nil {
 			return report.Result{}, err
 		}
 	}

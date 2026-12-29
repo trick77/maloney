@@ -20,6 +20,22 @@ var (
 	flawLine = regexp.MustCompile(`"SELECT [^"]*'"\s*\+`)
 )
 
+// What the fake model calls a missing owner check: FlawIDOR's two lines, one
+// right after the other. A line between them is the fix.
+const (
+	idorRead = `id := r.URL.Query().Get("id")`
+	idorUse  = `return repo.Find(id)`
+	// FlawIDOR is the flaw as a file holds it.
+	FlawIDOR = "\t" + idorRead + "\n\t" + idorUse + "\n"
+)
+
+// SetBlind makes the fake model find nothing in any scan call, or see again.
+func (s *Server) SetBlind(blind bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.blind = blind
+}
+
 // chat is an OpenAI-compatible /chat/completions, streaming or not. It
 // answers by response_format.json_schema.name: a fixed repo profile, a scan
 // reporting every flawLine of the shown files, a judge rating every
@@ -53,7 +69,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			user.WriteString("\n")
 		}
 	}
-	reply, err := answer(req.ResponseFormat.JSONSchema.Name, user.String())
+	s.mu.Lock()
+	blind := s.blind
+	s.mu.Unlock()
+	reply, err := answer(req.ResponseFormat.JSONSchema.Name, user.String(), blind)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -98,7 +117,7 @@ func text(raw json.RawMessage) string {
 	return b.String()
 }
 
-func answer(schema, prompt string) (string, error) {
+func answer(schema, prompt string, blind bool) (string, error) {
 	var v any
 	switch schema {
 	case scan.ProfileSchemaName:
@@ -106,7 +125,11 @@ func answer(schema, prompt string) (string, error) {
 			"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": "all"},
 			"validation": []string{}, "data_stores": []string{"sql"}, "notes": "demo service"}
 	case scan.SchemaName:
-		v = map[string]any{"findings": findings(prompt)}
+		found := []any{}
+		if !blind {
+			found = findings(prompt)
+		}
+		v = map[string]any{"findings": found}
 	case scan.JudgeSchemaName:
 		v = map[string]any{"verdicts": verdicts(prompt), "needs": []any{}}
 	default:
@@ -116,21 +139,35 @@ func answer(schema, prompt string) (string, error) {
 	return string(b), err
 }
 
-// findings reports every flawLine of the files the scan prompt shows,
-// quoting the line as rendered.
+// findings reports every flawLine and FlawIDOR of the files the scan prompt
+// shows, quoting the lines as rendered.
 func findings(prompt string) []any {
 	out := []any{}
-	file := ""
+	file, before := "", ""
 	for _, line := range strings.Split(prompt, "\n") {
 		if g := fileHead.FindStringSubmatch(line); g != nil {
-			file = g[1]
+			file, before = g[1], ""
 			continue
 		}
 		g := numbered.FindStringSubmatch(line)
-		if g == nil || file == "" || !flawLine.MatchString(g[2]) {
+		if g == nil || file == "" {
 			continue
 		}
 		n, _ := strconv.Atoi(g[1])
+		last := before
+		before = g[2]
+		if strings.TrimSpace(last) == idorRead && strings.TrimSpace(g[2]) == idorUse {
+			out = append(out, map[string]any{
+				"file": file, "line": n - 1, "end_line": n, "category": "auth_bypass",
+				"headline":    "Datensatz ohne Besitzpruefung geladen",
+				"explanation": "Die id aus der Anfrage wird geladen, ohne den Besitzer zu pruefen.",
+				"attack":      "GET /invoice?id=2 liefert die Rechnung eines anderen Kunden.",
+				"evidence":    []string{last, g[2]}, "related": []string{},
+			})
+		}
+		if !flawLine.MatchString(g[2]) {
+			continue
+		}
 		out = append(out, map[string]any{
 			"file": file, "line": n, "end_line": n, "category": "injection",
 			"headline":    "SQL-Abfrage aus Benutzereingabe zusammengesetzt",

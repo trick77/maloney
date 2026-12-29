@@ -482,8 +482,12 @@ func TestModel(t *testing.T) {
 	if v := verdicts(`{"id":1,"evidence":["a"]}` + "\nnoise\n{\"id\":"); len(v) != 1 {
 		t.Errorf("verdicts = %v", v)
 	}
-	if _, err := answer("other", ""); err == nil {
+	if _, err := answer("other", "", false); err == nil {
 		t.Error("unknown schema answered")
+	}
+	found := findings("## File: a.go\n" + render(FlawIDOR) + "## File: b.go\n" + render("\t"+idorRead+"\n\tcheck()\n\t"+idorUse+"\n"))
+	if len(found) != 1 || found[0].(map[string]any)["file"] != "a.go" || found[0].(map[string]any)["end_line"] != 2 {
+		t.Errorf("findings = %v, want a.go's lines 1 to 2 alone", found)
 	}
 	resp, err := http.Post(e.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader("{}"))
 	if err != nil {

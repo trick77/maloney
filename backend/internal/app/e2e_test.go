@@ -283,6 +283,91 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
+// A finding's life over the fakes: reported on day one; its line changed, so
+// day two's scan finds it fixed and reports nothing; the line back, so day
+// three's scan opens it again and reports it in a new PR.
+func TestFindingLifecycle(t *testing.T) {
+	ctx := t.Context()
+	e := newE2E(t, config.KindBitbucket)
+	if status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`, fakes.AdminToken); status != http.StatusOK {
+		t.Fatalf("onboard = %d %s", status, body)
+	}
+	runDay := func(n int) *store.Scan {
+		t.Helper()
+		at := time.Date(2026, 12, 13+n, 3, 0, 0, 0, time.UTC)
+		e.clock.set(at)
+		if err := e.a.Runner.RunDay(ctx, e.served, at.Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+		s := lastScan(t, e.a, fakes.SeedVulnerable)
+		if s.Status != store.ScanCompleted || s.ReportedAt == nil {
+			t.Fatalf("day %d's scan = %+v, want completed and reported\n%s", n, s, e.logs)
+		}
+		return s
+	}
+	commit := func(line string) string {
+		t.Helper()
+		head, err := e.f.Commit(fakes.SeedProject, fakes.SeedVulnerable, fakes.FlawFile,
+			[]byte("package main\n\nfunc customers(name string) {\n"+line+"\n}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+	// finding is the one finding listed, whatever its state.
+	finding := func() store.ListedFinding {
+		t.Helper()
+		got, err := store.ListFindings(ctx, e.a.DB, store.FindingFilter{Team: "e2e", Project: fakes.SeedProject,
+			Repo: fakes.SeedVulnerable})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("findings = %+v, %v; want the one", got, err)
+		}
+		return got[0]
+	}
+
+	runDay(1)
+	first := finding()
+	prs := e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)
+	if len(prs) != 1 || len(prs[0].Comments) != 1 || first.State != store.StateOpen || first.Report == nil ||
+		*first.Report.PR.PRID != prs[0].ID {
+		t.Fatalf("day 1: finding %+v, PRs %+v; want it open and reported", first, prs)
+	}
+	decline := fmt.Sprintf("%s/rest/api/1.0/projects/%s/repos/%s/pull-requests/%d/decline", e.forge.URL,
+		fakes.SeedProject, fakes.SeedVulnerable, prs[0].ID)
+	if status, body := post(t, decline, "{}", "Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
+		t.Fatalf("decline = %d %s", status, body)
+	}
+	wantPRState(t, e.a, prs[0].ID, store.PRDeclined)
+
+	commit("\trows, err := db.Query(\"SELECT id, name FROM customers WHERE name = ?\", name)")
+	second := runDay(2)
+	if f := finding(); f.State != store.StateResolved || *f.Finding.ResolvedScanID != second.ID {
+		t.Errorf("day 2: finding = %+v, want resolved by scan %d", f, second.ID)
+	}
+	if n := len(e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)); n != 1 {
+		t.Errorf("PRs after day 2 = %d, want no new one", n)
+	}
+
+	head := commit(fakes.Flaw)
+	third := runDay(3)
+	f := finding()
+	if f.Finding.ID != first.Finding.ID || f.State != store.StateOpen || f.Seen.ScanID != third.ID || f.Seen.Line != 4 {
+		t.Errorf("day 3: finding = %+v, want %d open again, seen by scan %d", f, first.Finding.ID, third.ID)
+	}
+	prs = e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)
+	if len(prs) != 2 || len(prs[1].Comments) != 1 || f.Report == nil || *f.Report.PR.PRID != prs[1].ID {
+		t.Fatalf("day 3: PRs = %+v, report %+v; want it reported in a second PR", prs, f.Report)
+	}
+	if text := prs[1].Comments[0].Text; !strings.Contains(text, head) || !strings.Contains(text, "Zeile 4") {
+		t.Errorf("day 3's comment = %s\nwant line 4 linked at %s", text, head)
+	}
+	for _, event := range []string{"finding_resolved", "finding_reopened"} {
+		if n := strings.Count(e.logs.String(), "msg="+event); n != 1 {
+			t.Errorf("%s logged %d times, want once", event, n)
+		}
+	}
+}
+
 // The same story for a GitHub team, its repositories named in teams.yaml: the
 // fake's GitHub API is the only one the app is given. Two findings, so that a
 // mute has to hit its own; the one left is reported anew on day two, in a PR

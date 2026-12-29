@@ -11,8 +11,6 @@ import (
 
 	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/schemadoc"
-
-	"github.com/trick77/maloney/internal/scan"
 )
 
 // openTestDB opens a real SQLite file in t.TempDir() and migrates it. A real
@@ -125,20 +123,26 @@ func TestMigrateCommentFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := InsertAnswer(t.Context(), db, FindingSite{ScanID: scanID, TeamSlug: "a", Project: "P", Repo: "r",
-		Day: "2026-12-14"}, scan.Answer{Kept: []scan.Finding{idor("idor", 5, "x")}})
-	if err != nil {
+	const id = 7
+	if _, err := db.Exec(`
+		INSERT INTO findings (id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line, category,
+		       headline, explanation, attack, fingerprint, status)
+		VALUES (?, ?, 'a', 'P', 'r', '2026-12-14', 'api/orders.go', 5, 5, 'xss', 'h', 'e', 'a', 'fp', 'unjudged')`,
+		id, scanID); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatalf("Migrate over 0002: %v", err)
 	}
 	fs, err := ScanFindings(t.Context(), db, scanID)
-	if err != nil || len(fs) != 1 || fs[0].ID != ids.Kept[0] || fs[0].CommentFailures != 0 || fs[0].Line != 5 {
+	if err != nil || len(fs) != 1 || fs[0].ID != id || fs[0].CommentFailures != 0 || fs[0].Line != 5 || fs[0].FileOID != nil {
 		t.Fatalf("findings after migrating = %+v, %v", fs, err)
 	}
-	if _, err := db.Exec(`UPDATE findings SET comment_failures = -1 WHERE id = ?`, ids.Kept[0]); err == nil {
+	if _, err := db.Exec(`UPDATE findings SET comment_failures = -1 WHERE id = ?`, id); err == nil {
 		t.Error("negative comment_failures accepted")
+	}
+	if _, err := db.Exec(`UPDATE findings SET resolved_reason = 'x' WHERE id = ?`, id); err == nil {
+		t.Error("an unknown resolved_reason accepted")
 	}
 }
 

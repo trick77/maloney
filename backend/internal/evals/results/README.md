@@ -47,6 +47,11 @@ counts; `FillerUnjudged` has how many filler findings got no verdict, and the ru
 Blunt, never a model. A finding catches an expected entry when the file is equal, the line ranges lie within 5 lines
 and the category is equal; a finding folded into another as its repeat counts with its own category too.
 
+A flaw that spans files can be reported at more than one of them. `also` in an expected entry lists those other places,
+each a `file` and its `lines`, matched by the same rule: an insufficient helper, the query without its condition, never a
+file that only passes the value on. Findings at several places of one entry are one catch, none of them extra or a
+false critical. The judge alone is asked about the entry's own `file` and `lines`.
+
 | Column | Meaning |
 |---|---|
 | Seeded caught | expected entries caught, of those seeded; one count per position and answer |

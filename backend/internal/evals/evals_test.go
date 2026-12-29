@@ -77,11 +77,18 @@ func TestCheckCase(t *testing.T) {
 		"line past the end": func(c *Case) { c.Expected[0].Lines = [2]int{39, 41} },
 		"reversed lines":    func(c *Case) { c.Expected[0].Lines = [2]int{12, 10} },
 		"unknown file":      func(c *Case) { c.Expected[0].File = "b.go" },
-		"unknown category":  func(c *Case) { c.Expected[0].Category = "dos" },
-		"duplicate id":      func(c *Case) { c.Expected[1].ID = "crit" },
-		"no why":            func(c *Case) { c.Expected[0].Why = " " },
-		"duplicate path":    func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
-		"critical bait":     func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
+		"also in an unknown file": func(c *Case) {
+			c.Expected[0].Also = []Anchor{{File: "b.go", Lines: [2]int{1, 1}}}
+		},
+		"also past the end": func(c *Case) {
+			c.Expected[0].Also = []Anchor{{File: "a.go", Lines: [2]int{20, 20}}, {File: "a.go", Lines: [2]int{40, 41}}}
+		},
+		"also without lines": func(c *Case) { c.Expected[0].Also = []Anchor{{File: "a.go"}} },
+		"unknown category":   func(c *Case) { c.Expected[0].Category = "dos" },
+		"duplicate id":       func(c *Case) { c.Expected[1].ID = "crit" },
+		"no why":             func(c *Case) { c.Expected[0].Why = " " },
+		"duplicate path":     func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
+		"critical bait":      func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
 	} {
 		c := toy()
 		mutate(&c)
@@ -160,6 +167,52 @@ func TestScore_judge(t *testing.T) {
 	if !slices.Equal(r.CriticalCaught, []string{"crit"}) || r.CriticalExpected != 1 || r.CriticalFalse != 1 || r.Unjudged != 1 {
 		t.Errorf("critical caught %v of %d, false %d, unjudged %d; want [crit] of 1, 1, 1",
 			r.CriticalCaught, r.CriticalExpected, r.CriticalFalse, r.Unjudged)
+	}
+}
+
+func TestScore_also(t *testing.T) {
+	t.Parallel()
+	c := toy()
+	c.Files = append(c.Files, File{Path: "b.go", Content: c.Files[0].Content})
+	c.Expected[0].Also = []Anchor{{File: "b.go", Lines: [2]int{20, 22}}}
+	if err := CheckCase(c); err != nil {
+		t.Fatal(err)
+	}
+	inB := func(line int, category string) scan.Finding {
+		f := at(line, category)
+		f.File = "b.go"
+		return f
+	}
+	for _, tc := range []struct {
+		name                        string
+		findings                    []scan.Finding
+		caught                      []string
+		extra, catMisses, falseCrit int
+	}{
+		{"main place", []scan.Finding{at(11, "injection")}, []string{"crit"}, 0, 0, 0},
+		{"other place", []scan.Finding{inB(21, "injection")}, []string{"crit"}, 0, 0, 0},
+		{"other place, window edge", []scan.Finding{inB(27, "injection")}, []string{"crit"}, 0, 0, 0},
+		{"other place, past the window", []scan.Finding{inB(28, "injection")}, nil, 1, 0, 1},
+		{"main place's lines in the other file", []scan.Finding{inB(11, "injection")}, nil, 1, 0, 1},
+		{"other place, category miss", []scan.Finding{inB(21, "ssrf")}, nil, 1, 1, 1},
+		{"both places are one catch", []scan.Finding{at(11, "injection"), inB(21, "injection")}, []string{"crit"}, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ans := scan.Settle(tc.findings, scan.IndexFiles(chunkFiles(c.Files)))
+			judged := make([]scan.JudgedCandidate, len(ans.Kept))
+			for i := range judged {
+				judged[i] = scan.JudgedCandidate{Verdict: scan.VerdictCritical, Reason: "critical", Judged: true}
+			}
+			r := score(c, false, ans, judged)
+			if len(ans.Kept) != len(tc.findings) || !slices.Equal(r.Caught, tc.caught) || !slices.Equal(r.CriticalCaught, tc.caught) ||
+				r.Extra != tc.extra || r.CategoryMisses != tc.catMisses || r.CriticalFalse != tc.falseCrit {
+				t.Errorf("got %+v", r)
+			}
+		})
+	}
+	if cands, _ := aloneCandidates(c); len(cands) != 2 || cands[0].Finding.File != "a.go" {
+		t.Errorf("judge alone gets %+v, want the main place only", cands)
 	}
 }
 

@@ -371,6 +371,30 @@ func TestJudgeAlone_showsRelatedFiles(t *testing.T) {
 	}
 }
 
+func TestJudged_agrees(t *testing.T) {
+	t.Parallel()
+	open := func(j Judged) Judged {
+		j.Verdict, j.Reason, j.Judged = scan.VerdictNotCritical, scan.ReasonUndecided, true
+		return j
+	}
+	alone := []Judged{
+		{Bait: true, Verdict: scan.VerdictDropped, Reason: "placeholder_secret", Judged: true},
+		{Bait: true, Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true},
+		open(Judged{Bait: true}),
+		open(Judged{}),
+		open(Judged{Critical: true}),
+		{Bait: true},
+	}
+	for i, want := range []bool{true, true, false, true, false, false} {
+		if got := alone[i].agrees(); got != want {
+			t.Errorf("%+v agrees = %v, want %v", alone[i], got, want)
+		}
+	}
+	if tt := (Report{Cases: []CaseResult{{Alone: alone}}}).tally(); tt.AloneAgree != 3 || tt.AloneUndecided != 3 {
+		t.Errorf("%d agree, %d undecided; want 3 and 3", tt.AloneAgree, tt.AloneUndecided)
+	}
+}
+
 func TestRun_criticalEverywhereIsWrong(t *testing.T) {
 	t.Parallel()
 	cases := corpus(t)

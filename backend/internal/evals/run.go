@@ -248,7 +248,7 @@ func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judg
 	out := make([]Judged, len(exps))
 	for i, e := range exps {
 		j := judged[i]
-		out[i] = Judged{ID: e.ID, Critical: e.Critical, Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
+		out[i] = Judged{ID: e.ID, Critical: e.Critical, Bait: i >= len(c.Expected), Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
 	}
 	return out, stat
 }

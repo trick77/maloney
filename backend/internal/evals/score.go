@@ -51,13 +51,35 @@ type Dropped struct {
 type Judged struct {
 	ID       string
 	Critical bool // the case's
-	Verdict  string
-	Reason   string
-	Judged   bool
+	// Bait is a claim to drop. A JSON without it is from before it was counted.
+	Bait    bool `json:",omitempty"`
+	Verdict string
+	Reason  string
+	Judged  bool
 }
 
+// agrees reports a verdict as the case has it. A bait the judge left open is
+// not_critical by default, not refused: no agreement.
 func (j Judged) agrees() bool {
-	return j.Judged && (j.Verdict == scan.VerdictCritical) == j.Critical
+	if !j.Judged || j.Bait && j.undecided() {
+		return false
+	}
+	return (j.Verdict == scan.VerdictCritical) == j.Critical
+}
+
+// undecided reports a not_critical the judge never gave.
+func (j Judged) undecided() bool { return j.Reason == scan.ReasonUndecided }
+
+// want is the verdict the case has.
+func (j Judged) want() string {
+	switch {
+	case j.Critical:
+		return scan.VerdictCritical
+	case j.Bait:
+		return scan.VerdictDropped
+	default:
+		return scan.VerdictNotCritical
+	}
 }
 
 // CaseResult is one case: its chunks, and the judge alone on its claims.
@@ -318,8 +340,11 @@ type Totals struct {
 	FillerCritical int `json:",omitempty"`
 	FillerUnjudged int `json:",omitempty"`
 	// The judge alone: candidates sent, and verdicts that agree with the case
-	// (critical exactly when the case says so).
+	// (critical exactly when the case says so, a bait not left open).
 	Alone, AloneAgree int
+	// AloneUndecided counts the candidates it left without a verdict, whether
+	// not_critical is right for them or not.
+	AloneUndecided int `json:",omitempty"`
 }
 
 // Report is a run's result, as cmd/evals writes it.
@@ -360,6 +385,9 @@ func (r Report) tally() Totals {
 		for _, a := range c.Alone {
 			if a.agrees() {
 				t.AloneAgree++
+			}
+			if a.undecided() {
+				t.AloneUndecided++
 			}
 		}
 	}
@@ -410,7 +438,7 @@ func (r Report) Write(w io.Writer) {
 	}
 	p("judge on the scan's findings: %s critical caught, %d critical false positives, %d unjudged\n",
 		Share{t.CriticalCaught, t.CriticalExpected}, t.CriticalFalse, t.Unjudged)
-	p("judge alone: %d of %d agree\n", t.AloneAgree, t.Alone)
+	p("judge alone: %d of %d agree, %d undecided\n", t.AloneAgree, t.Alone, t.AloneUndecided)
 	for _, c := range r.Cases {
 		for _, ch := range c.Chunks {
 			if r.Samples > 1 {
@@ -434,8 +462,8 @@ func (r Report) Write(w io.Writer) {
 			}
 		}
 		for _, a := range c.Alone {
-			if !a.agrees() {
-				p("  judge alone %s/%s: %q (%s), case says critical=%v\n", c.Case, a.ID, a.Verdict, a.Reason, a.Critical)
+			if !a.agrees() || a.undecided() {
+				p("  judge alone %s/%s: %q (%s), case says %s\n", c.Case, a.ID, a.Verdict, a.Reason, a.want())
 			}
 		}
 	}

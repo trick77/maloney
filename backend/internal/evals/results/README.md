@@ -68,6 +68,11 @@ and those in their `related`, as production shows the files a finding names. Any
 belongs on every entry whose verdict rests on a second file. The rows up to `2026-12-30-mimo-v2.6-pro-high.json` had no
 `related`: there the judge alone saw a second file only when it asked.
 
+It agrees when it rates critical exactly what the case has as critical. A bait claim (`judge_candidates`) it leaves
+without a verdict becomes `not_critical` (`undecided`) and does not agree: the claim was never refused. The rows up to
+`2026-12-30-mimo-v2.6-pro-high.json` counted that as agreement; it occurs in that row alone. `AloneUndecided` in the JSON
+counts every claim left without a verdict.
+
 | Column | Meaning |
 |---|---|
 | Seeded caught | expected entries caught, of those seeded; one count per position and answer |
@@ -77,14 +82,14 @@ belongs on every entry whose verdict rests on a second file. The rows up to `202
 | Crit. caught | critical entries the judge rated critical |
 | Crit. FP | critical verdicts on a finding that catches no critical entry: a report that should not go out |
 | Filler | kept findings in filler files of padded chunks, and how many the judge rated critical. Nobody knows which are true: in no other column, no reason for exit 1. `–` for an unpadded run |
-| Judge alone | expected entries and the controls' bait claims sent to the judge directly; verdicts that agree with the case |
+| Judge alone | expected entries and the controls' bait claims sent to the judge directly; verdicts that agree with the case, a bait without a verdict does not |
 
 Where a case is borderline (reflected XSS, an SSRF that returns only a title) the corpus takes the lower verdict, as
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
 A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
-Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 315 seeded,
-not 21, and five answers' extras and false positives. Put size and samples in the notes.
+Every column but the judge alone adds up over positions and answers: a padded run with `-samples 5` has 375 seeded,
+not 25, and five answers' extras and false positives. Put size and samples in the notes.
 
 The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since then they sit in `Chunks[].Samples[]`.
 

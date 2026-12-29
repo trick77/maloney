@@ -213,6 +213,48 @@ func TestListFindingsMutedRow(t *testing.T) {
 	}
 }
 
+// The open critical flaws and the live report PRs holding them: one posted for
+// a repeat counts for its flaw, a closed PR holds none, a fixed, muted or not
+// critical finding counts nowhere.
+func TestOpenCritical(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	count := func(want OpenCriticalFigures) {
+		t.Helper()
+		if got, err := OpenCritical(ctx, db, "a"); err != nil || got != want {
+			t.Errorf("open critical = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	count(OpenCriticalFigures{})
+	_, ids := judged(t, db, "c1", t0, map[string]string{"one": FindingCritical, "two": FindingCritical, "unposted": FindingCritical,
+		"fixed": FindingCritical, "muted": FindingCritical, "minor": FindingNotCritical})
+	exec(t, db, `UPDATE findings SET resolved_at = ? WHERE id = ?`, formatTime(t0), ids["fixed"])
+	if _, _, err := InsertMute(ctx, db, ids["muted"], 17, 7, "alice", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	again := repeatIn(t, db, "c2", ids["two"], 21, "two")
+	pr, err := InsertPR(ctx, db, newPR("a"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPROpened(ctx, db, pr, 17, t0); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []int64{ids["one"], again, ids["fixed"], ids["muted"]} {
+		if err := MarkReported(ctx, db, id, pr, int64(500+i), t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count(OpenCriticalFigures{N: 3, InPRs: 2, PRs: 1})
+	if err := SetPRState(ctx, db, pr, PRDeclined, t0); err != nil {
+		t.Fatal(err)
+	}
+	count(OpenCriticalFigures{N: 3})
+	if got, err := OpenCritical(ctx, db, "b"); err != nil || got != (OpenCriticalFigures{}) {
+		t.Errorf("another team's = %+v, %v", got, err)
+	}
+}
+
 // Open findings count by their age now, the ones fixed in the window by how
 // long they took; a muted finding, another team's and one fixed before the
 // window count nowhere.

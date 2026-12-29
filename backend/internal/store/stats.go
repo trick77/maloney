@@ -285,48 +285,6 @@ func TokenStats(ctx context.Context, q Querier, team string, w StatsWindow) (Tok
 		Reasoning: reasoning, PricedNanoUSD: cost, PricedTokens: priced}, nil
 }
 
-// ModelCost is what the calls on one model profile cost.
-type ModelCost struct {
-	// Profile is the llmwire profile id, "" for calls that never answered.
-	Profile string
-	// Calls are all calls on it, UnpricedCalls those without a cost.
-	Calls int
-	// Tokens are the input and output tokens of all calls, PricedTokens those
-	// of the calls with a cost: NanoUSD / PricedTokens is the effective price.
-	Tokens        int64
-	NanoUSD       int64
-	PricedTokens  int64
-	UnpricedCalls int
-}
-
-// ModelCosts are the team's calls of the window by model profile, most
-// expensive first, then by profile. NanoUSD sums to CostStats' NanoUSD.
-func ModelCosts(ctx context.Context, q Querier, team string, w StatsWindow) ([]ModelCost, error) {
-	var out []ModelCost
-	err := eachRow(ctx, q, "model costs", func(rows *sql.Rows) error {
-		var profile string
-		var calls, unpriced int
-		var tokens, cost, priced int64
-		if err := rows.Scan(&profile, &calls, &tokens, &cost, &priced, &unpriced); err != nil {
-			return err
-		}
-		out = append(out, ModelCost{Profile: profile, Calls: calls, Tokens: tokens, NanoUSD: cost,
-			PricedTokens: priced, UnpricedCalls: unpriced})
-		return nil
-	}, `SELECT coalesce(profile, '') AS model_profile, count(*),
-		       sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)),
-		       coalesce(sum(cost_nano_usd), 0) AS nano_usd,
-		       coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0))
-		                FILTER (WHERE cost_nano_usd IS NOT NULL), 0),
-		       count(*) FILTER (WHERE cost_nano_usd IS NULL)
-		FROM calls WHERE team_slug = ? AND created_at >= ?
-		GROUP BY model_profile ORDER BY nano_usd DESC, model_profile`, team, formatTime(w.Since))
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // RepoCost is what the calls on one repo cost.
 type RepoCost struct {
 	Project string

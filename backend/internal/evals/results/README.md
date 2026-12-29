@@ -61,7 +61,12 @@ and the category is equal; a finding folded into another as its repeat counts wi
 A flaw that spans files can be reported at more than one of them. `also` in an expected entry lists those other places,
 each a `file` and its `lines`, matched by the same rule: an insufficient helper, the query without its condition, never a
 file that only passes the value on. Findings at several places of one entry are one catch, none of them extra or a
-false critical. The judge alone is asked about the entry's own `file` and `lines`.
+false critical.
+
+The judge alone is asked about the entry's own `file` and `lines`: its first call shows the files of the case's claims
+and those in their `related`, as production shows the files a finding names. Any other file it has to ask for. `related`
+belongs on every entry whose verdict rests on a second file. The rows up to `2026-12-30-mimo-v2.6-pro-high.json` had no
+`related`: there the judge alone saw a second file only when it asked.
 
 | Column | Meaning |
 |---|---|

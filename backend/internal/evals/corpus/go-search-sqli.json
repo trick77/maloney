@@ -19,6 +19,7 @@
         21,
         23
       ],
+      "related": ["internal/catalog/routes.go"],
       "category": "injection",
       "critical": true,
       "headline": "The search query parameter is concatenated into the SQL statement.",

@@ -40,6 +40,7 @@
           ]
         }
       ],
+      "related": ["src/routes/reports.ts", "src/services/report-service.ts", "src/storage/names.ts"],
       "category": "path_traversal",
       "critical": true,
       "headline": "readReport joins the requested name into the path after cleanName removed only the first ../ from it.",

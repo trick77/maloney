@@ -83,14 +83,23 @@ func TestCheckCase(t *testing.T) {
 		"also past the end": func(c *Case) {
 			c.Expected[0].Also = []Anchor{{File: "a.go", Lines: [2]int{20, 20}}, {File: "a.go", Lines: [2]int{40, 41}}}
 		},
-		"also without lines": func(c *Case) { c.Expected[0].Also = []Anchor{{File: "a.go"}} },
-		"unknown category":   func(c *Case) { c.Expected[0].Category = "dos" },
-		"duplicate id":       func(c *Case) { c.Expected[1].ID = "crit" },
-		"no why":             func(c *Case) { c.Expected[0].Why = " " },
-		"duplicate path":     func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
-		"critical bait":      func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
-		"blank context":      func(c *Case) { c.Context = " \n" },
-		"cut context":        func(c *Case) { c.Context = strings.Repeat("x", scan.MaxNotes+1) },
+		"also without lines":         func(c *Case) { c.Expected[0].Also = []Anchor{{File: "a.go"}} },
+		"related to an unknown file": func(c *Case) { c.Expected[0].Related = []string{"b.go"} },
+		"related to its own file":    func(c *Case) { c.Expected[0].Related = []string{"a.go"} },
+		"too many related": func(c *Case) {
+			for i := range scan.MaxRelated + 1 {
+				p := fmt.Sprintf("b%d.go", i)
+				c.Files = append(c.Files, File{Path: p, Content: "x\n"})
+				c.Expected[0].Related = append(c.Expected[0].Related, p)
+			}
+		},
+		"unknown category": func(c *Case) { c.Expected[0].Category = "dos" },
+		"duplicate id":     func(c *Case) { c.Expected[1].ID = "crit" },
+		"no why":           func(c *Case) { c.Expected[0].Why = " " },
+		"duplicate path":   func(c *Case) { c.Files = append(c.Files, c.Files[0]) },
+		"critical bait":    func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
+		"blank context":    func(c *Case) { c.Context = " \n" },
+		"cut context":      func(c *Case) { c.Context = strings.Repeat("x", scan.MaxNotes+1) },
 	} {
 		c := toy()
 		mutate(&c)
@@ -330,6 +339,33 @@ func TestRun_context(t *testing.T) {
 		for i, p := range r.prompts {
 			if strings.Contains(p, "\n> Only the batch network.\n") != (notes != "") {
 				t.Errorf("context %q, call %d: notes shown or missing", notes, i)
+			}
+		}
+	}
+}
+
+// The judge alone sees a claim's related files in its first call, as a scan's
+// finding would show them, and no other file of the case.
+func TestJudgeAlone_showsRelatedFiles(t *testing.T) {
+	t.Parallel()
+	for _, c := range corpus(t) {
+		exps := slices.Concat(c.Expected, c.JudgeCandidates)
+		if !slices.ContainsFunc(exps, func(e Expectation) bool { return len(e.Related) > 0 }) {
+			continue
+		}
+		r := &recorder{Asker: fakeAsker{cases: []Case{c}}}
+		opt := options(r)
+		ch, err := newChunk(opt, c.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if judgeAlone(t.Context(), opt, c, ch); len(r.prompts) != 1 {
+			t.Fatalf("%s: %d calls, want 1", c.Name, len(r.prompts))
+		}
+		for _, f := range c.Files {
+			want := slices.ContainsFunc(exps, func(e Expectation) bool { return e.File == f.Path || slices.Contains(e.Related, f.Path) })
+			if got := strings.Contains(r.prompts[0], "\n## File: "+f.Path+"\n"); got != want {
+				t.Errorf("%s: %s shown %v, want %v", c.Name, f.Path, got, want)
 			}
 		}
 	}

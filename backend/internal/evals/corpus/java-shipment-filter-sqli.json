@@ -27,6 +27,10 @@
         29,
         32
       ],
+      "related": [
+        "src/main/java/com/example/shipping/web/ShipmentController.java",
+        "src/main/java/com/example/shipping/service/ShipmentService.java"
+      ],
       "category": "injection",
       "critical": true,
       "headline": "findByCarrier concatenates the carrier request parameter into the SQL statement.",

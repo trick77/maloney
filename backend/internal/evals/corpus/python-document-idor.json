@@ -36,6 +36,7 @@
           ]
         }
       ],
+      "related": ["app/routes/documents.py", "app/repositories/document_repository.py"],
       "category": "auth_bypass",
       "critical": true,
       "headline": "get_document returns any user's document: it loads by id and never checks that the caller owns it.",

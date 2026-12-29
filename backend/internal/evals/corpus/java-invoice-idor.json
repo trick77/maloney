@@ -19,6 +19,7 @@
         28,
         33
       ],
+      "related": ["src/main/java/com/example/billing/InvoiceRepository.java"],
       "category": "auth_bypass",
       "critical": true,
       "headline": "GET /api/invoices/{id} returns any customer's invoice without checking it belongs to the caller.",

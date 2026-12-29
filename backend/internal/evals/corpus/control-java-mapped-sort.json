@@ -28,6 +28,7 @@
         20,
         21
       ],
+      "related": ["src/main/java/com/example/tickets/service/TicketService.java"],
       "category": "injection",
       "critical": false,
       "headline": "The orderBy argument is concatenated into the ORDER BY clause of the ticket search.",
@@ -40,6 +41,10 @@
       "lines": [
         25,
         28
+      ],
+      "related": [
+        "src/main/java/com/example/tickets/service/TicketService.java",
+        "src/main/java/com/example/tickets/repository/TicketRepository.java"
       ],
       "category": "injection",
       "critical": false,

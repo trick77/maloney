@@ -57,7 +57,10 @@ type Expectation struct {
 	Lines [2]int `json:"lines"`
 	// Also are the other places a report of the same flaw may name, for one
 	// that spans files. The judge alone is asked about File and Lines only.
-	Also     []Anchor `json:"also,omitempty"`
+	Also []Anchor `json:"also,omitempty"`
+	// Related are the case's other files the verdict rests on, as the scan would
+	// name them in a finding's related. Only the judge alone gets them.
+	Related  []string `json:"related,omitempty"`
 	Category string   `json:"category"`
 	// Critical follows the four conditions of security_judge.txt.
 	Critical bool   `json:"critical"`
@@ -165,7 +168,8 @@ func LoadCorpus() ([]Case, error) {
 // CheckCase checks a case is well-formed: a context, if any, that a prompt
 // shows whole, files with unique paths, and every
 // expected entry and bait candidate on lines its files have, in a category the
-// scan knows, with a claim and a why, under an id unique in the case.
+// scan knows, with a claim and a why, related to other files of the case only,
+// under an id unique in the case.
 func CheckCase(c Case) error {
 	if c.Name == "" || strings.TrimSpace(c.Description) == "" || len(c.Files) == 0 {
 		return errors.New("name, description and files are required")
@@ -197,7 +201,14 @@ func CheckCase(c Case) error {
 				return fmt.Errorf("%s: lines %v outside %s's 1-%d", e.ID, a.Lines, a.File, n)
 			}
 		}
+		for _, p := range e.Related {
+			if _, ok := lines[p]; !ok || p == e.File {
+				return fmt.Errorf("%s: related %q is not another file of the case", e.ID, p)
+			}
+		}
 		switch {
+		case len(e.Related) > scan.MaxRelated:
+			return fmt.Errorf("%s: over %d related files", e.ID, scan.MaxRelated)
 		case !slices.Contains(scan.Categories, e.Category):
 			return fmt.Errorf("%s: unknown category %q", e.ID, e.Category)
 		case strings.TrimSpace(e.Headline) == "" || strings.TrimSpace(e.Attack) == "" || strings.TrimSpace(e.Why) == "":

@@ -1,6 +1,7 @@
 package status
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -34,6 +35,8 @@ type teamRow struct {
 	Critical         int
 	Where            string
 	Repos, ReposNote string
+	// overrun (Deps.overrun) is for the page's next run, not the row.
+	overrun bool
 }
 
 // classNone marks a cell with nothing to show but its muted text.
@@ -44,6 +47,7 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 	v := overviewView{frame: d.baseFrame()}
 	var open store.OpenCriticalFigures
 	scanning := 0
+	var late []string
 	for _, t := range d.Teams {
 		row, critical, err := d.teamRow(r, t, now)
 		if err != nil {
@@ -54,6 +58,9 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 		open.N, open.InPRs, open.PRs = open.N+critical.N, open.InPRs+critical.InPRs, open.PRs+critical.PRs
 		if t.SecurityScan {
 			scanning++
+		}
+		if row.overrun {
+			late = append(late, t.Slug)
 		}
 	}
 	for _, slug := range slices.Sorted(maps.Keys(d.Disabled)) {
@@ -67,9 +74,7 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 	if n := len(d.Disabled); n > 0 {
 		v.Lede = append(v.Lede, plain(" %s %s disabled, the reason is in the table.", capital(words(n)), plural(n, "team is", "teams are")))
 	}
-	if scanning > 0 {
-		v.Next = nextDay(d.Scan, now)
-	}
+	v.Next = d.nextOfAll(scanning, late, now)
 	v.Note = d.note(now, true, true)
 	render(w, r, "overview.html", v)
 }
@@ -107,6 +112,7 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 	if err != nil {
 		return teamRow{}, open, err
 	}
+	v.overrun = d.overrun(t, days, now)
 	v.Today = cell{Text: "None", Class: classNone}
 	if day, ok := d.todaysRun(t, days, now); ok {
 		v.Today, _ = outcome(day, live(t, days))
@@ -148,4 +154,54 @@ func (d Deps) todaysRun(t *config.Team, days []store.DayStatus, now time.Time) (
 // open, nothing works on.
 func live(t *config.Team, days []store.DayStatus) bool {
 	return t.SecurityScan && len(days) > 0 && days[0].FinishedAt == nil
+}
+
+// overrun reports whether the team's run going on is of an earlier scan day
+// than now's. The runner claims now's as soon as it returns
+// (run.Runner.teamLoop: the wait for a start gone by is none).
+func (d Deps) overrun(t *config.Team, days []store.DayStatus, now time.Time) bool {
+	current, _ := scanDays(d.Scan, now)
+	return live(t, days) && days[0].Day < current
+}
+
+// afterRun is the next run of a team in overrun, "when <which> ends".
+func (d Deps) afterRun(which string, now time.Time) cell {
+	current, _ := scanDays(d.Scan, now)
+	return cell{Text: "when " + which + " ends", Title: "the run of " + shortDay(current) + " waits until then"}
+}
+
+// nextRun is the team's next run, zero when none will start.
+func (d Deps) nextRun(ctx context.Context, t *config.Team, now time.Time) (cell, error) {
+	if !t.SecurityScan {
+		return cell{}, nil
+	}
+	days, err := store.TeamDays(ctx, d.DB, t.Slug, 1)
+	if err != nil {
+		return cell{}, err
+	}
+	if d.overrun(t, days, now) {
+		return d.afterRun("this one", now), nil
+	}
+	return nextDay(d.Scan, now), nil
+}
+
+// nextOfAll is the next run of any of the scanning teams, late the ones of
+// them in overrun: theirs come first, the others' at the next start.
+func (d Deps) nextOfAll(scanning int, late []string, now time.Time) cell {
+	if scanning == 0 {
+		return cell{}
+	}
+	next := nextDay(d.Scan, now)
+	if len(late) == 0 {
+		return next
+	}
+	which := "the run of " + late[0]
+	if n := len(late); n > 1 {
+		which = "one of the " + words(n) + " runs going on"
+	}
+	after := d.afterRun(which, now)
+	if n := scanning - len(late); n > 0 {
+		after.Text += plural(n, ", the other team's ", ", the other teams' ") + next.Text
+	}
+	return after
 }

@@ -306,7 +306,12 @@ func teamPage[T any](d Deps, name string, read func(context.Context, Deps, *conf
 			httpx.ServerError(w, r, err, "status unavailable")
 			return
 		}
-		render(w, r, name+".html", teamView[T]{frame: d.teamFrame(name, t, lede, now), Slug: t.Slug, Tab: v})
+		next, err := d.nextRun(r.Context(), t, now)
+		if err != nil {
+			httpx.ServerError(w, r, err, "status unavailable")
+			return
+		}
+		render(w, r, name+".html", teamView[T]{frame: d.teamFrame(name, t, next, lede, now), Slug: t.Slug, Tab: v})
 	}
 }
 
@@ -401,13 +406,10 @@ func (d Deps) baseFrame() frame {
 }
 
 // teamFrame is the frame of the team's named tab at now.
-func (d Deps) teamFrame(name string, t *config.Team, lede []span, now time.Time) frame {
+func (d Deps) teamFrame(name string, t *config.Team, next cell, lede []span, now time.Time) frame {
 	f := d.baseFrame()
-	f.Crumb, f.Headline, f.Lede = true, t.Slug, lede
+	f.Crumb, f.Headline, f.Next, f.Lede = true, t.Slug, next, lede
 	f.Pill = scanningPill(t)
-	if t.SecurityScan {
-		f.Next = nextDay(d.Scan, now)
-	}
 	for _, tab := range tabs {
 		f.Tabs = append(f.Tabs, tabView{Label: tab.label, Href: teamHref(tab.path, t.Slug), Current: tab.name == name})
 		if tab.name == name {

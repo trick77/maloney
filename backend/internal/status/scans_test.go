@@ -383,6 +383,57 @@ func TestOutcomeLabels(t *testing.T) {
 	}
 }
 
+// A run past the next day's start holds that day's run back until it ends; up
+// to the start, and once it ended, the next run has its time.
+func TestNextRunOfAnOverrun(t *testing.T) {
+	beta, off := alpha(), alpha()
+	beta.Slug, off.Slug, off.SecurityScan = "beta", "off", false
+	d := deps(t, []*config.Team{alpha(), off}, nil)
+	s := seeder{t: t, db: d.DB}
+	s.day("alpha", "2026-12-13", t0.Add(-32*time.Hour), "", time.Time{})
+	// Left open when it was switched off: nothing works on it.
+	s.day("off", "2026-12-13", t0.Add(-32*time.Hour), "", time.Time{})
+	start := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+	at := func(now time.Time) { d.Now = func() time.Time { return now } }
+	const waits = `<span title="The run of Dec 14 waits until then">Next run <b>when `
+	next := func(want string, paths ...string) {
+		t.Helper()
+		for _, path := range paths {
+			body := page(t, d, path)
+			wantAll(t, body, want)
+			if n := strings.Count(body, "Next run"); n != 1 {
+				t.Errorf("%s: %d next runs", path, n)
+			}
+		}
+	}
+
+	at(start.Add(-time.Minute))
+	next("Next run <b>today, 02:00</b>", append(tabPaths, "/")...)
+	for _, now := range []time.Time{start, t0} {
+		at(now)
+		next(waits+"this one ends</b></span>", tabPaths...)
+		next(waits+"the run of alpha ends</b></span>", "/")
+	}
+	if strings.Contains(page(t, d, "/?team=off"), "Next run") {
+		t.Error("a next run of a team switched off")
+	}
+
+	// Another team keeps the usual start, until it is late too.
+	d.Teams = append(d.Teams, beta)
+	next(waits+"the run of alpha ends, the other team&#39;s tomorrow, 02:00</b></span>", "/")
+	next("Next run <b>tomorrow, 02:00</b>", "/?team=beta")
+	s.day("beta", "2026-12-13", t0.Add(-32*time.Hour), "", time.Time{})
+	next(waits+"one of the two runs going on ends</b></span>", "/")
+
+	// The day's own run, going on.
+	for _, team := range []string{"alpha", "beta"} {
+		_, err := store.FinishDaysBefore(t.Context(), s.db, team, "2026-12-14", store.DayInterrupted, t0)
+		s.must(err)
+		s.day(team, "2026-12-14", t0, "", time.Time{})
+	}
+	next("Next run <b>tomorrow, 02:00</b>", append(tabPaths, "/")...)
+}
+
 // The newest open day of a team that scans is the run going on, past the next
 // day's start too: the runner stops no run there. Closed by the runner, or left
 // by a team switched off, it is interrupted.

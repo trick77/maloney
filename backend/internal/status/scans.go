@@ -133,6 +133,19 @@ func (d Deps) repos(ctx context.Context, t *config.Team) (repos []teamRepo, list
 	return repos, listed, nil
 }
 
+// heldOf are the repositories the figures cover: one the team gave up keeps
+// its row, but its scan will never go on and would hold the coverage down for
+// good.
+func heldOf(repos []teamRepo) []teamRepo {
+	var out []teamRepo
+	for _, r := range repos {
+		if r.Held {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // repoKey is a repo as compared: project key upper case, slug lower case,
 // as the forge compares both.
 func repoKey(project, repo string) store.RepoRef {
@@ -155,12 +168,13 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	live := live(t, days)
 
 	var v scansView
-	reads := make([]reading, len(repos))
-	for i, r := range repos {
+	held := heldOf(repos)
+	reads := make([]reading, len(held))
+	for i, r := range held {
 		reads[i] = readingOf(r)
 	}
-	v.Cover, v.CoverSum = coverage(repos, reads, live)
-	v.Repos, v.RepoHint = groups(repos, reads, t, live, now)
+	v.Cover, v.CoverSum = coverage(held, reads, live)
+	v.Repos, v.RepoHint = groups(repos, t, live, now)
 	if !listed {
 		v.RepoHint = append(v.RepoHint, plain(" A run lists the team's repositories first, so ones never scanned may be missing here."))
 	}
@@ -327,8 +341,9 @@ func coverLede(reads []reading) []span {
 // --- repositories ---------------------------------------------------------------
 
 // groups are the repositories' rows by project, and the hint above them; one
-// project needs no row of its own, the hint names it.
-func groups(repos []teamRepo, reads []reading, t *config.Team, live bool, now time.Time) ([]repoGroup, []span) {
+// project needs no row of its own, the hint names it. A project's sums are over
+// the repositories the team holds (heldOf).
+func groups(repos []teamRepo, t *config.Team, live bool, now time.Time) ([]repoGroup, []span) {
 	if len(repos) == 0 {
 		return nil, nil
 	}
@@ -341,8 +356,12 @@ func groups(repos []teamRepo, reads []reading, t *config.Team, live bool, now ti
 			out, in, by, last = append(out, repoGroup{Key: r.Project}), append(in, nil), append(by, map[string]int{}), k
 		}
 		g := len(out) - 1
-		out[g].Repos = append(out[g].Repos, repoRow(r, reads[i], t, live, now))
-		in[g] = append(in[g], reads[i])
+		read := readingOf(r)
+		out[g].Repos = append(out[g].Repos, repoRow(r, read, t, live, now))
+		if !r.Held {
+			continue
+		}
+		in[g] = append(in[g], read)
 		if r.Status != nil {
 			for status, n := range r.Status.Findings {
 				by[g][status] += n
@@ -356,9 +375,14 @@ func groups(repos []teamRepo, reads []reading, t *config.Team, live bool, now ti
 		return out, []span{plain("All in %s ", t.Forge.ProjectNoun()), {Text: key, Class: classCode}, plain(".%s", rest)}
 	}
 	for g := range out {
-		n := len(out[g].Repos)
+		n := len(in[g])
 		out[g].Count = fmt.Sprintf("%d %s", n, plural(n, "repository", "repositories"))
-		out[g].Read, out[g].Counts = sumOf(in[g]), counts(by[g])
+		if left := len(out[g].Repos) - n; left > 0 {
+			out[g].Count += fmt.Sprintf(", %d not in the latest list", left)
+		}
+		if n > 0 {
+			out[g].Read, out[g].Counts = sumOf(in[g]), counts(by[g])
+		}
 	}
 	return out, []span{plain("By %s.%s", t.Forge.ProjectNoun(), rest)}
 }

@@ -170,6 +170,8 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.findings(gw, team, "PAY", "card-gateway", store.FindingNotCritical, 1)
 
 	s.ended(team, "PAY", "ledger", "c0ffee1234567890", store.ScanAbandoned, store.EndTooManyFailures, dayStart(5), dayStart(5).Add(30*time.Minute))
+	// Deleted on the forge, so not in the team's list.
+	s.ended(team, "PAY", "legacy-billing", "77aa66bb55cc44dd", store.ScanAbandoned, store.EndRepoGone, dayStart(9), dayStart(8))
 	s.ended(team, "PAY", "refunds", "aa11bb22cc33dd44", store.ScanCompleted, "", dayStart(4), dayStart(4).Add(50*time.Minute))
 	s.pr(team, "PAY", "refunds", 0, dayStart(4).Add(51*time.Minute))
 	cut := s.ended(team, "PAY", "fraud-rules", "3d2c1b0a99887766", store.ScanCompleted, store.EndChunkLimit, dayStart(3),

@@ -233,6 +233,49 @@ func TestNotScannedYet(t *testing.T) {
 	}
 }
 
+// A repository the team gave up keeps its row and is in no figure, once a run
+// has listed the team's repositories; before that nobody knows, and all count.
+func TestRepositoriesNoLongerHeld(t *testing.T) {
+	d, s := statsDeps(t)
+	s.completed("alpha", "PAY", "api", "", 100, 0, t0.Add(-3*time.Hour))
+	deleted := s.running("alpha", "PAY", "deleted", "c", 200, 40, 0, t0.Add(-50*time.Hour), t0.Add(-49*time.Hour))
+	s.findings(deleted, "alpha", "PAY", "deleted", store.FindingNotCritical, 3)
+	s.must(store.EndScan(t.Context(), s.db, deleted, store.ScanAbandoned, store.EndRepoGone, t0.Add(-49*time.Hour)))
+	s.completed("alpha", "OPS", "moved", "", 50, 0, t0.Add(-4*time.Hour))
+	var refs []store.RepoRef
+	d.Repos = func(string) []store.RepoRef { return refs }
+
+	const repositories = `<td class="num" data-label="Repositories">`
+	wantAll(t, page(t, d, "/?team=alpha"), "<b>2 of 3</b> repositories are read in full, 1 in part.",
+		`<span class="nm">deleted</span><span class="pc">20%</span>`, "<b>190 of 350</b> files read in the three repositories",
+		`<b>PAY</b> 2 repositories</th><td>140 of 300 files, 46%</td>`, `<b>OPS</b> 1 repository</th><td>All 50 files</td>`)
+	wantAll(t, page(t, d, "/"), repositories+`3 <span class="of">scanned</span></td>`)
+
+	refs = []store.RepoRef{{Project: "PAY", Repo: "api"}, {Project: "PAY", Repo: "fresh"}}
+	body := page(t, d, "/?team=alpha")
+	wantAll(t, body, "<b>1 of 2</b> repositories is read in full, 1 not at all.", "<b>100 of 100</b> files read in the one repository",
+		`<b>PAY</b> 2 repositories, 1 not in the latest list</th><td>100 of 100 known files</td><td></td><td></td><td><span class="na">None</span></td>`,
+		`<b>OPS</b> 0 repositories, 1 not in the latest list</th><td></td>`,
+		// the rows stay, with what they had
+		`<span class="name">deleted</span>`, `<span class="l2">40 of 200 files, 20%</span>`, `<b>3</b>not critical`,
+		`<span class="name">moved</span>`, "Not in the team&#39;s latest repository list")
+	for _, not := range []string{`<span class="nm">deleted</span>`, `<span class="nm">moved</span>`} {
+		if strings.Contains(body, not) {
+			t.Errorf("a coverage cell for a repository given up: %s", not)
+		}
+	}
+	wantAll(t, page(t, d, "/"), repositories+`2</td>`)
+
+	// None left: no coverage, the rows still there.
+	refs = []store.RepoRef{}
+	body = page(t, d, "/?team=alpha")
+	wantAll(t, body, "<p>No critical finding is open.</p>", `<span class="name">api</span>`)
+	if strings.Contains(body, "<h2>Coverage</h2>") {
+		t.Error("coverage of no repository")
+	}
+	wantAll(t, page(t, d, "/"), repositories+`0</td>`)
+}
+
 // Every state of a repository says what happens next, as the runner does it.
 func TestRepoState(t *testing.T) {
 	pr := &store.PR{}

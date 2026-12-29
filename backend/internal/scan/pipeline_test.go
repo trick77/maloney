@@ -219,7 +219,7 @@ func TestPipeline(t *testing.T) {
 		"auth":       map[string]any{"mechanism": "none", "enforced_by": []string{}, "public_routes": "/users"},
 		"validation": []string{}, "data_stores": []string{"database/sql"}, "notes": "One binary, one route.",
 	}))
-	prof := scan.Profile(ctx, client, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, scan.Notes{}, shown)})
+	prof := scan.Profile(ctx, client, scan.ProfileRequest{Prompt: scan.RenderProfilePrompt(prompts.SecurityProfile, repoName, shown)})
 	if prof.Outcome != llm.OutcomeOK || prof.JSON == "" || !slices.Equal(prof.Profile.Frameworks, []string{"net/http"}) {
 		t.Fatalf("Profile() = %+v", prof)
 	}

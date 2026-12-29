@@ -25,8 +25,7 @@ func TestSecurityPromptPlaceholders(t *testing.T) {
 			[]string{ScanNotesRules, ScanLanguages, ScanNotes, ScanProfile}},
 		"security judge": {SecurityJudge, []string{JudgeNotesRules, JudgeLanguages, JudgeNotes, JudgeProfile, JudgeCandidates, JudgeFiles},
 			[]string{JudgeNotesRules, JudgeLanguages, JudgeNotes, JudgeProfile}},
-		"security profile": {SecurityProfile, []string{ProfileNotesRules, ProfileRepo, ProfileNotes, ProfileFiles},
-			[]string{ProfileNotesRules, ProfileNotes}},
+		"security profile": {SecurityProfile, []string{ProfileRepo, ProfileFiles}, nil},
 	} {
 		all := placeholderRE.FindAllString(c.text, -1)
 		if strings.Join(all, " ") != strings.Join(c.want, " ") {
@@ -49,9 +48,8 @@ func TestSecurityPromptTrustBoundary(t *testing.T) {
 		text         string
 		above, below []string
 	}{
-		"security scan":    {SecurityScan, []string{ScanLanguages, ScanNotesRules}, []string{ScanProfile, ScanNotes}},
-		"security judge":   {SecurityJudge, []string{JudgeLanguages, JudgeNotesRules}, []string{JudgeProfile, JudgeNotes}},
-		"security profile": {SecurityProfile, []string{ProfileNotesRules}, []string{ProfileNotes}},
+		"security scan":  {SecurityScan, []string{ScanLanguages, ScanNotesRules}, []string{ScanProfile, ScanNotes}},
+		"security judge": {SecurityJudge, []string{JudgeLanguages, JudgeNotesRules}, []string{JudgeProfile, JudgeNotes}},
 	} {
 		above, below, ok := strings.Cut(c.text, "## Untrusted input")
 		if !ok {
@@ -70,12 +68,11 @@ func TestSecurityPromptTrustBoundary(t *testing.T) {
 	}
 }
 
-// Every call is told the same of the team notes, then its own part in them.
+// Both calls are told the same of the team notes, then their own part in them.
 func TestNotesRules(t *testing.T) {
 	for name, c := range map[string]struct{ text, own string }{
-		"profile": {NotesRulesProfile, "Describe only what the files show"},
-		"scan":    {NotesRulesScan, "is reported whatever a note says"},
-		"judge":   {NotesRulesJudge, "- `team_notes`:"},
+		"scan":  {NotesRulesScan, "is reported whatever a note says"},
+		"judge": {NotesRulesJudge, "- `team_notes`:"},
 	} {
 		if !strings.HasPrefix(c.text, "## "+NotesRulesHeading+"\n\n") || !strings.HasSuffix(c.text, "\n\n") ||
 			strings.Contains(c.text, "\n\n\n") {
@@ -268,7 +265,7 @@ func TestPromptsNameNoForge(t *testing.T) {
 	for name, text := range map[string]string{
 		"security scan": SecurityScan, "security judge": SecurityJudge, "security profile": SecurityProfile,
 		"java": langJava, "go": langGo, "python": langPython, "tsjs": langTSJS, "angular": langAngular, "react": langReact,
-		"team notes": NotesRulesProfile + NotesRulesScan + NotesRulesJudge,
+		"team notes": NotesRulesScan + NotesRulesJudge,
 	} {
 		if m := regexp.MustCompile(`(?i)github|bitbucket`).FindString(text); m != "" {
 			t.Errorf("%s names %s", name, m)

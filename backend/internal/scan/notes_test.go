@@ -65,14 +65,13 @@ func TestReadNotes(t *testing.T) {
 	}
 }
 
-// notesPrompts are the three prompts with notes, and what each is told about
+// notesPrompts are the two prompts with notes, and what each is told about
 // them.
 func notesPrompts(n Notes) map[string][2]string {
 	f := chunk.File{Path: "a.go", Content: "package a\n"}
 	shown := []ShownFile{{File: f}}
 	return map[string][2]string{
-		"profile": {RenderProfilePrompt(prompts.SecurityProfile, "P/r @ c", n, shown), prompts.NotesRulesProfile},
-		"scan":    {RenderScanPrompt(prompts.SecurityScan, "P/r @ c", "Express", n, []files.Ecosystem{files.Go}, []chunk.File{f}), prompts.NotesRulesScan},
+		"scan": {RenderScanPrompt(prompts.SecurityScan, "P/r @ c", "Express", n, []files.Ecosystem{files.Go}, []chunk.File{f}), prompts.NotesRulesScan},
 		"judge": {RenderSecurityJudgePrompt(prompts.SecurityJudge, "Express", n, []files.Ecosystem{files.Go},
 			[]Candidate{{ID: 1, Finding: Finding{File: "a.go"}}}, shown), prompts.NotesRulesJudge},
 	}

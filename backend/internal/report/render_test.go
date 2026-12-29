@@ -65,7 +65,8 @@ func TestPRDescriptionCut(t *testing.T) {
 		}
 	}
 	end := store.EndChunkLimit
-	s := &store.Scan{CommitID: commit, EndReason: &end, FilesScanned: 38, FilesSkipped: 2, FilesTotal: 130}
+	s := &store.Scan{CommitID: commit, EndReason: &end, FilesScanned: 18, FilesSkipped: 2, FilesTotal: 110,
+		FilesUnchanged: 20}
 	if f := factsOf(s, 2, 2, "m"); f != cut {
 		t.Errorf("factsOf cut scan = %+v, want %+v", f, cut)
 	}

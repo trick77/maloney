@@ -91,7 +91,7 @@ func textsOf(lang config.Lang) texts {
 				"once this one is merged or declined; when the repository changed in the meantime, it is scanned " +
 				"again instead.",
 			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
-				"files, the rest was not scanned.",
+				"files, the next scan goes on with the rest.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
 				"and not reported again. A reason may follow after a colon.\n\n" +
 				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
@@ -122,7 +122,7 @@ func textsOf(lang config.Lang) texts {
 			"sobald dieser gemergt oder abgelehnt ist; hat sich das Repository inzwischen geändert, wird es " +
 			"stattdessen neu gescannt.",
 		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
-			"Dateien erreicht, der Rest wurde nicht gescannt.",
+			"Dateien erreicht, der nächste Scan macht mit dem Rest weiter.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
 			"stummgeschaltet und nicht mehr gemeldet. Nach einem Doppelpunkt kann eine Begründung folgen.\n\n" +
 			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
@@ -163,7 +163,8 @@ type prFacts struct {
 	// Commit is the scanned commit, Marker the marker file's path.
 	Commit, Marker string
 	// Cut: the scan ended at the chunk limit (store.EndChunkLimit) after
-	// FilesReached (scanned or skipped) of FilesTotal files.
+	// FilesReached (scanned, skipped or read by an earlier scan) of the
+	// repository's FilesTotal files.
 	Cut                      bool
 	FilesReached, FilesTotal int
 }
@@ -173,7 +174,7 @@ type prFacts struct {
 func factsOf(s *store.Scan, critical, held int, marker string) prFacts {
 	return prFacts{Critical: critical, Left: critical - held, Commit: s.CommitID, Marker: marker,
 		Cut:          s.EndReason != nil && *s.EndReason == store.EndChunkLimit,
-		FilesReached: s.FilesScanned + s.FilesSkipped, FilesTotal: s.FilesTotal}
+		FilesReached: s.FilesUnchanged + s.FilesScanned + s.FilesSkipped, FilesTotal: s.FilesUnchanged + s.FilesTotal}
 }
 
 // prDescription is the report PR's description: what it is, whether it

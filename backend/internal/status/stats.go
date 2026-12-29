@@ -40,6 +40,7 @@ const (
 	noCall   = "no model call"
 	noPriced = "no priced call"
 	noList   = "repository list not loaded yet"
+	noRepo   = "no repository to scan"
 )
 
 var (
@@ -191,19 +192,22 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 	if err != nil {
 		return findingsStats{}, nil, err
 	}
-	p, err := store.PRStats(ctx, d.DB, t.Slug, w, now)
+	// What is open now is the held repositories' alone; what happened in the
+	// period happened, whoever holds the repository since.
+	repos := d.repoList(t)
+	p, err := store.PRStats(ctx, d.DB, t.Slug, w, now, repos.holds)
 	if err != nil {
 		return findingsStats{}, nil, err
 	}
-	l, err := store.LifecycleStats(ctx, d.DB, t.Slug, w, now)
+	l, err := store.LifecycleStats(ctx, d.DB, t.Slug, w, now, repos.holds)
 	if err != nil {
 		return findingsStats{}, nil, err
 	}
-	open, err := store.OpenCritical(ctx, d.DB, t.Slug)
+	open, err := store.OpenCritical(ctx, d.DB, t.Slug, repos.holds)
 	if err != nil {
 		return findingsStats{}, nil, err
 	}
-	list, err := listOf(ctx, d, t, now)
+	list, err := listOf(ctx, d, t, repos, now)
 	if err != nil {
 		return findingsStats{}, nil, err
 	}
@@ -571,11 +575,12 @@ func tickStep(top int64) int64 {
 
 func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (operationsStats, []span, error) {
 	w := period(now)
-	c, err := store.CoverageStats(ctx, d.DB, t.Slug, w)
+	list := d.repoList(t)
+	c, err := store.CoverageStats(ctx, d.DB, t.Slug, w, list.holds)
 	if err != nil {
 		return operationsStats{}, nil, err
 	}
-	repos, listed, err := d.repos(ctx, t)
+	repos, err := d.repos(ctx, t, list)
 	if err != nil {
 		return operationsStats{}, nil, err
 	}
@@ -587,8 +592,8 @@ func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (o
 	if err != nil {
 		return operationsStats{}, nil, err
 	}
-	known := knownRepos{listed: listed, through: map[store.RepoRef]bool{}}
-	for _, r := range repos {
+	known := knownRepos{listed: list.loaded, through: map[store.RepoRef]bool{}}
+	for _, r := range heldOf(repos) {
 		through := false
 		if r.Status != nil {
 			st := r.Status.LastScan.Status
@@ -632,10 +637,10 @@ func repoFilesRow(f store.FileCoverage) repoFilesView {
 	return v
 }
 
-// knownRepos are a team's repos, scanned or listed. through says that the
-// first round is over for one: it has a completed scan, or its newest scan
-// ended without one (too large, abandoned). listed is false until the team's
-// list is loaded: more repos may exist then.
+// knownRepos are the repos the team holds (heldOf), scanned or listed. through
+// says that the first round is over for one: it has a completed scan, or its
+// newest scan ended without one (too large, abandoned). listed is false until
+// the team's list is loaded: more repos may exist then.
 type knownRepos struct {
 	listed  bool
 	through map[store.RepoRef]bool
@@ -655,17 +660,19 @@ func (v *operationsStats) coverage(c store.CoverageFigures, known knownRepos) {
 		repos.Value, repos.Of = strconv.Itoa(len(done)), fmt.Sprintf(" of %d", n)
 		repos.Meter = attr(100 * float64(len(done)) / float64(n))
 	default:
-		repos = repos.withheld("no repository known yet")
+		repos = repos.withheld(noRepo)
 	}
 
 	round := tile{Label: "Days per round", Title: "median time between a repository's two newest completed scans"}
-	finished := len(known.through) > 0
+	finished := true
 	for _, through := range known.through {
 		finished = finished && through
 	}
 	switch rounds := medianOf(c.Rounds); {
 	case !known.listed:
 		round = round.withheld(noList)
+	case len(known.through) == 0:
+		round = round.withheld(noRepo)
 	case !finished:
 		round = round.withheld("first round not finished")
 	case rounds == nil:

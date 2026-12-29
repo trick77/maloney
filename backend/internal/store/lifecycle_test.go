@@ -221,7 +221,7 @@ func TestOpenCritical(t *testing.T) {
 	ctx := t.Context()
 	count := func(want OpenCriticalFigures) {
 		t.Helper()
-		if got, err := OpenCritical(ctx, db, "a"); err != nil || got != want {
+		if got, err := OpenCritical(ctx, db, "a", nil); err != nil || got != want {
 			t.Errorf("open critical = %+v, %v; want %+v", got, err, want)
 		}
 	}
@@ -246,11 +246,26 @@ func TestOpenCritical(t *testing.T) {
 		}
 	}
 	count(OpenCriticalFigures{N: 3, InPRs: 2, PRs: 1})
+
+	// A second repo's counts add up with the first's, or leave it alone.
+	if _, err := InsertFindings(ctx, db, []Finding{{ScanID: 1, TeamSlug: "a", Project: "P", Repo: "other", Day: "2026-12-14",
+		File: "a.go", Line: 1, EndLine: 1, Category: "xss", Evidence: []string{"e"}, EvidenceHashes: []string{"h"},
+		Fingerprint: "f", Status: FindingCritical}}); err != nil {
+		t.Fatal(err)
+	}
+	count(OpenCriticalFigures{N: 4, InPRs: 2, PRs: 1})
+	for repo, want := range map[string]OpenCriticalFigures{"r": {N: 3, InPRs: 2, PRs: 1}, "other": {N: 1}, "none": {}} {
+		if got, err := OpenCritical(ctx, db, "a", only(repo)); err != nil || got != want {
+			t.Errorf("open critical in %s = %+v, %v; want %+v", repo, got, err, want)
+		}
+	}
+	exec(t, db, `DELETE FROM findings WHERE repo_slug = 'other'`)
+
 	if err := SetPRState(ctx, db, pr, PRDeclined, t0); err != nil {
 		t.Fatal(err)
 	}
 	count(OpenCriticalFigures{N: 3})
-	if got, err := OpenCritical(ctx, db, "b"); err != nil || got != (OpenCriticalFigures{}) {
+	if got, err := OpenCritical(ctx, db, "b", nil); err != nil || got != (OpenCriticalFigures{}) {
 		t.Errorf("another team's = %+v, %v", got, err)
 	}
 }
@@ -298,7 +313,7 @@ func TestLifecycleStats(t *testing.T) {
 		}
 	}
 
-	got, err := LifecycleStats(ctx, db, "a", StatsWindow{Since: since}, now)
+	got, err := LifecycleStats(ctx, db, "a", StatsWindow{Since: since}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +323,13 @@ func TestLifecycleStats(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("stats = %+v, want %+v", got, want)
+	}
+	// Left out, a repo has nothing open; what was fixed in it was fixed.
+	for i := range want.Open {
+		want.Open[i].Critical, want.Open[i].NotCritical = 0, 0
+	}
+	if got, err := LifecycleStats(ctx, db, "a", StatsWindow{Since: since}, now, only("other")); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("without the repo = %+v, %v; want %+v", got, err, want)
 	}
 }
 

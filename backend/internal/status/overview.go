@@ -89,7 +89,8 @@ func overviewHeadline(scanning, teams int) string {
 func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, store.OpenCriticalFigures, error) {
 	ctx := r.Context()
 	v := teamRow{Slug: t.Slug, Href: teamHref("./", t.Slug), Scanning: scanningPill(t), Max: d.Scan.MaxCallsPerDay}
-	open, err := store.OpenCritical(ctx, d.DB, t.Slug)
+	list := d.repoList(t)
+	open, err := store.OpenCritical(ctx, d.DB, t.Slug, list.holds)
 	if err != nil {
 		return teamRow{}, open, err
 	}
@@ -113,12 +114,12 @@ func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, 
 	} else if _, next := scanDays(d.Scan, now); t.SecurityScan && sameDay(next, now) {
 		v.Today.Text = "Not started yet"
 	}
-	repos, listed, err := d.repos(ctx, t)
+	repos, err := d.repos(ctx, t, list)
 	if err != nil {
 		return teamRow{}, open, err
 	}
 	switch {
-	case listed:
+	case list.loaded:
 		v.Repos = strconv.Itoa(len(heldOf(repos)))
 	case len(repos) > 0:
 		// How many the team holds is not known before a run listed them.

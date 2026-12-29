@@ -131,6 +131,11 @@ func TestFindingStats(t *testing.T) {
 	}
 }
 
+// only keeps P's repo of that name.
+func only(name string) RepoFilter {
+	return func(project, repo string) bool { return project == "P" && repo == name }
+}
+
 func TestPRStats(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
@@ -180,7 +185,7 @@ func TestPRStats(t *testing.T) {
 	pr("b", "open", step{PROpen, t0.Add(-40 * day)})
 	pr("b", "reopened", step{PROpen, t0}, step{PRDeclined, t0}, step{PROpen, t0}, step{PRMerged, t0})
 
-	got, err := PRStats(ctx, db, "a", statsWindow, t0.Add(day))
+	got, err := PRStats(ctx, db, "a", statsWindow, t0.Add(day), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,9 +194,14 @@ func TestPRStats(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("stats = %+v (oldest %v, median %v), want %+v", got, got.OldestOpen, got.MedianToClose, want)
 	}
+	// Of one repo the open PRs only; the closed ones were closed.
+	want.Open, want.OldestOpen = 1, ptr(t0.Add(-day))
+	if got, err := PRStats(ctx, db, "a", statsWindow, t0.Add(day), only("restored")); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("open in one repo = %+v, %v; want %+v", got, err, want)
+	}
 	// The reopened one alone: counted from its first open.
 	exec(t, db, `DELETE FROM prs WHERE team_slug = 'a' AND repo_slug <> 'reopened'`)
-	got, err = PRStats(ctx, db, "a", statsWindow, t0.Add(day))
+	got, err = PRStats(ctx, db, "a", statsWindow, t0.Add(day), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +350,7 @@ func TestCoverageStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := CoverageStats(ctx, db, "a", statsWindow)
+	got, err := CoverageStats(ctx, db, "a", statsWindow, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +364,11 @@ func TestCoverageStats(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("stats = %+v, want %+v", got, want)
+	}
+	want = CoverageFigures{Completed: []RepoRef{again}, EverCompleted: []RepoRef{again},
+		Rounds: map[RepoRef]time.Duration{again: day}, FilesTotal: 6, FilesSkipped: 2}
+	if got, err := CoverageStats(ctx, db, "a", statsWindow, only("again")); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("of one repo = %+v, %v; want %+v", got, err, want)
 	}
 }
 
@@ -445,7 +460,7 @@ func TestStatsOfAnEmptyTeam(t *testing.T) {
 	findings, err := FindingStats(ctx, db, "a", statsWindow)
 	check("findings", findings, FindingFigures{ByStatus: map[string]int{FindingDroppedValidation: 0, FindingRepeat: 0,
 		FindingUnjudged: 0, FindingJudgedDropped: 0, FindingNotCritical: 0, FindingCritical: 0, FindingMuted: 0}}, err)
-	prs, err := PRStats(ctx, db, "a", statsWindow, t0)
+	prs, err := PRStats(ctx, db, "a", statsWindow, t0, nil)
 	check("prs", prs, PRFigures{}, err)
 	cost, err := CostStats(ctx, db, "a", statsWindow)
 	check("cost", cost, CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0},
@@ -454,7 +469,7 @@ func TestStatsOfAnEmptyTeam(t *testing.T) {
 	check("tokens", tokens, TokenFigures{}, err)
 	repos, err := RepoCosts(ctx, db, "a", statsWindow)
 	check("repos", repos, []RepoCost(nil), err)
-	coverage, err := CoverageStats(ctx, db, "a", statsWindow)
+	coverage, err := CoverageStats(ctx, db, "a", statsWindow, nil)
 	check("coverage", coverage, CoverageFigures{Rounds: map[RepoRef]time.Duration{}}, err)
 	calls, err := CallStats(ctx, db, "a", statsWindow)
 	check("calls", calls, CallFigures{ByOutcome: map[string]int{}}, err)

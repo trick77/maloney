@@ -171,8 +171,8 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 // work scans the running scan from its cursor while calls and money remain:
 // the profile first, unless it took one over (knownProfile), before its first
 // chunk with something to show, then chunk by chunk. At the last chunk, or once Scan.MaxChunksPerRepo chunks were
-// answered (store.EndChunkLimit), it completes the scan, judged and reported
-// whatever the day spent; when the
+// answered and the file they ended in is read whole (store.EndChunkLimit), it
+// completes the scan, judged and reported whatever the day spent; when the
 // calls or the day's money run out first (spent), it judges what was found
 // so far and leaves the scan running. A scan whose row vanished meanwhile
 // ended (vanished).
@@ -201,11 +201,14 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 		if cur.Index >= len(paths) {
 			return w.complete(ctx, sr, len(paths), "")
 		}
-		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo && (cur.Line <= 1 || s.FilesScanned > 0) {
+		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo && cur.Line <= 1 {
 			// The order puts entry points first: what the cap cuts is the
-			// tail, and the scan completes with what it has. The next one
-			// starts with the file the cap would cut, so one it cuts as the
-			// scan's first would never be read: that one is read to its end.
+			// tail, and the scan completes with what it has. It cuts between
+			// files only: a file cut open is read again from its first line, and
+			// with changed files in front of it in every scan never to its end.
+			// files.MaxFileSize bounds what that adds: at the default
+			// ChunkTokens 1 MiB of code is 3 chunks, of blank lines 22, one of
+			// them within the cap.
 			return w.complete(ctx, sr, cur.Index, store.EndChunkLimit)
 		}
 		if limit, err := w.spent(ctx); err != nil {
@@ -232,7 +235,6 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			if ch.Done {
 				return w.complete(ctx, sr, len(paths), "")
 			}
-			s.FilesScanned += ch.Scanned
 			cur = ch.Next
 			continue
 		}
@@ -290,7 +292,6 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			r.log.InfoContext(ctx, "finding_reopened", "project", s.Project, "repo", s.Repo, "scan", s.ID, "finding", id)
 		}
 		s.ChunksScanned++
-		s.FilesScanned += ch.Scanned
 		r.log.InfoContext(ctx, "chunk_scanned", "project", s.Project, "repo", s.Repo, "scan", s.ID,
 			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
 			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))

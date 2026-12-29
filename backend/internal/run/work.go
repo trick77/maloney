@@ -151,7 +151,7 @@ func (w *dayWork) replace(ctx context.Context, s *store.Scan, repo gitrepo.Repo,
 	w.worked = true
 	w.r.log.InfoContext(ctx, "scan_replaced", "project", s.Project, "repo", s.Repo, "old_scan", s.ID, "scan", id,
 		"commit", shortSHA(commit))
-	w.logResolved(ctx, sr.scan, fixed)
+	w.logResolved(ctx, sr.scan, fixed, store.ResolvedGone)
 	return w.work(ctx, sr)
 }
 
@@ -190,12 +190,12 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 	cur := chunk.Cursor{Index: s.NextIndex, Line: s.NextLine}
 	for {
 		if cur.Index >= len(paths) {
-			return w.complete(ctx, sr)
+			return w.complete(ctx, sr, len(paths), "")
 		}
 		if s.ChunksScanned >= r.d.Scan.MaxChunksPerRepo {
 			// The order puts entry points first: what the cap cuts is the
 			// tail, and the scan completes with what it has.
-			return w.completeAs(ctx, sr, store.EndChunkLimit)
+			return w.complete(ctx, sr, cur.Index, store.EndChunkLimit)
 		}
 		if limit, err := w.spent(ctx); err != nil {
 			return err
@@ -219,7 +219,7 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 				return err
 			}
 			if ch.Done {
-				return w.complete(ctx, sr)
+				return w.complete(ctx, sr, len(paths), "")
 			}
 			cur = ch.Next
 			continue
@@ -255,7 +255,8 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			return err
 		}
 		ids, err := store.CommitChunk(ctx, db, store.ChunkWrite{
-			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day},
+			Site: store.FindingSite{ScanID: s.ID, TeamSlug: w.team.Slug, Project: s.Project, Repo: s.Repo, Day: w.day,
+				FileOIDs: fileOIDs(sr.tree, ch.Files)},
 			Call: call, Answer: ans, Marks: marks, Next: ch.Next, Done: ch.Done, Scanned: ch.Scanned, Skipped: len(ch.Skipped),
 		}, r.now())
 		if err != nil {
@@ -270,10 +271,21 @@ func (w *dayWork) scanWork(ctx context.Context, sr *scanRun) error {
 			"index", cur.Index, "files", len(ch.Files), "kept", len(ans.Kept), "repeats", len(ans.Repeats),
 			"dropped", len(ans.Dropped), "muted", len(marks.Muted), "known", len(marks.RepeatOf))
 		if ch.Done {
-			return w.complete(ctx, sr)
+			return w.complete(ctx, sr, len(paths), "")
 		}
 		cur = ch.Next
 	}
+}
+
+// fileOIDs are the blob ids of the chunk's files, by path.
+func fileOIDs(tree *gitrepo.Tree, fs []chunk.File) map[string]string {
+	out := map[string]string{}
+	for _, f := range fs {
+		if e, ok := tree.Entry(f.Path); ok {
+			out[f.Path] = e.OID()
+		}
+	}
+	return out
 }
 
 func (w *dayWork) callSite(s *store.Scan) store.CallSite {
@@ -505,25 +517,31 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 	})
 }
 
-// complete judges the scan's unjudged findings, ends it completed, reports
-// it and deletes its clone.
-func (w *dayWork) complete(ctx context.Context, sr *scanRun) error {
-	return w.completeAs(ctx, sr, "")
-}
-
-// completeAs is complete with an end reason: "" for a scan that reached the
-// end of its order, store.EndChunkLimit for one cut at the chunk cap.
-func (w *dayWork) completeAs(ctx context.Context, sr *scanRun, reason string) error {
+// complete judges the scan's unjudged findings, ends it completed, resolving
+// what it did not find again (notFoundAgain), reports it and deletes its
+// clone. read is the index the cursor stands at, every file before it done;
+// reason the end reason: "" for a scan that reached the end of its order,
+// store.EndChunkLimit for one cut at the chunk cap.
+func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason string) error {
 	r, s := w.r, sr.scan
 	if ended, err := w.judgeAll(ctx, sr, true); err != nil || ended {
 		return err
 	}
-	if err := store.EndScan(ctx, r.d.DB, s.ID, store.ScanCompleted, reason, r.now()); err != nil {
+	fixed, readErr, err := w.notFoundAgain(ctx, sr, read)
+	if err != nil {
+		return err
+	}
+	if readErr != nil {
+		sr.close()
+		return w.gitFailure(ctx, s, sr.repo, "resolve_read", readErr)
+	}
+	if err := store.CompleteScan(ctx, r.d.DB, s.ID, reason, idsOf(fixed), r.now()); err != nil {
 		return err
 	}
 	w.worked = true
 	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "reason", reason,
 		"chunks", s.ChunksScanned)
+	w.logResolved(ctx, s, fixed, store.ResolvedNotFoundAgain)
 	sr.close()
 	w.removeClone(ctx, sr.repo)
 	return w.report(ctx, s, nil)

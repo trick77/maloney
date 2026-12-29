@@ -470,6 +470,8 @@ type fakeModel struct {
 	// critical makes the judge rate every candidate critical, its evidence
 	// as proof; else not critical.
 	critical bool
+	// blind are the files whose VULN lines the scan answers leave out.
+	blind []string
 	// prices are the cost in nano USD of an answered call, by schema name; a
 	// kind not in it is unpriced.
 	prices map[string]int64
@@ -542,6 +544,9 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		findings, shown := vulnFindings(user)
 		m.mu.Lock()
 		m.scanned = append(m.scanned, shown)
+		findings = slices.DeleteFunc(findings, func(f any) bool {
+			return slices.Contains(m.blind, f.(map[string]any)["file"].(string))
+		})
 		m.mu.Unlock()
 		return mustJSON(map[string]any{"findings": findings}), cost, llm.OutcomeOK, nil
 	case scan.JudgeSchemaName:

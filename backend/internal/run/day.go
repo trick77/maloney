@@ -592,7 +592,7 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 	}
 	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
 		"files", len(sr.plan.Files))
-	w.logResolved(ctx, sr.scan, fixed)
+	w.logResolved(ctx, sr.scan, fixed, store.ResolvedGone)
 	return w.work(ctx, sr)
 }
 

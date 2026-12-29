@@ -209,16 +209,8 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 		// Window: the chunk holds no file yet.
 		lines := splitLines(content)
 		head := cost.Head(p)
-		costs := make([]int, len(lines))
-		tooLong := false
-		for k, l := range lines {
-			costs[k] = cost.Line(k+1, l)
-			if head+costs[k] > budget {
-				tooLong = true
-				break
-			}
-		}
-		if tooLong {
+		costs, fits := lineCosts(lines, head, budget, cost)
+		if !fits {
 			skip(p, SkipLineTooLong)
 			continue
 		}
@@ -262,6 +254,30 @@ func Build(ctx context.Context, paths []string, cur Cursor, budget int, cost Cos
 	ch.Done = true
 	ch.Next = Cursor{}
 	return ch, nil
+}
+
+// lineCosts are the lines' costs in a window under a heading of cost head;
+// false when one alone is over the budget.
+func lineCosts(lines []string, head, budget int, cost Cost) ([]int, bool) {
+	costs := make([]int, len(lines))
+	for k, l := range lines {
+		costs[k] = cost.Line(k+1, l)
+		if head+costs[k] > budget {
+			return nil, false
+		}
+	}
+	return costs, true
+}
+
+// Shown reports whether Build, under the same budget and cost, shows every
+// line of the file, whole or window by window, rather than skip it for one
+// line over the budget (SkipLineTooLong).
+func Shown(path, content string, budget int, cost Cost) bool {
+	if content == "" || cost.File(path, content) <= budget {
+		return true
+	}
+	_, fits := lineCosts(splitLines(content), cost.Head(path), budget, cost)
+	return fits
 }
 
 // splitLines splits on "\n", each line keeping its newline; a final newline

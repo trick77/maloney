@@ -50,6 +50,10 @@ type Entry struct {
 // Regular reports whether the entry is a file Read will return.
 func (e Entry) Regular() bool { return e.Mode == "100644" || e.Mode == "100755" }
 
+// OID is the entry's git object id: for a file, two commits hold the same
+// content exactly when it is the same.
+func (e Entry) OID() string { return e.oid }
+
 // Tree is one commit of one clone: its listing, and its files read through
 // one long-lived `git cat-file --batch`. Close it when the scan is done; the
 // ctx given to Open bounds it too. Safe for concurrent use; reads are
@@ -137,6 +141,15 @@ func parseTree(out []byte) ([]Entry, error) {
 // Entries is every entry of the tree, files, symlinks and submodules alike.
 // The slice is the Tree's own: do not modify it.
 func (t *Tree) Entries() []Entry { return t.entries }
+
+// Entry is the tree's entry at path, false when it has none.
+func (t *Tree) Entry(path string) (Entry, bool) {
+	i, ok := t.byPath[path]
+	if !ok {
+		return Entry{}, false
+	}
+	return t.entries[i], true
+}
 
 // Read returns the file at path, refusing one over maxBytes (ErrFileTooLarge)
 // before git sends it. Only a regular file is read (ErrNotFile), and by its

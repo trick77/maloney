@@ -200,18 +200,19 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 		profile: "gpt-5.5", tokens: [5]int64{9_000, 0, 0, 1_000, 0}, took: 8 * time.Second})
 }
 
-// seedThin is search, onboarded three days ago: every threshold unmet.
+// seedThin is search, onboarded three days ago: every threshold unmet, and
+// yesterday's run still going, past the start of today's.
 func seedThin(s seeder, dayStart func(back int) time.Time) {
 	const team = "search"
-	for back := 2; back >= 0; back-- {
+	for back := 3; back >= 1; back-- {
 		at := dayStart(back)
 		day, outcome := at.Format(time.DateOnly), store.DayBudgetSpent
-		if back == 0 {
+		if back == 1 {
 			outcome = ""
 		}
 		s.day(team, day, at, outcome, at.Add(time.Hour))
 		for i, kind := range []string{store.CallProfile, store.CallScan, store.CallScan, store.CallJudge} {
-			if back == 0 && i > 0 {
+			if back == 1 && i > 0 {
 				continue // still at it
 			}
 			c := callSpec{team: team, project: "SRCH", repo: "indexer", day: day, kind: kind, profile: "mimo-v2.6-pro",
@@ -223,9 +224,9 @@ func seedThin(s seeder, dayStart func(back int) time.Time) {
 		}
 	}
 	clone := int64(188) << 20
-	s.fetch(team, "indexer", store.FetchOK, 9*time.Second, &clone, dayStart(2))
-	s.completed(team, "SRCH", "indexer", "", 140, 12, dayStart(1).Add(time.Hour))
-	s.running(team, "SRCH", "query-api", "4be1d0c2a7f39e55", 1210, 540, 12, dayStart(0), dayStart(0).Add(time.Hour))
+	s.fetch(team, "indexer", store.FetchOK, 9*time.Second, &clone, dayStart(3))
+	s.completed(team, "SRCH", "indexer", "", 140, 12, dayStart(2).Add(time.Hour))
+	s.running(team, "SRCH", "query-api", "4be1d0c2a7f39e55", 1210, 540, 12, dayStart(1).Add(time.Hour), dayStart(0).Add(time.Hour))
 	s.reported(team, "SRCH", "indexer", "ssrf", store.FindingCritical, 2, dayStart(1), dayStart(1))
 	s.reported(team, "SRCH", "indexer", "xss", store.FindingJudgedDropped, 5, dayStart(1), time.Time{})
 	s.prRun(team, "SRCH", "indexer", 12, dayStart(1).Add(2*time.Hour))

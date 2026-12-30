@@ -1,0 +1,118 @@
+package evals
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/trick77/toolkit/llmwire"
+
+	"github.com/trick77/maloney/internal/llm"
+	"github.com/trick77/maloney/internal/scan"
+)
+
+// priced answers as asker, each call for nano; nil is no price.
+type priced struct {
+	scan.Asker
+	nano *int64
+}
+
+func (p priced) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	content, cost, outcome, err := p.Asker.Ask(ctx, system, user, schema)
+	cost.NanoUSD = p.nano
+	return content, cost, outcome, err
+}
+
+func TestRun_limits(t *testing.T) {
+	t.Parallel()
+	cases := corpus(t)
+	cent := int64(10_000_000)
+	all := len(cases) * 2
+	for _, tc := range []struct {
+		name   string
+		limits Limits
+		nano   *int64
+		why    string // "" is a whole run
+		calls  int    // made at the end, 0 for a whole run's
+	}{
+		{"none reached", Limits{Calls: 10_000, NanoUSD: 1_000_000_000_000}, &cent, "", 0},
+		{"calls", Limits{Calls: 7}, nil, "the limit of 7 calls is reached", 7},
+		{"dollars", Limits{Calls: 10_000, NanoUSD: 5 * cent}, &cent, "the limit of 0.05 USD is reached", 5},
+		{"dollars without a price", Limits{NanoUSD: cent}, nil, ErrNoPrice.Error(), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked := &recorder{Asker: priced{fakeAsker{cases: cases}, tc.nano}}
+			opt := options(asked)
+			opt.Samples, opt.Parallel, opt.Limits = 2, 1, &tc.limits
+			r, err := Run(t.Context(), opt, cases)
+			if tc.why == "" {
+				if err != nil || r.Totals.Cases != len(cases) {
+					t.Fatalf("%d cases, %v", r.Totals.Cases, err)
+				}
+				return
+			}
+			var stopped *StoppedError
+			if !errors.As(err, &stopped) || r.Totals.Cases != 0 {
+				t.Fatalf("a stopped run is %+v, %v", r.Totals, err)
+			}
+			if len(asked.prompts) != tc.calls || stopped.Calls != tc.calls || stopped.Answers == 0 || stopped.Answers >= stopped.Of || stopped.Of != all {
+				t.Errorf("%d calls made, want %d; %+v", len(asked.prompts), tc.calls, stopped)
+			}
+			if !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("%q does not say %q", err, tc.why)
+			}
+		})
+	}
+}
+
+// With calls in flight the limit on them holds to the call.
+func TestRun_limitsInParallel(t *testing.T) {
+	t.Parallel()
+	cases := corpus(t)
+	asked := &recorder{Asker: fakeAsker{cases: cases}}
+	opt := options(asked)
+	opt.Parallel, opt.Limits = 8, &Limits{Calls: 11}
+	if _, err := Run(t.Context(), opt, cases); err == nil || len(asked.prompts) > 11 {
+		t.Errorf("%d calls, %v", len(asked.prompts), err)
+	}
+}
+
+// A run with limits that its ctx ends is no report either.
+func TestRun_limitsCancelled(t *testing.T) {
+	t.Parallel()
+	why := errors.New("time is up")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(why)
+	opt := options(fakeAsker{outcome: llm.OutcomeTimedOut})
+	opt.Limits = &Limits{}
+	_, err := Run(ctx, opt, []Case{toy()})
+	var stopped *StoppedError
+	if !errors.As(err, &stopped) || !errors.Is(err, why) || stopped.Calls != 0 {
+		t.Errorf("Run() = %v", err)
+	}
+}
+
+func TestPublicErr(t *testing.T) {
+	t.Parallel()
+	const host = "gateway.corp.example"
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&llmwire.APIError{StatusCode: 401, Code: host, Message: "key hash of " + host, Class: llmwire.ErrAuth}, "status 401, authentication failed"},
+		{&llmwire.APIError{Message: host, Class: llmwire.ErrUpstream}, "upstream failure"},
+		{fmt.Errorf("post https://%s: %w", host, context.DeadlineExceeded), "context deadline exceeded"},
+		{fmt.Errorf("post: %w", &net.OpError{Op: "dial", Err: errors.New("lookup " + host)}), "connection failed"},
+		{errors.New(host), "unknown failure"},
+	} {
+		var s CallStat
+		s.end(llm.OutcomeError, tc.err)
+		if s.Err != tc.want {
+			t.Errorf("%v is recorded as %q, want %q", tc.err, s.Err, tc.want)
+		}
+	}
+}

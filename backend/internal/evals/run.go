@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/trick77/toolkit/llmwire"
@@ -56,7 +57,7 @@ func (s *CallStat) incomplete() bool {
 func (s *CallStat) end(o llm.Outcome, err error) {
 	s.Outcome = o.String()
 	if err != nil {
-		s.Err = err.Error()
+		s.Err = publicErr(err)
 	}
 }
 
@@ -133,6 +134,9 @@ type Options struct {
 	Parallel int
 	// Progress gets a line per finished answer; nil for none.
 	Progress io.Writer
+	// Limits, when not nil, make a run that is cut short an error, by them or by
+	// its ctx's end: *StoppedError. Without, it reports what it has.
+	Limits *Limits
 }
 
 // Run scores every case: per chunk and answer the scan and the judge on what
@@ -158,7 +162,18 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		return Report{}, err
 	}
 
+	var limits *guard
+	if opt.Limits != nil {
+		var stop context.CancelCauseFunc
+		ctx, stop = context.WithCancelCause(ctx)
+		defer stop(nil)
+		limits = &guard{asker: opt.Asker, limits: *opt.Limits, stop: stop}
+		opt.Asker = limits
+	}
+	cut := func() bool { return limits != nil && ctx.Err() != nil }
+
 	out := Report{Pad: opt.Pad, Samples: max(1, opt.Samples), Cases: make([]CaseResult, len(cases))}
+	var answered atomic.Int64
 	var progress sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(1, opt.Parallel))
@@ -178,9 +193,15 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 				// One after the other: the provider's prompt cache then holds
 				// the chunk from the second answer on.
 				for n := range out.Samples {
+					if cut() {
+						return
+					}
 					s := runSample(ctx, opt, c, ch)
 					res.Samples = append(res.Samples, s)
-					if opt.Progress == nil {
+					if s.answered() {
+						answered.Add(1)
+					}
+					if opt.Progress == nil || cut() {
 						continue
 					}
 					progress.Lock()
@@ -198,6 +219,13 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		}
 	}
 	wg.Wait()
+	if cut() {
+		of := 0
+		for _, ch := range chunks {
+			of += len(ch) * out.Samples
+		}
+		return Report{}, limits.stopped(context.Cause(ctx), int(answered.Load()), of)
+	}
 	out.Seconds = time.Since(start).Seconds()
 	out.Totals = out.tally()
 	return out, nil

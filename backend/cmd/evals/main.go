@@ -1,7 +1,7 @@
 // Command evals scores the compiled-in scan and judge prompts on the seeded
 // corpus of internal/evals. It makes paid model calls, through llmwire's own
 // environment: LLMWIRE_<VENDOR>_API_KEY, or the LLMWIRE_LITELLM_* gateway
-// settings.
+// settings. For the developers: a deployed instance has `maloney evals`.
 //
 //	go run ./cmd/evals -model mimo-v2.6-pro -effort high -json out.json
 //
@@ -14,14 +14,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/trick77/ship/kit/run"
@@ -76,15 +73,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	case *samples < 1:
 		return fail(errors.New("-samples must be at least 1"))
 	}
-	cases, err := selectCases(*only)
-	if err != nil {
-		return fail(err)
-	}
-	corpusVersion, err := evals.CorpusVersion()
-	if err != nil {
-		return fail(err)
-	}
-	promptsVersion, err := evals.PromptsVersion()
+	cases, err := evals.SelectCases(*only)
 	if err != nil {
 		return fail(err)
 	}
@@ -104,51 +93,20 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-	res, err := evals.Run(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
-		Pad: pad, Samples: *samples, Parallel: *parallel, Progress: stdout}, cases)
+	res, err := evals.Record(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
+		Pad: pad, Samples: *samples, Parallel: *parallel, Progress: stdout}, cases, *model, *effort)
 	if err != nil {
 		return fail(err)
 	}
-	res.Model, res.Effort, res.Corpus, res.Prompts = *model, *effort, corpusVersion, promptsVersion
-	if res.Effort == "" {
-		res.Effort = "balanced"
-	}
 	res.Write(stdout)
 	if *jsonOut != "" {
-		blob, err := json.MarshalIndent(res, "", " ")
+		blob, err := res.JSON()
 		if err != nil {
 			return fail(err)
 		}
-		if err := os.WriteFile(*jsonOut, append(blob, '\n'), 0o600); err != nil {
+		if err := os.WriteFile(*jsonOut, blob, 0o600); err != nil {
 			return fail(err)
 		}
 	}
-	wrong, incomplete := res.ErrWrong(), res.ErrIncomplete()
-	if err := errors.Join(wrong, incomplete); err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-	}
-	switch {
-	case wrong != nil:
-		return 1
-	case incomplete != nil:
-		return 2
-	}
-	return 0
-}
-
-// selectCases is the corpus, or the named cases of it.
-func selectCases(only string) ([]evals.Case, error) {
-	cases, err := evals.LoadCorpus()
-	if err != nil || only == "" {
-		return cases, err
-	}
-	var out []evals.Case
-	for name := range strings.SplitSeq(only, ",") {
-		i := slices.IndexFunc(cases, func(c evals.Case) bool { return c.Name == strings.TrimSpace(name) })
-		if i < 0 {
-			return nil, fmt.Errorf("-cases: no case named %q", name)
-		}
-		out = append(out, cases[i])
-	}
-	return out, nil
+	return res.Exit(stderr)
 }

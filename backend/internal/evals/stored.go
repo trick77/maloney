@@ -24,6 +24,16 @@ type StoredRun struct {
 	Number int       // from 1
 }
 
+// OtherCorpus reports whether the run is known to be of another corpus than
+// the one of version with that many cases. A run without a version is when it
+// had another number of cases; with the same number nothing is known.
+func (r StoredRun) OtherCorpus(version string, cases int) bool {
+	if r.Corpus != "" {
+		return r.Corpus != version
+	}
+	return len(r.Cases) != cases
+}
+
 // StoredRuns are the runs recorded in results, newest first.
 func StoredRuns() ([]StoredRun, error) {
 	names, err := fs.Glob(resultsFS, "results/*.json")

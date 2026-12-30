@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -71,6 +72,35 @@ func TestStoredRuns_oldest(t *testing.T) {
 	s := r.Cases[0].Chunks[0].Samples[0].Scan
 	if s.InputTokens != 1726 || s.OutputTokens != 535 || s.Calls != 0 || s.NanoUSD != 0 || r.Totals.Alone != 19 {
 		t.Errorf("scan %+v, %d judged alone", s, r.Totals.Alone)
+	}
+}
+
+func TestCorpusVersion(t *testing.T) {
+	t.Parallel()
+	a, errA := CorpusVersion()
+	b, errB := CorpusVersion()
+	if a != b || !regexp.MustCompile(`^[0-9a-f]{10}$`).MatchString(a) || errA != nil || errB != nil {
+		t.Errorf("version %q, then %q; %v, %v", a, b, errA, errB)
+	}
+}
+
+func TestOtherCorpus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, corpus string
+		cases        int
+		want         bool
+	}{
+		{"same version", "v", 3, false},
+		{"same version, a few cases of it", "v", 1, false},
+		{"other version", "w", 3, true},
+		{"no version, other count", "", 2, true},
+		{"no version, same count", "", 3, false},
+	} {
+		r := StoredRun{Report: Report{Corpus: tc.corpus, Cases: make([]CaseResult, tc.cases)}}
+		if got := r.OtherCorpus("v", 3); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

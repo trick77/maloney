@@ -251,6 +251,7 @@ func (s Sample) events(entries []Rate) []Event {
 	critical := func(id string) bool {
 		return slices.ContainsFunc(entries, func(r Rate) bool { return r.ID == id && r.Critical != nil })
 	}
+	lowered := s.lowered(entries)
 	for _, k := range s.Kept {
 		e := Event{ID: k.Matched, Category: k.Category, File: k.File, Line: k.Line, Verdict: k.Verdict, Reason: k.Reason}
 		switch {
@@ -260,8 +261,10 @@ func (s Sample) events(entries []Rate) []Event {
 			e.Kind = FalseCritical
 		case k.Matched == "":
 			e.Kind = ExtraFinding
-		case critical(k.Matched) && !slices.Contains(s.CriticalCaught, k.Matched):
+		case slices.Contains(lowered, k.Matched):
+			// Of several findings on the entry the first stands for it.
 			e.Kind = RatedLower
+			lowered = slices.DeleteFunc(lowered, func(id string) bool { return id == k.Matched })
 		default:
 			continue
 		}
@@ -270,8 +273,26 @@ func (s Sample) events(entries []Rate) []Event {
 	return out
 }
 
+// lowered are the critical entries the answer caught and the judge did not rate
+// critical. Like Rate.Critical it says nothing of an answer with a finding left
+// without a verdict.
+func (s Sample) lowered(entries []Rate) []string {
+	if !s.judged() {
+		return nil
+	}
+	var out []string
+	for _, r := range entries {
+		if r.Critical != nil && slices.Contains(s.Caught, r.ID) && !slices.Contains(s.CriticalCaught, r.ID) {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
 // Losses are the seeded entries a run lost, one count per answer. Dropped,
-// NotReported and Unknown add up to Totals.Seeded - Totals.Caught.
+// NotReported and Unknown add up to Totals.Seeded - Totals.Caught,
+// CriticalMissed and RatedLower to Totals.CriticalExpected -
+// Totals.CriticalCaught.
 type Losses struct {
 	// Dropped are the missed entries validation refused a finding of, by its
 	// reason: one that matches the entry as a kept one would have to.
@@ -280,7 +301,11 @@ type Losses struct {
 	NotReported int
 	// Unknown are those the corpus no longer has.
 	Unknown int
-	// RatedLower are critical entries caught and not rated critical.
+	// CriticalMissed are the critical ones of the missed, in answers with a
+	// verdict on every finding.
+	CriticalMissed int
+	// RatedLower are critical entries caught and not rated critical, one per
+	// RatedLower event.
 	RatedLower int
 }
 
@@ -309,9 +334,10 @@ func (r Report) Losses(cases []Case) Losses {
 				if !s.judged() {
 					continue
 				}
+				out.RatedLower += len(s.lowered(ch.Rates))
 				for _, rate := range ch.Rates {
-					if rate.Critical != nil && slices.Contains(s.Caught, rate.ID) && !slices.Contains(s.CriticalCaught, rate.ID) {
-						out.RatedLower++
+					if rate.Critical != nil && slices.Contains(s.Missed, rate.ID) {
+						out.CriticalMissed++
 					}
 				}
 			}

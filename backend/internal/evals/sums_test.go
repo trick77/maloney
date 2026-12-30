@@ -149,6 +149,9 @@ func TestStoredRuns_partsAddUp(t *testing.T) {
 		if lost != want.Seeded-want.Caught || l.Unknown != 0 || l.RatedLower != events[RatedLower] {
 			t.Errorf("%s run %d: losses %+v, want %d in all, %d rated lower", name, r.Number, l, want.Seeded-want.Caught, events[RatedLower])
 		}
+		if l.CriticalMissed+l.RatedLower != want.CriticalExpected-want.CriticalCaught {
+			t.Errorf("%s run %d: losses %+v, want %d critical in all", name, r.Number, l, want.CriticalExpected-want.CriticalCaught)
+		}
 	}
 }
 
@@ -212,7 +215,8 @@ func TestCaseResult_asExpected(t *testing.T) {
 		{"both rated wrong", answer([]scan.Finding{crit, minor}, no, yes), Share{0, 2}, []EventKind{RatedLower, FalseCritical}, Losses{RatedLower: 1}},
 		{"extras cost no entry", answer([]scan.Finding{crit, minor, extra}, yes, no, no), Share{2, 2}, []EventKind{ExtraFinding}, Losses{}},
 		{"missed, one of them dropped", answer([]scan.Finding{invented}), Share{0, 2}, []EventKind{Missed, Missed, DroppedFinding},
-			Losses{Dropped: map[string]int{scan.DropEvidenceNotFound: 1}, NotReported: 1}},
+			Losses{Dropped: map[string]int{scan.DropEvidenceNotFound: 1}, NotReported: 1, CriticalMissed: 1}},
+		{"lowered beside one without a verdict", answer([]scan.Finding{crit, minor}, no, scan.JudgedCandidate{}), Share{}, []EventKind{NoVerdict}, Losses{}},
 		{"no verdict, no share", answer([]scan.Finding{crit, minor}, yes, scan.JudgedCandidate{}), Share{}, []EventKind{NoVerdict}, Losses{}},
 		{"no answer", Sample{Scan: CallStat{Outcome: "unparseable"}, Missed: []string{"crit"}}, Share{}, []EventKind{NoAnswer}, Losses{}},
 	} {
@@ -237,6 +241,29 @@ func TestCaseResult_asExpected(t *testing.T) {
 		if got := (Report{Cases: []CaseResult{res}}).Losses([]Case{c}); !reflect.DeepEqual(got, tc.losses) {
 			t.Errorf("%s: losses %+v, want %+v", tc.name, got, tc.losses)
 		}
+	}
+}
+
+// Two findings on one critical entry are one entry: lowered once when neither
+// is rated critical, not at all when one is.
+func TestEvents_twoFindingsOnOneEntry(t *testing.T) {
+	t.Parallel()
+	ok := CallStat{Outcome: llm.OutcomeOK.String()}
+	kept := func(verdict string) Kept { return Kept{Matched: "crit", Verdict: verdict, Reason: verdict} }
+	entry := Expectation{ID: "crit", Critical: true}
+	samples := []Sample{
+		{Scan: ok, Caught: []string{"crit"}, Kept: []Kept{kept(scan.VerdictNotCritical), kept(scan.VerdictDropped)}},
+		{Scan: ok, Caught: []string{"crit"}, CriticalCaught: []string{"crit"}, Kept: []Kept{kept(scan.VerdictNotCritical), kept(scan.VerdictCritical)}},
+	}
+	c := Case{Name: "two", Expected: []Expectation{entry}}
+	res := CaseResult{Case: "two", Chunks: []ChunkResult{{Samples: samples, Rates: rates(c, samples)}}}
+	events := res.Events()
+	if len(events) != 1 || events[0].Kind != RatedLower || events[0].Answer != 1 || events[0].Verdict != scan.VerdictNotCritical {
+		t.Errorf("events %+v, want the first answer's first finding", events)
+	}
+	l, tt := Report{Cases: []CaseResult{res}}.Losses([]Case{c}), res.Tally()
+	if l.RatedLower != 1 || tt.CriticalExpected-tt.CriticalCaught != 1 {
+		t.Errorf("losses %+v, totals %+v", l, tt)
 	}
 }
 

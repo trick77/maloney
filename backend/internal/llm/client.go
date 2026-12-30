@@ -126,6 +126,12 @@ func New(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("llm: model %q is not routed through the gateway, so the team key cannot be used: add it to %s",
 			opt.Model, llmwire.GatewayModelsEnv)
 	}
+	// xAI answers a refused key like a bad request (400 invalid-argument), so
+	// a revoked key would count against every repo until its scan is abandoned.
+	if p.Provider == "xai" && p.Gateway == "" {
+		return nil, fmt.Errorf("llm: model %q runs only through the gateway, xAI's own API does not tell a refused key apart: add it to %s",
+			opt.Model, llmwire.GatewayModelsEnv)
+	}
 	return &Client{wire: wire, model: opt.Model, effort: opt.ReasoningEffort, timeout: timeout}, nil
 }
 
@@ -148,6 +154,10 @@ func teamLookup(apiKey string, env func(string) (string, bool)) func(string) (st
 // profile lists, and never "none", llmwire's spelling of reasoning off.
 // Empty asks for the balanced level, which a model that names none and
 // reasons only when asked does not have.
+//
+// The name is a profile's own id: a line's name (claude-opus) moves to the
+// next model with an llmwire update, and calls and eval runs stored under it
+// would mix models.
 func CheckProfile(reg *llmwire.Registry, model, effort string) (*llmwire.Profile, error) {
 	if reg == nil {
 		reg = llmwire.Default()
@@ -157,6 +167,8 @@ func CheckProfile(reg *llmwire.Registry, model, effort string) (*llmwire.Profile
 		return nil, fmt.Errorf("model %q: %w", model, err)
 	}
 	switch {
+	case p.ID != model:
+		return nil, fmt.Errorf("model %q names no version: set %q", model, p.ID)
 	case !p.Reasoning.Supported:
 		return nil, fmt.Errorf("model %q does not reason, and the scan needs a reasoning model", model)
 	case effort == "none":

@@ -89,6 +89,9 @@ func (e Expectation) Anchors() []Anchor {
 // Control reports whether the case seeds nothing.
 func (c Case) Control() bool { return len(c.Expected) == 0 }
 
+// judgedAlone reports whether the case has claims for the judge alone.
+func (c Case) judgedAlone() bool { return len(c.Expected)+len(c.JudgeCandidates) > 0 }
+
 // has reports whether path is one of the case's files.
 func (c Case) has(path string) bool {
 	return slices.ContainsFunc(c.Files, func(f File) bool { return f.Path == path })

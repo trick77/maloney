@@ -188,6 +188,18 @@ func TestRunEvals(t *testing.T) {
 // the key.
 func failAfter(t *testing.T, n int64) http.Handler {
 	t.Helper()
+	return answerAfter(t, n, http.StatusUnauthorized, `{"error": {"message": "key `+givenKey+` of account-leak refused", "code": "code-leak"}}`)
+}
+
+// malformedAfter is the fake gateway for the first n calls, then one whose
+// answers are cut off.
+func malformedAfter(t *testing.T, n int64) http.Handler {
+	t.Helper()
+	return answerAfter(t, n, http.StatusOK, `{"id": "leak`)
+}
+
+func answerAfter(t *testing.T, n int64, status int, body string) http.Handler {
+	t.Helper()
 	answer := fakeGateway(t).Handler()
 	var calls atomic.Int64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -196,8 +208,8 @@ func failAfter(t *testing.T, n int64) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"error": {"message": "key `+givenKey+` of account-leak refused", "code": "code-leak"}}`)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
 	})
 }
 
@@ -300,7 +312,9 @@ func TestRunEvals_noResult(t *testing.T) {
 		args    []string
 		want    []string
 	}{
-		{"calls", nil, []string{"-samples", "1", "-max-calls", "35"}, []string{"the limit of 35 calls is reached; 35 calls made", " of 30 scans answered", "no result stored"}},
+		// The third scan's redraw is the call too many.
+		{"calls", malformedAfter(t, 2), []string{"-cases", "control-clean-go", "-samples", "3", "-parallel", "1", "-max-calls", "3"},
+			[]string{"the limit of 3 calls is reached; 3 calls made", "2 of 3 scans answered", "no result stored"}},
 		{"dollars without a price", nil, []string{"-max-usd", "2.50"}, []string{"without a price", "no result stored"}},
 		{"time", nil, []string{"-timeout", "1ns"}, []string{"the time of -timeout 1ns is over; 0 calls made", "no result stored"}},
 		{"refused key", refuse, []string{"-cases", "go-search-sqli"}, []string{"status 401, authentication failed", "0 of 5 scans answered; a run is kept from 5; no result stored"}},
@@ -361,7 +375,9 @@ func TestRunEvals_refused(t *testing.T) {
 		{[]string{"-samples", "0"}, "must be positive"},
 		{[]string{"-samples", "slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-max-calls", "0"}, "must be positive"},
-		{[]string{"-max-calls", "149"}, "the scans alone are 150 calls"},
+		{[]string{"-max-calls", "298"}, "the run needs about 299 calls, more when some are made again, over the limit of 298: raise -max-calls or lower -samples"},
+		{[]string{"-samples", "10", "-max-calls", "568"}, "about 569 calls"},
+		{[]string{"-samples", "11"}, "about 623 calls, more when some are made again, over the limit of 600:"},
 		{[]string{"-max-usd", "slug-leak"}, "want a positive amount"},
 		{[]string{"-slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-team"}, "an unknown flag, or a flag without a value it takes"},

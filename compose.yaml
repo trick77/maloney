@@ -25,6 +25,9 @@
 #    against no daily limit (BACKEND_SCAN_MAX_*): -max-calls (default 600) and
 #    -max-usd end a run that goes over, without a result; -samples 1 asks a
 #    fifth of the scans. -max-usd works only where the model's price is known.
+#  - A run that needs more than -max-calls by itself is refused before its first
+#    call. That count leaves out calls made again and a judge's further rounds:
+#    from -samples 10 on raise -max-calls well above it.
 #  - The result lands in <data dir>/evals (./data/evals here) and is on the
 #    status page's Evals tab at once. "JSON" there downloads the file; it names
 #    the model, but no team, host, key or repository.

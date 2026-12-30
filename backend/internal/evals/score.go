@@ -58,9 +58,9 @@ type Judged struct {
 	Judged  bool
 }
 
-// agrees reports a verdict as the case has it. A bait the judge left open is
+// Agrees reports a verdict as the case has it. A bait the judge left open is
 // not_critical by default, not refused: no agreement.
-func (j Judged) agrees() bool {
+func (j Judged) Agrees() bool {
 	if !j.Judged || j.Bait && j.undecided() {
 		return false
 	}
@@ -70,8 +70,8 @@ func (j Judged) agrees() bool {
 // undecided reports a not_critical the judge never gave.
 func (j Judged) undecided() bool { return j.Reason == scan.ReasonUndecided }
 
-// want is the verdict the case has.
-func (j Judged) want() string {
+// Want is the verdict the case has.
+func (j Judged) Want() string {
 	switch {
 	case j.Critical:
 		return scan.VerdictCritical
@@ -211,7 +211,7 @@ func (s Sample) judged() bool { return s.answered() && s.Unjudged == 0 }
 // an entry's places, 0 when they overlap; -1 when none is in its file.
 func distance(f scan.Finding, e Expectation) int {
 	best := -1
-	for _, a := range e.anchors() {
+	for _, a := range e.Anchors() {
 		if f.File != a.File {
 			continue
 		}
@@ -388,7 +388,7 @@ func (r Report) tally() Totals {
 		}
 		t.Alone += len(c.Alone)
 		for _, a := range c.Alone {
-			if a.agrees() {
+			if a.Agrees() {
 				t.AloneAgree++
 			}
 			if a.undecided() {
@@ -467,50 +467,15 @@ func (r Report) Write(w io.Writer) {
 			}
 		}
 		for _, a := range c.Alone {
-			if !a.agrees() || a.undecided() {
-				p("  judge alone %s/%s: %q (%s), case says %s\n", c.Case, a.ID, a.Verdict, a.Reason, a.want())
+			if !a.Agrees() || a.undecided() {
+				p("  judge alone %s/%s: %q (%s), case says %s\n", c.Case, a.ID, a.Verdict, a.Reason, a.Want())
 			}
 		}
 	}
 	p("\n%.0fs wall\n", r.Seconds)
-	for _, step := range []struct {
-		name string
-		get  func(CaseResult) []*CallStat
-	}{
-		{"scan", func(c CaseResult) (out []*CallStat) {
-			for _, ch := range c.Chunks {
-				for _, s := range ch.Samples {
-					out = append(out, &s.Scan)
-				}
-			}
-			return out
-		}},
-		{"judge", func(c CaseResult) (out []*CallStat) {
-			for _, ch := range c.Chunks {
-				for _, s := range ch.Samples {
-					out = append(out, s.Judge)
-				}
-			}
-			return out
-		}},
-		{"judge alone", func(c CaseResult) []*CallStat { return []*CallStat{c.JudgeAlone} }},
-	} {
-		var sum CallStat
-		for _, c := range r.Cases {
-			for _, s := range step.get(c) {
-				if s == nil {
-					continue
-				}
-				sum.Calls += s.Calls
-				sum.Redraws += s.Redraws
-				sum.InputTokens += s.InputTokens
-				sum.CachedTokens += s.CachedTokens
-				sum.OutputTokens += s.OutputTokens
-				sum.NanoUSD += s.NanoUSD
-				sum.Unpriced += s.Unpriced
-			}
-		}
-		p("%-11s %d calls, %d redraws, %d input (%d cached), %d output tokens, %.4f USD, %d unpriced\n", step.name,
+	for _, step := range r.Steps() {
+		sum := step.Sum
+		p("%-11s %d calls, %d redraws, %d input (%d cached), %d output tokens, %.4f USD, %d unpriced\n", step.Name,
 			sum.Calls, sum.Redraws, sum.InputTokens, sum.CachedTokens, sum.OutputTokens, float64(sum.NanoUSD)/1e9, sum.Unpriced)
 	}
 }

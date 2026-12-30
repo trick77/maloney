@@ -30,7 +30,7 @@ import (
 func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time) int {
 	fl := flag.NewFlagSet("maloney evals", flag.ContinueOnError)
 	fl.SetOutput(io.Discard) // its errors quote the arguments
-	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked, at its effort and gateway (required); its key is not used")
+	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked, at its effort and gateway (required, but not in github mode); its key is not used")
 	keyStdin := fl.Bool("key-stdin", false, "read the gateway key to ask with from stdin, its first line; else "+config.EnvEvalsLLMKey+" holds it")
 	samples := fl.Int("samples", 5, "answers per case; rates are over them")
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
@@ -51,8 +51,12 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return fail(errors.New("an unknown flag, or a flag without a value it takes"))
 	}
 	limits := evals.Limits{Calls: *maxCalls}
+	mode, _ := lookup(config.EnvMode)
+	github := config.Mode(strings.TrimSpace(mode)) == config.ModeGitHub
 	switch {
-	case *slug == "" || fl.NArg() > 0:
+	case github && (*slug != "" || fl.NArg() > 0):
+		return fail(errors.New("nothing but flags, and no -team: github mode has no teams, BACKEND_LLM_MODEL is asked"))
+	case !github && *slug == "" || fl.NArg() > 0:
 		return fail(errors.New("-team is required, and nothing but flags"))
 	case *samples < 1 || *parallel < 1 || *maxCalls < 1 || *timeout <= 0:
 		return fail(errors.New("-samples, -parallel, -max-calls and -timeout must be positive"))
@@ -84,7 +88,13 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		if _, envErr := config.LoadEnv(lookup); envErr != nil {
 			return fail(errEnv)
 		}
+		if github {
+			return fail(errReposFile)
+		}
 		return fail(errTeamsFile)
+	}
+	if github {
+		*slug = config.GitHubTeamSlug
 	}
 	team, err := teamOf(cfg, *slug)
 	if err != nil {
@@ -92,6 +102,9 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	client, err := app.ModelClient(team, key, lookup, slog.Default())
 	if err != nil {
+		if github {
+			return fail(errGatewayGitHub)
+		}
 		return fail(errGateway)
 	}
 	counter, err := tokens.New()
@@ -137,6 +150,10 @@ var (
 	errDisabled  = errors.New("-team: the team is disabled; the service's log says why, at its start (team_disabled)")
 	errGateway   = errors.New("the gateway's settings (LLMWIRE_LITELLM_*) are not valid or lack the team's model, and the given key is good only there")
 	errNoTeam    = errors.New("-team: no such team; the service's log names those it has, at its start (team_ready, team_disabled)")
+
+	// The github mode's.
+	errReposFile     = errors.New("the repository list is missing or not valid; the service's log says why, at its start")
+	errGatewayGitHub = errors.New("the gateway's settings (LLMWIRE_LITELLM_*) are not valid or lack the model of BACKEND_LLM_MODEL, and the given key is good only there")
 )
 
 // evalsKey is the key given with the call, never "": without one llmwire would

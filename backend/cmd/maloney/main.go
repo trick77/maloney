@@ -30,7 +30,7 @@ import (
 	"github.com/trick77/maloney/internal/config"
 )
 
-const usage = "usage: maloney [serve|evals -team <slug> -key-stdin|version|-healthcheck]"
+const usage = "usage: maloney [serve|evals [-team <slug>] -key-stdin|version|-healthcheck]"
 
 func main() {
 	os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))

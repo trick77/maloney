@@ -2,6 +2,7 @@
 
 Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 30 invented cases, 25 seeded vulnerabilities
 (16 critical), 6 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Every JSON file here is embedded in the binary and shown on the status page's Evals tab, from the next release on.
 Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
 2026-12-27 ran without them): they test whether scan and judge follow a path no single file proves or clears.
 Five critical cases are the grave variant of a kind the corpus otherwise rates not critical, or look like one, against a

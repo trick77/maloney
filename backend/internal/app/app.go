@@ -222,7 +222,7 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 	page := status.Routes(pageDeps)
 	tabs := login.Require(page)
 	login.Mount(mux)
-	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations} {
+	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations, status.RouteEvals} {
 		mux.Handle(route, tabs)
 	}
 	// Never behind the login: its page shows them to the logged-out.

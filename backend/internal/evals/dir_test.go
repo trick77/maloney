@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,6 +111,223 @@ func TestDir_writeTogether(t *testing.T) {
 	slices.Sort(written)
 	if files := names(t, path); len(slices.Compact(slices.Clone(written))) != runs || !slices.Equal(files, written) {
 		t.Errorf("wrote %v, the directory has %v", written, files)
+	}
+}
+
+// recorded is what d has beside the shipped runs: the ids, and the unreadable
+// files as "name: reason".
+func recorded(t *testing.T, d *Dir) (local, unreadable []string, copies int) {
+	t.Helper()
+	rec, err := d.Recorded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.IsSortedFunc(rec.Runs, newestFirst) {
+		t.Error("not newest first")
+	}
+	var ids, embedded []string
+	for _, r := range rec.Runs {
+		if r.Local {
+			local = append(local, r.ID)
+		} else {
+			ids = append(ids, r.ID)
+		}
+	}
+	for _, r := range storedRuns(t) {
+		embedded = append(embedded, r.ID)
+	}
+	if !slices.Equal(ids, embedded) {
+		t.Errorf("shipped ids %v, want %v", ids, embedded)
+	}
+	for _, u := range rec.Unreadable {
+		unreadable = append(unreadable, u.Name+": "+u.Reason)
+	}
+	return local, unreadable, rec.Copies
+}
+
+func put(t *testing.T, dir, name string, content []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A new, a changed and a removed file show at the next read, and nothing of
+// them is kept afterwards.
+func TestDir_recordedFollowsTheFiles(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "evals")
+	d := NewDir(path)
+	none := func(when string) {
+		t.Helper()
+		if local, unreadable, copies := recorded(t, d); len(local)+len(unreadable)+copies+len(d.parsed) != 0 {
+			t.Errorf("%s: %v, %v, %d copies, %d kept", when, local, unreadable, copies, len(d.parsed))
+		}
+	}
+	none("without a directory")
+
+	// Another process writes.
+	if err := NewDir(path).Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	none("with an empty directory")
+	name, err := NewDir(path).Write(anyRun(t, "m"), day(t, "2026-12-30"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "instance-2026-12-30-m-high"
+	if local, _, _ := recorded(t, d); !slices.Equal(local, []string{id}) {
+		t.Errorf("after a run %v", local)
+	}
+	// Later on others come and go: the id stays.
+	if _, err := NewDir(path).Write(anyRun(t, "other"), day(t, "2026-12-30")); err != nil {
+		t.Fatal(err)
+	}
+	if local, _, _ := recorded(t, d); !slices.Contains(local, id) || len(local) != 2 {
+		t.Errorf("after a second run %v", local)
+	}
+
+	// The same size and the same time, other bytes.
+	file := filepath.Join(path, name)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file) //nolint:gosec // G304: the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, path, name, bytes.ReplaceAll(raw, []byte(`"Caught": 1`), []byte(`"Caught": 0`)))
+	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if local, unreadable, _ := recorded(t, d); len(local) != 1 || len(unreadable) != 1 {
+		t.Errorf("after a change %v, %v", local, unreadable)
+	}
+	put(t, path, name, raw)
+	if local, unreadable, _ := recorded(t, d); len(local) != 2 || len(unreadable) != 0 {
+		t.Errorf("after the change back %v, %v", local, unreadable)
+	}
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if local, _, _ := recorded(t, d); slices.Contains(local, id) || len(d.parsed) != 1 {
+		t.Errorf("after a removal %v, %d kept", local, len(d.parsed))
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	none("after the directory went")
+	// A file where the directory was: said, and nothing older in its place.
+	put(t, filepath.Dir(path), "evals", nil)
+	if local, unreadable, _ := recorded(t, d); len(local) != 0 || len(unreadable) != 1 || !strings.HasPrefix(unreadable[0], "evals/: ") ||
+		strings.Contains(unreadable[0], filepath.Dir(path)) {
+		t.Errorf("with a broken directory %v, %v", local, unreadable)
+	}
+}
+
+// What is no run is named with its reason and leaves the others alone; a run
+// being written is not there yet; one that ships too counts as shipped.
+func TestDir_recordedOddFiles(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir()
+	d := NewDir(path)
+	good, err := d.Write(anyRun(t, "m"), day(t, "2026-12-30"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(path, good)) //nolint:gosec // G304: the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := storedRuns(t)[0]
+	put(t, path, "copied-by-hand.json", of.Raw)
+	put(t, path, ".2026-12-30-m-high-2.json.tmp", raw[:len(raw)/2])
+	put(t, path, "notes.txt", []byte("no result"))
+	put(t, path, "2026-12-30-m-high-3.json", raw[:len(raw)/2])
+	put(t, path, "2026-12-30-other-high.json", raw)
+	put(t, path, "2026-12-30-m-high-4.json", []byte(`{"Model": "m", "Effort": "high"}`))
+	put(t, path, "2026-12-30-m-high-5.json", bytes.Replace(raw, []byte(`"Extra": 0,
+  "CategoryMisses": 0,
+  "Repeats": 0`), []byte(`"Extra": 4,
+  "CategoryMisses": 0,
+  "Repeats": 0`), 1))
+	if err := os.Mkdir(filepath.Join(path, "dir.json"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hosts", filepath.Join(path, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second time from what was kept
+		local, unreadable, copies := recorded(t, d)
+		if !slices.Equal(local, []string{"instance-2026-12-30-m-high"}) || copies != 1 {
+			t.Errorf("runs %v, %d copies", local, copies)
+		}
+		want := []string{"2026-12-30-m-high-3.json: unexpected end of JSON input", "2026-12-30-m-high-4.json: no eval result: model, effort, samples or cases are missing",
+			"2026-12-30-m-high-5.json: the cases do not add up to the totals", "2026-12-30-other-high.json: the name lacks the report's model and effort, m-high",
+			"dir.json: not a regular file", "link.json: not a regular file"}
+		if !slices.Equal(unreadable, want) {
+			t.Errorf("unreadable\n%s\nwant\n%s", strings.Join(unreadable, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// Read while runs are written, every run is seen whole or not at all.
+func TestDir_recordedWhileWriting(t *testing.T) {
+	t.Parallel()
+	const runs = 20
+	path := t.TempDir()
+	r, of := anyRun(t, "m"), day(t, "2026-12-30")
+	done := make(chan error, 1)
+	go func() {
+		for range runs {
+			if _, err := NewDir(path).Write(r, of); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	d, seen := NewDir(path), 0
+	for writing := true; writing; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			writing = false
+		default:
+		}
+		local, unreadable, _ := recorded(t, d)
+		if len(unreadable) != 0 || len(local) < seen {
+			t.Fatalf("%d runs after %d, unreadable %v", len(local), seen, unreadable)
+		}
+		seen = len(local)
+	}
+	if seen != runs {
+		t.Errorf("%d of %d runs seen", seen, runs)
+	}
+}
+
+func TestNewest(t *testing.T) {
+	t.Parallel()
+	run := func(day string, local bool, corpus string) StoredRun {
+		d, _ := time.Parse(time.DateOnly, day)
+		return StoredRun{Date: d, Number: 1, Local: local, Report: Report{Corpus: corpus, Prompts: "p"}}
+	}
+	for _, tc := range []struct {
+		name string
+		runs []StoredRun
+		want int
+	}{
+		{"made here before a newer shipped one", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, "c"), run("2027-01-01", true, "c")}, 2},
+		{"shipped when those made here are of another state", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, ""), run("2027-01-01", false, "c")}, 2},
+		{"the newest when none is of this state", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, "")}, 0},
+	} {
+		if got := Newest(tc.runs, "c", "p"); got != tc.want {
+			t.Errorf("%s: run %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 

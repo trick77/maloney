@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -23,8 +25,13 @@ type StoredRun struct {
 	Date   time.Time // midnight UTC
 	Number int       // from 1
 	// ID is <date>-<number>, with model and effort between them for runs of
-	// several models that share both.
+	// several models that share both. A Local run's is of its file name: loadLocal.
 	ID string
+	// Local is a run made on this instance (Dir), else it ships with the binary.
+	Local bool
+	// File is the result file's name, Raw its bytes.
+	File string
+	Raw  []byte
 	// RepeatsUnknown: the file has no count of repeats, Totals.Repeats is no
 	// zero.
 	RepeatsUnknown bool
@@ -52,12 +59,40 @@ func StoredRuns() ([]StoredRun, error) {
 	return out, nil
 }
 
-// arrange sorts the runs, newest first, and gives them their IDs. Not by file
-// name: "-2.json" sorts before the day's first, ".json".
+// newestFirst orders runs, of one day and number this instance's first. Not by
+// file name: "-2.json" sorts before the day's first, ".json".
+func newestFirst(a, b StoredRun) int {
+	local := func(r StoredRun) int {
+		if r.Local {
+			return 0
+		}
+		return 1
+	}
+	return cmp.Or(b.Date.Compare(a.Date), cmp.Compare(b.Number, a.Number), cmp.Compare(local(a), local(b)),
+		cmp.Compare(a.Model, b.Model), cmp.Compare(a.Effort, b.Effort))
+}
+
+// SameState reports whether the run had the corpus and the prompts of these
+// fingerprints; one that recorded none did not.
+func (r StoredRun) SameState(corpus, prompts string) bool {
+	return r.Corpus == corpus && r.Prompts == prompts
+}
+
+// Newest is the index of the run that says most about this instance and
+// release, runs newest first: made here with the release's corpus and prompts,
+// else shipped with them, else the newest.
+func Newest(runs []StoredRun, corpus, prompts string) int {
+	for _, local := range []bool{true, false} {
+		if i := slices.IndexFunc(runs, func(r StoredRun) bool { return r.Local == local && r.SameState(corpus, prompts) }); i >= 0 {
+			return i
+		}
+	}
+	return 0
+}
+
+// arrange sorts the runs, newest first, and gives them their IDs.
 func arrange(runs []StoredRun) {
-	slices.SortFunc(runs, func(a, b StoredRun) int {
-		return cmp.Or(b.Date.Compare(a.Date), cmp.Compare(b.Number, a.Number), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Effort, b.Effort))
-	})
+	slices.SortFunc(runs, newestFirst)
 	same := func(i, j int) bool {
 		return j >= 0 && j < len(runs) && runs[i].Date.Equal(runs[j].Date) && runs[i].Number == runs[j].Number
 	}
@@ -95,7 +130,7 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 	if err != nil {
 		return StoredRun{}, err
 	}
-	run := StoredRun{Report: report, Number: 1, RepeatsUnknown: s.Totals.Repeats == nil}
+	run := StoredRun{Report: report, Number: 1, RepeatsUnknown: s.Totals.Repeats == nil, File: name, Raw: raw}
 	of := "-" + fileSafe(run.Model) + "-" + fileSafe(run.Effort)
 	day, rest, ok := strings.Cut(strings.TrimSuffix(name, ".json"), of)
 	if !ok {
@@ -111,6 +146,38 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 		}
 	}
 	return run, nil
+}
+
+// consistent checks a file nobody reviewed: that it is a whole report and that
+// its cases add up to the totals it was written with.
+func (r StoredRun) consistent() error {
+	got, want := r.tally(), r.Totals
+	switch {
+	case r.Model == "" || r.Effort == "" || r.Samples < 1 || len(r.Cases) == 0:
+		return errors.New("no eval result: model, effort, samples or cases are missing")
+	case r.Seconds < 0:
+		return errors.New("a negative duration")
+	case got.Cases != want.Cases || got.Controls != want.Controls || got.Chunks != want.Chunks && want.Chunks != 0,
+		got.Seeded != want.Seeded || got.Caught != want.Caught,
+		got.CriticalExpected != want.CriticalExpected || got.CriticalCaught != want.CriticalCaught,
+		got.CriticalFalse != want.CriticalFalse || got.Unjudged != want.Unjudged,
+		got.Extra != want.Extra || got.CategoryMisses != want.CategoryMisses,
+		got.Repeats != want.Repeats || !maps.Equal(got.Dropped, want.Dropped),
+		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree:
+		return errors.New("the cases do not add up to the totals")
+	}
+	for _, c := range r.Cases {
+		for _, ch := range c.Chunks {
+			for _, rate := range ch.Rates {
+				for _, s := range []*Share{&rate.Caught, rate.Critical} {
+					if s != nil && (s.Caught < 0 || s.Caught > s.Of) {
+						return fmt.Errorf("%s: %s is caught %d of %d times", c.Case, rate.ID, s.Caught, s.Of)
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // storedReport is a result file of any age. Up to 2026-12-27 a case was its

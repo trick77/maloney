@@ -7,7 +7,7 @@ require (
 	github.com/tiktoken-go/tokenizer v0.10.0
 	github.com/trick77/ship/kit v0.27.0
 	github.com/trick77/ship/kit/auth v0.4.9
-	github.com/trick77/toolkit v0.19.1
+	github.com/trick77/toolkit v0.22.4
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/oauth2 v0.38.0
 )

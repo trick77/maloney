@@ -295,6 +295,19 @@ func TestCostRowsSumToTotal(t *testing.T) {
 	}
 }
 
+// Amounts that round to a cent less than their sum one by one.
+func TestCostPartsAddUp(t *testing.T) {
+	d, s := statsDeps(t)
+	for i, kind := range []string{store.CallScan, store.CallJudge, store.CallProfile} {
+		s.callAt(t0, callSpec{team: "alpha", project: "PAY", repo: fmt.Sprintf("repo%d", i), day: "2026-12-14", kind: kind, profile: "m", nano: nano(1.004)})
+	}
+	body := page(t, d, "/cost?team=alpha")
+	wantAll(t, body, tileOf("Total", "$3.01"), `Scan</span><b>$1.01<`, `Judge</span><b>$1.00<`, `Profile</span><b>$1.00<`)
+	if a, b := strings.Count(body, `data-label="Cost">$1.01<`), strings.Count(body, `data-label="Cost">$1.00<`); a != 1 || b != 2 {
+		t.Errorf("%d repositories at $1.01 and %d at $1.00, want 1 and 2", a, b)
+	}
+}
+
 func TestOperationsTab(t *testing.T) {
 	d, s := statsDeps(t)
 	day := 24 * time.Hour

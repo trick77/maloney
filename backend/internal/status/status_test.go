@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +401,32 @@ func TestWordsAndNumbers(t *testing.T) {
 		{capital(""), ""}, {capital("über"), "Über"}, {capital("PR"), "PR"}} {
 		if c[0] != c[1] {
 			t.Errorf("got %q, want %q", c[0], c[1])
+		}
+	}
+}
+
+// Parts have the cents of their sum, the largest remainder the first one over.
+func TestAllot(t *testing.T) {
+	const c = nanoPerCent
+	for _, tc := range []struct {
+		name  string
+		nanos []int64
+		want  []string
+	}{
+		{"rounded one by one a cent over", []int64{9_69*c + c*6/10, 2_39*c + c*5/10, 87*c + c*5/10}, []string{"$9.70", "$2.40", "$0.87"}},
+		{"rounded one by one a cent short", []int64{c * 14 / 10, c * 14 / 10, c * 14 / 10}, []string{"$0.02", "$0.01", "$0.01"}},
+		{"slivers", []int64{c / 2, 0, c / 2, c / 3}, []string{"$0.01", "$0.00", "< $0.01", "< $0.01"}},
+		{"under a cent in all", []int64{c / 2, c / 4}, []string{"< $0.01", "< $0.01"}},
+		{"none", nil, nil},
+	} {
+		var got []string
+		var sum money
+		var nano int64
+		for i, m := range allot(tc.nanos) {
+			got, sum, nano = append(got, m.String()), sum.add(m), nano+tc.nanos[i]
+		}
+		if !slices.Equal(got, tc.want) || sum.String() != usd(nano) {
+			t.Errorf("%s: %q adding up to %s, want %q and %s", tc.name, got, sum, tc.want, usd(nano))
 		}
 	}
 }

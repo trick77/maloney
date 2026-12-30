@@ -191,26 +191,46 @@ func newEvals(runs []evals.StoredRun, cases []evals.Case, corpus, prompts string
 		"among real code up to the size named, once at the start, once in the middle and once at the end. "+
 		"Production reads %s tokens at once by default.", thousandTokens(config.DefaultChunkTokens))}
 	models := map[string]bool{}
+	prices := runPrices(runs)
 	for i, r := range runs {
 		models[r.Model] = true
-		v.rows = append(v.rows, newRunRow(r, corpus, prompts))
-		v.runs = append(v.runs, newEvalRun(r, cases, corpus, i == 0))
+		v.rows = append(v.rows, newRunRow(r, prices[i], corpus, prompts))
+		v.runs = append(v.runs, newEvalRun(r, prices[i], cases, corpus, i == 0))
 	}
 	all := evals.Together(runs)
-	sum := []span{strong("%s", price(all.Sum)), plain(" in all")}
+	sum := []span{strong("%s", price(total(prices))), plain(" in all")}
 	if n := all.Unpriced; n > 0 {
 		sum = append(sum, plain(", %d %s not priced", n, plural(n, "run", "runs")))
 	}
 	v.facts = [][]span{{strong("%d", all.Runs), plain(" recorded")},
 		{strong("%d", len(models)), plain(" %s", plural(len(models), "model", "models"))}, sum}
-	v.together = togetherTiles(runs, all)
-	v.kinds = runKinds(evals.ByRunKind(runs))
+	v.together = togetherTiles(runs, prices, all)
+	v.kinds = runKinds(runs, prices)
 	return v
 }
 
-func togetherTiles(runs []evals.StoredRun, all evals.RunsSum) []tile {
+// runPrices are the runs' dollars as shown, adding up to those of all. A group
+// of runs shows the total of its runs': then every sum on the page adds
+// up, whichever way the runs are grouped.
+func runPrices(runs []evals.StoredRun) []money {
+	spent := make([]int64, len(runs))
+	for i, r := range runs {
+		spent[i] = r.Spent().NanoUSD
+	}
+	return allot(spent)
+}
+
+func total(prices []money) money {
+	var out money
+	for _, p := range prices {
+		out = out.add(p)
+	}
+	return out
+}
+
+func togetherTiles(runs []evals.StoredRun, prices []money, all evals.RunsSum) []tile {
 	pricedRuns := all.Runs - all.Unpriced
-	sum := tile{Label: "All runs together", Value: price(all.Sum),
+	sum := tile{Label: "All runs together", Value: price(total(prices)),
 		Note: fmt.Sprintf("%d priced %s", pricedRuns, plural(pricedRuns, "run", "runs"))}
 	if all.Unpriced > 0 {
 		sum.Note += fmt.Sprintf(", %d without a price", all.Unpriced)
@@ -225,17 +245,30 @@ func togetherTiles(runs []evals.StoredRun, all evals.RunsSum) []tile {
 	if pricedRuns == 0 {
 		return []tile{sum, calls, dearest.withheld("No run is priced")}
 	}
-	// The newest of equals, as they come.
-	top := slices.MaxFunc(runs, func(a, b evals.StoredRun) int { return cmp.Compare(a.Spent().NanoUSD, b.Spent().NanoUSD) })
-	dearest.Value = price(top.Spent())
+	at := 0
+	for i, p := range prices {
+		// The newest of equals, as they come.
+		if p.nano > prices[at].nano {
+			at = i
+		}
+	}
+	top := runs[at]
+	dearest.Value = price(prices[at])
 	dearest.Note = runDay(top) + ", run " + strconv.Itoa(top.Number) + ": " + runKind(top.ChunkTokens()) + ", " + answers(top)
 	return []tile{sum, calls, dearest}
 }
 
-func runKinds(kinds []evals.RunsSum) []bar {
+func runKinds(runs []evals.StoredRun, prices []money) []bar {
 	var out []bar
+	kinds := evals.ByRunKind(runs)
 	for _, k := range kinds {
-		b := bar{Label: runKind(k.ChunkTokens), Value: price(k.Sum), Share: fmt.Sprintf("%d %s", k.Runs, plural(k.Runs, "run", "runs"))}
+		var shown money
+		for i, r := range runs {
+			if r.ChunkTokens() == k.ChunkTokens {
+				shown = shown.add(prices[i])
+			}
+		}
+		b := bar{Label: runKind(k.ChunkTokens), Value: price(shown), Share: fmt.Sprintf("%d %s", k.Runs, plural(k.Runs, "run", "runs"))}
 		if k.Unpriced > 0 {
 			b.Share += fmt.Sprintf(", %d not priced", k.Unpriced)
 		}
@@ -246,7 +279,7 @@ func runKinds(kinds []evals.RunsSum) []bar {
 	return out
 }
 
-func newRunRow(r evals.StoredRun, corpus, prompts string) runRow {
+func newRunRow(r evals.StoredRun, shown money, corpus, prompts string) runRow {
 	t, spent := r.Totals, r.Spent()
 	row := runRow{Date: runDay(r), Number: "Run " + strconv.Itoa(r.Number), Model: r.Model, Effort: r.Effort,
 		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases),
@@ -264,8 +297,8 @@ func newRunRow(r evals.StoredRun, corpus, prompts string) runRow {
 		row.Tokens = count(spent.InputTokens)
 		row.TokensNote = percent(spent.CachedTokens, spent.InputTokens) + " cached, " + count(spent.OutputTokens) + " out"
 	}
-	if spent.NanoUSD > 0 {
-		row.Price = price(spent)
+	if shown.nano > 0 {
+		row.Price = price(shown)
 	}
 	return row
 }
@@ -282,9 +315,9 @@ func version(what, recorded, shipped string) versionView {
 	return versionView{Label: "Older " + what, Value: recorded, Title: "not the one this release ships"}
 }
 
-func newEvalRun(r evals.StoredRun, cases []evals.Case, corpus string, latest bool) evalRun {
+func newEvalRun(r evals.StoredRun, shown money, cases []evals.Case, corpus string, latest bool) evalRun {
 	losses := r.Losses(cases)
-	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r, losses)}
+	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r, shown, losses)}
 	if latest {
 		v.Pills = append(v.Pills, cell{Text: "Latest", Class: "run"})
 	}
@@ -349,7 +382,7 @@ var caseKinds = map[evals.Kind]struct{ bar, label, note string }{
 	evals.KindUnknown:  {"No longer in the corpus", "No longer in the corpus", ""},
 }
 
-func resultTiles(r evals.StoredRun, l evals.Losses) []tile {
+func resultTiles(r evals.StoredRun, shown money, l evals.Losses) []tile {
 	t, spent := r.Totals, r.Spent()
 	rate := func(label, title string, n, of int, none string) tile {
 		v := tile{Label: label, Title: title}
@@ -400,21 +433,21 @@ func resultTiles(r evals.StoredRun, l evals.Losses) []tile {
 	if !judge.NA {
 		judge.Note = fmt.Sprintf("%d %s put to the judge directly, without the scan: %s", t.Alone, plural(t.Alone, "claim", "claims"), claimsText(r.Claims()))
 	}
-	money := tile{Label: minutes(r.Seconds), Value: price(spent), Note: unpricedNote(spent.Unpriced)}
+	dollars := tile{Label: minutes(r.Seconds), Value: price(shown), Note: unpricedNote(spent.Unpriced)}
 	if spent.Calls > 0 {
-		money.Label = thousands(spent.Calls) + " " + plural(spent.Calls, "call", "calls") + ", " + money.Label
+		dollars.Label = thousands(spent.Calls) + " " + plural(spent.Calls, "call", "calls") + ", " + dollars.Label
 	} else {
-		money.Label = "Calls not recorded, " + money.Label
+		dollars.Label = "Calls not recorded, " + dollars.Label
 	}
 	if spent.NanoUSD == 0 {
-		money = money.withheld("not priced")
+		dollars = dollars.withheld("not priced")
 	}
 	return []tile{caught, critical,
 		{Label: "False criticals", Title: "findings rated critical that the corpus does not call critical", Value: strconv.Itoa(t.CriticalFalse),
 			Note: tallied(falseByCategory)},
 		judge,
 		extra,
-		money}
+		dollars}
 }
 
 // claimsText is parts that add up to the claims, and what of the right ones
@@ -782,11 +815,11 @@ func (v evalsData) page(d Deps, picked int, show caseChoice) evalsPage {
 // --- as text ------------------------------------------------------------------
 
 // price is the dollars of the priced calls, a dash for none.
-func price(s evals.CallStat) string {
-	if s.NanoUSD == 0 {
+func price(m money) string {
+	if m.nano == 0 {
 		return dash
 	}
-	return usd(s.NanoUSD)
+	return m.String()
 }
 
 func runDay(r evals.StoredRun) string { return r.Date.Format("2 Jan 2006") }

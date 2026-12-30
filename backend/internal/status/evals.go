@@ -380,9 +380,7 @@ func resultTiles(r evals.StoredRun) []tile {
 	judge := rate("Judge's verdicts right", "verdicts of the judge on the corpus' own claims and baits that agree with the corpus",
 		t.AloneAgree, t.Alone, "no claim in its cases")
 	if !judge.NA {
-		wrong, unanswered := r.AloneWrong()
-		judge.Note = fmt.Sprintf("%d %s put to the judge directly, without the scan: %d wrong, %d unanswered",
-			t.Alone, plural(t.Alone, "claim", "claims"), wrong, unanswered)
+		judge.Note = fmt.Sprintf("%d %s put to the judge directly, without the scan: %s", t.Alone, plural(t.Alone, "claim", "claims"), claimsText(r.Claims()))
 	}
 	money := tile{Label: minutes(r.Seconds), Value: price(spent), Note: unpricedNote(spent.Unpriced)}
 	if spent.Calls > 0 {
@@ -401,6 +399,16 @@ func resultTiles(r evals.StoredRun) []tile {
 			Note: fmt.Sprintf("%d at a seeded flaw under another category; %d %s beside them", t.CategoryMisses, t.Repeats,
 				plural(t.Repeats, "repeat", "repeats"))},
 		money}
+}
+
+// claimsText is parts that add up to the claims, and what of the right ones
+// the judge never said.
+func claimsText(c evals.Claims) string {
+	right := fmt.Sprintf("%d right", c.Right)
+	if c.LeftOpen > 0 {
+		right += fmt.Sprintf(" (%d only because left open)", c.LeftOpen)
+	}
+	return fmt.Sprintf("%s, %d wrong, %d unanswered", right, c.Wrong, c.Unanswered)
 }
 
 // tallied is a count per id as text, the largest first.
@@ -532,10 +540,13 @@ func beside(c evals.CaseResult) []besideView {
 		out = append(out, b)
 	}
 	for _, j := range c.Alone {
-		switch {
-		case j.Unanswered():
+		switch j.End() {
+		case evals.ClaimRight:
+		case evals.ClaimLeftOpen:
+			out = append(out, besideView{Text: "1 claim right only because left open", Detail: j.ID})
+		case evals.ClaimUnanswered:
 			out = append(out, besideView{Text: "1 claim unanswered", Class: classDev, Detail: j.ID})
-		case !j.Agrees():
+		case evals.ClaimWrong:
 			out = append(out, besideView{Text: "1 claim judged wrong", Class: classDev, Detail: j.ID + ": " + j.Verdict + ", " + j.Reason})
 		}
 	}
@@ -579,16 +590,20 @@ func happened(c evals.CaseResult, t evals.Totals, expect evals.Share) [][]span {
 	}
 	for _, j := range c.Alone {
 		line := []span{plain("Asked directly, the judge rated "), code(j.ID), plain(" "), code(j.Verdict)}
-		switch {
-		case j.Unanswered():
-			line = []span{plain("Asked directly, the judge gave no verdict on "), code(j.ID), plain(".")}
-		case j.Reason != "" && j.Reason != j.Verdict:
-			line = append(line, plain(", "), code(j.Reason), plain("."))
-		default:
-			line = append(line, plain("."))
+		if j.Reason != "" && j.Reason != j.Verdict {
+			line = append(line, plain(", "), code(j.Reason))
 		}
-		if !j.Agrees() {
-			line = append(line, plain(" Expected: "), code(j.Want()), plain("."))
+		open := []span{plain("Asked directly, the judge gave no verdict on "), code(j.ID)}
+		expected := []span{plain(". Expected: "), code(j.Want()), plain(".")}
+		switch j.End() {
+		case evals.ClaimRight:
+			line = append(line, plain("."))
+		case evals.ClaimLeftOpen:
+			line = append(open, plain(". Left open is not critical, which is right."))
+		case evals.ClaimWrong:
+			line = append(line, expected...)
+		case evals.ClaimUnanswered:
+			line = append(open, expected...)
 		}
 		out = append(out, line)
 	}

@@ -92,7 +92,39 @@ func TestEvals_everyRun(t *testing.T) {
 			if caught != tt.Caught || seeded != tt.Seeded {
 				t.Errorf("the cases have %d of %d caught, the run %d of %d", caught, seeded, tt.Caught, tt.Seeded)
 			}
+			checkClaims(t, textOf(run))
 		})
+	}
+}
+
+// numbers are the groups of re's first match in text, "" as 0.
+func numbers(t *testing.T, text, re string) []int {
+	t.Helper()
+	m := regexp.MustCompile(re).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("no %s", re)
+	}
+	var out []int
+	for _, s := range m[1:] {
+		n, _ := strconv.Atoi(s)
+		out = append(out, n)
+	}
+	return out
+}
+
+// checkClaims holds the judge's tile to its own note and to the cases' rows.
+func checkClaims(t *testing.T, text string) {
+	t.Helper()
+	n := numbers(t, text, `Judge's verdicts right (\d+) / (\d+) (\d+) claims put to the judge directly, without the scan: `+
+		`(\d+) right(?: \((\d+) only because left open\))?, (\d+) wrong, (\d+) unanswered`)
+	value, of, claims, right, open, wrong, unanswered := n[0], n[1], n[2], n[3], n[4], n[5], n[6]
+	if value != right || of != claims || right+wrong+unanswered != claims {
+		t.Errorf("the judge's tile does not add up: %v", n)
+	}
+	for part, want := range map[string]int{"1 claim right only because left open": open, "1 claim judged wrong": wrong, "1 claim unanswered": unanswered} {
+		if got := strings.Count(text, part); got != want {
+			t.Errorf("%q in %d cases, the tile has %d", part, got, want)
+		}
 	}
 }
 
@@ -281,7 +313,7 @@ func TestEvals_madeUpRun(t *testing.T) {
 	wantAll(t, text, "1 answer timed out", "1 dropped no_evidence", "1 false critical ssrf, a/<b>.go", "1 lowered by the judge not_critical, limited_impact",
 		"1 extra injection, a/<b>.go", "1 without a verdict idor, a/<b>.go", "1 claim judged wrong x: not_critical, limited_impact", "1 claim unanswered y",
 		"Answer 2 at the end: timed_out", "Answer 1 at the end: false critical ssrf at a/<b>.go:3",
-		"2 claims put to the judge directly, without the scan: 1 wrong, 1 unanswered")
+		"2 claims put to the judge directly, without the scan: 0 right, 1 wrong, 1 unanswered")
 	if strings.Contains(run, "shipped corpus") {
 		t.Error("a run of the shipped corpus is said to have another")
 	}

@@ -57,19 +57,52 @@ func TestReport_byKind(t *testing.T) {
 	}
 }
 
-func TestReport_aloneWrong(t *testing.T) {
+// Every claim ends one way; left open is right for a claim that is not
+// critical, and for no bait.
+func TestReport_claims(t *testing.T) {
 	t.Parallel()
+	open := Judged{Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true}
+	openCritical, openBait := open, open
+	openCritical.Critical, openBait.Bait = true, true
 	r := Report{Cases: []CaseResult{{Case: "a", Alone: []Judged{
 		{Critical: true, Verdict: scan.VerdictCritical, Judged: true},
 		{Critical: true, Verdict: scan.VerdictNotCritical, Judged: true},
-		{Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true},
-		{Bait: true},
-	}}, {Case: "b", Alone: []Judged{{Verdict: scan.VerdictNotCritical, Judged: true}}}}}
-	if wrong, unanswered := r.AloneWrong(); wrong != 1 || unanswered != 2 {
-		t.Errorf("%d wrong, %d unanswered, want 1 and 2", wrong, unanswered)
+		open, openCritical, openBait, {Bait: true}, {},
+	}}, {Case: "b", Alone: []Judged{{Verdict: scan.VerdictNotCritical, Judged: true}, open}}}}
+	var ends []ClaimEnd
+	for _, j := range r.Cases[0].Alone {
+		ends = append(ends, j.End())
+	}
+	if want := []ClaimEnd{ClaimRight, ClaimWrong, ClaimLeftOpen, ClaimUnanswered, ClaimUnanswered, ClaimUnanswered, ClaimUnanswered}; !slices.Equal(ends, want) {
+		t.Errorf("ends %v, want %v", ends, want)
+	}
+	if got, want := r.Claims(), (Claims{Right: 4, LeftOpen: 2, Wrong: 1, Unanswered: 4}); got != want {
+		t.Errorf("claims %+v, want %+v", got, want)
 	}
 	if !r.Cases[0].Deviates() || r.Cases[1].Deviates() {
-		t.Error("the judge alone's wrong case is the one that deviates")
+		t.Error("the case with claims not right is the one that deviates")
+	}
+}
+
+func TestStoredRuns_claimsAddUp(t *testing.T) {
+	t.Parallel()
+	for _, r := range storedRuns(t) {
+		all := r.Claims()
+		if all.Right+all.Wrong+all.Unanswered != r.Totals.Alone || all.Right != r.Totals.AloneAgree || all.LeftOpen > all.Right {
+			t.Errorf("%s: %+v of %d claims, %d agree", r.ID, all, r.Totals.Alone, r.Totals.AloneAgree)
+		}
+		if r.ID == "2026-12-29-5" && all != (Claims{Right: 24, LeftOpen: 1, Wrong: 2, Unanswered: 1}) {
+			t.Errorf("%s: %+v", r.ID, all)
+		}
+		var sum Claims
+		for _, c := range r.Cases {
+			one := Report{Cases: []CaseResult{c}}.Claims()
+			sum.Right, sum.LeftOpen = sum.Right+one.Right, sum.LeftOpen+one.LeftOpen
+			sum.Wrong, sum.Unanswered = sum.Wrong+one.Wrong, sum.Unanswered+one.Unanswered
+		}
+		if sum != all {
+			t.Errorf("%s: the cases have %+v, the run %+v", r.ID, sum, all)
+		}
 	}
 }
 

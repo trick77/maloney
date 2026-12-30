@@ -1,0 +1,12 @@
+# The github.com repositories an instance in github mode scans. Copy to conf/repos.yaml. No secrets in here: the token
+# and all other settings come from the environment (.env.example).
+#
+# Public and private repositories are scanned alike, and nothing is written to them: the findings are only on
+# maloney's status page, behind its login. The token must be able to read every private repository listed here.
+#
+# Read once at start: restart after an edit. Any fault (an unknown key, a name that is not owner/name, an empty list)
+# aborts the start. A repository listed twice is a fault too, and case does not count: Example-Org/Shop-API is
+# example-org/shop-api.
+repositories:
+  - repo: example-org/shop-api
+  # - repo: example-org/shop-docs

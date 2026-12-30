@@ -283,7 +283,8 @@ func version(what, recorded, shipped string) versionView {
 }
 
 func newEvalRun(r evals.StoredRun, cases []evals.Case, corpus string, latest bool) evalRun {
-	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r)}
+	losses := r.Losses(cases)
+	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r, losses)}
 	if latest {
 		v.Pills = append(v.Pills, cell{Text: "Latest", Class: "run"})
 	}
@@ -321,7 +322,7 @@ func newEvalRun(r evals.StoredRun, cases []evals.Case, corpus string, latest boo
 		v.CasesNote += " Texts and code are the shipped corpus'; the run had an older one."
 	}
 
-	v.lost(r, cases)
+	v.lost(r, losses)
 	for _, k := range r.ByKind(cases) {
 		g := caseGroup{kind: k.Kind, Label: caseKinds[k.Kind].label, Note: caseKinds[k.Kind].note}
 		share := ratioOf(k.Share.Caught, k.Share.Of)
@@ -348,7 +349,7 @@ var caseKinds = map[evals.Kind]struct{ bar, label, note string }{
 	evals.KindUnknown:  {"No longer in the corpus", "No longer in the corpus", ""},
 }
 
-func resultTiles(r evals.StoredRun) []tile {
+func resultTiles(r evals.StoredRun, l evals.Losses) []tile {
 	t, spent := r.Totals, r.Spent()
 	rate := func(label, title string, n, of int, none string) tile {
 		v := tile{Label: label, Title: title}
@@ -363,19 +364,16 @@ func resultTiles(r evals.StoredRun) []tile {
 	critical := rate("Critical rated critical", "flaws the corpus calls critical that were caught and rated critical",
 		t.CriticalCaught, t.CriticalExpected, "no critical flaw in its cases")
 
-	falseByCategory, lowered := map[string]int{}, 0
+	falseByCategory := map[string]int{}
 	for _, c := range r.Cases {
 		for _, e := range c.Events() {
-			switch e.Kind {
-			case evals.FalseCritical:
+			if e.Kind == evals.FalseCritical {
 				falseByCategory[e.Category]++
-			case evals.RatedLower:
-				lowered++
 			}
 		}
 	}
 	if !critical.NA {
-		critical.Note += fmt.Sprintf(", %d lowered by the judge", lowered)
+		critical.Note += fmt.Sprintf(", %d lowered by the judge", l.RatedLower)
 	}
 	judge := rate("Judge's verdicts right", "verdicts of the judge on the corpus' own claims and baits that agree with the corpus",
 		t.AloneAgree, t.Alone, "no claim in its cases")
@@ -430,8 +428,7 @@ func byCount(n map[string]int) []string {
 }
 
 // lost is where the run's missed flaws went.
-func (v *evalRun) lost(r evals.StoredRun, cases []evals.Case) {
-	l := r.Losses(cases)
+func (v *evalRun) lost(r evals.StoredRun, l evals.Losses) {
 	top := max(l.NotReported, l.RatedLower, l.Unknown)
 	for _, n := range l.Dropped {
 		top = max(top, n)

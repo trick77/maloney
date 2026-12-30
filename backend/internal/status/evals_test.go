@@ -288,34 +288,43 @@ func TestEvals_madeUpRun(t *testing.T) {
 		return evals.Kept{File: "a/<b>.go", Line: 3, Category: category, Matched: id, Verdict: verdict, Reason: reason}
 	}
 	r := evals.StoredRun{ID: "2027-01-02-1", Number: 1, Date: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC), Report: evals.Report{
-		Model: "m", Effort: "low", Corpus: "c", Prompts: "old", Samples: 2, Seconds: 3700,
+		Model: "m", Effort: "low", Corpus: "c", Prompts: "old", Samples: 3, Seconds: 3700,
 		Pad: &evals.Pad{Dir: "service", ChunkTokens: 1500, Commit: "0123456789abcdef"},
 		Cases: []evals.CaseResult{{Case: "gone", Chunks: []evals.ChunkResult{{Position: evals.PositionEnd,
-			Rates: []evals.Rate{{ID: "x", Caught: evals.Share{Caught: 1, Of: 1}, Critical: &evals.Share{Of: 1}}},
+			Rates: []evals.Rate{{ID: "x", Caught: evals.Share{Caught: 2, Of: 2}, Critical: &evals.Share{Of: 1}}},
 			Samples: []evals.Sample{
-				{Scan: ok, Caught: []string{"x"}, Extra: 3, CriticalExpected: 1, CriticalFalse: 1, Unjudged: 1, Kept: []evals.Kept{
-					kept("x", scan.VerdictNotCritical, "limited_impact", "xss"), kept("", scan.VerdictCritical, "critical", "ssrf"),
-					kept("", scan.VerdictDropped, "out_of_scope", "injection"), kept("", "", "", "idor")},
+				// Two findings on the one critical entry.
+				{Scan: ok, Caught: []string{"x"}, Extra: 2, CriticalExpected: 1, CriticalFalse: 1, Kept: []evals.Kept{
+					kept("x", scan.VerdictNotCritical, "limited_impact", "xss"), kept("x", scan.VerdictDropped, "out_of_scope", "xss"),
+					kept("", scan.VerdictCritical, "critical", "ssrf"), kept("", scan.VerdictDropped, "out_of_scope", "injection")},
 					Dropped: []evals.Dropped{{Reason: "no_evidence", File: "a.go", Line: 1, Category: "xss"}}},
 				{Scan: evals.CallStat{Outcome: "timed_out"}, Missed: []string{"x"}},
+				{Scan: ok, Caught: []string{"x"}, Extra: 1, CriticalExpected: 1, Unjudged: 1, Kept: []evals.Kept{
+					kept("x", scan.VerdictNotCritical, "limited_impact", "xss"), kept("", "", "", "idor")}},
 			}}},
 			Alone: []evals.Judged{{ID: "x", Critical: true, Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}, {ID: "y", Bait: true},
-				{ID: "z", BaitUnknown: true, Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true}}}},
-		Totals: evals.Totals{Cases: 1, Seeded: 1, Caught: 1, CriticalExpected: 1, CriticalFalse: 1, Extra: 3, Alone: 3,
+				{ID: "z", BaitUnknown: true, Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true},
+				{ID: "w", Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true}}}},
+		Totals: evals.Totals{Cases: 1, Seeded: 2, Caught: 2, CriticalExpected: 1, CriticalFalse: 1, Extra: 3, Unjudged: 1, Alone: 4, AloneAgree: 1,
 			Dropped: map[string]int{"no_evidence": 1}},
 	}}
 	_, body := get(t, evalsDeps().evals(newEvals([]evals.StoredRun{r}, nil, "c", "new")), "/evals")
 	all, run := parts(t, body)
 	wantAll(t, all, `Corpus <span class="code">c</span>`, `Older prompts <span class="code">old</span>`, "Large, 1,500 tokens",
-		`2 answers, 1 position`, "1 h 1 min")
-	wantAll(t, textOf(all), "1 priced run, + 2 unpriced", "$0.02 + 2 unpriced")
+		`3 answers, 1 position`, "1 h 1 min")
+	wantAll(t, textOf(all), "1 priced run, + 4 unpriced", "$0.04 + 4 unpriced")
 	wantAll(t, run, "<b>No longer in the corpus</b>1 case", `Among code of <span class="code">service</span> at <span class="code">0123456789</span>`)
 	text := textOf(run)
 	wantAll(t, text, "1 answer timed out", "1 dropped no_evidence", "1 false critical ssrf, a/<b>.go", "1 lowered by the judge not_critical, limited_impact",
 		"1 extra injection, a/<b>.go", "1 without a verdict idor, a/<b>.go", "1 claim judged wrong x: not_critical, limited_impact", "1 claim unanswered y",
 		"Answer 2 at the end: timed_out", "Answer 1 at the end: false critical ssrf at a/<b>.go:3",
-		"3 claims put to the judge directly, without the scan: 0 right, 1 wrong, 1 unanswered, 1 not recorded",
-		"1 claim not recorded z", "no verdict on z . Whether it is a bait was not recorded.")
+		"Judge's verdicts right 1 / 4", "4 claims put to the judge directly, without the scan: 1 right (1 only because left open), 1 wrong, 1 unanswered, 1 not recorded",
+		"1 claim not recorded z", "no verdict on z . Whether it is a bait was not recorded.",
+		"1 claim right only because left open w", "no verdict on w . Left open is not critical, which is right.",
+		"Critical rated critical 0 / 1", "Lowered by the judge 1 ")
+	if n := strings.Count(text, ": lowered xss at"); n != 1 {
+		t.Errorf("the one critical flaw is lowered %d times", n)
+	}
 	if strings.Contains(run, "shipped corpus") {
 		t.Error("a run of the shipped corpus is said to have another")
 	}

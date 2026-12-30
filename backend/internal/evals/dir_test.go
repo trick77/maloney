@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trick77/maloney/internal/llm"
 )
 
 // anyRun is a small whole report.
@@ -328,6 +330,61 @@ func TestNewest(t *testing.T) {
 		if got := Newest(tc.runs, "c", "p"); got != tc.want {
 			t.Errorf("%s: run %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+// scanned is a report of 30 cases asked five times each, answered of them.
+func scanned(answered int) Report {
+	r := Report{Samples: 5, Corpus: "c", Prompts: "p"}
+	for i := range 150 {
+		if i%5 == 0 {
+			r.Cases = append(r.Cases, CaseResult{Chunks: []ChunkResult{{}}})
+		}
+		outcome := llm.OutcomeOK
+		if i >= answered {
+			outcome = llm.OutcomeTimedOut
+		}
+		ch := &r.Cases[i/5].Chunks[0]
+		ch.Samples = append(ch.Samples, Sample{Scan: CallStat{Outcome: outcome.String()}})
+	}
+	return r
+}
+
+func TestComplete(t *testing.T) {
+	t.Parallel()
+	for answered, want := range map[int]struct {
+		complete bool
+		line     string
+	}{0: {false, "0 of 150 scans answered"}, 134: {false, "134 of 150 scans answered"}, 135: {true, "135 of 150 scans answered"}, 150: {true, ""}} {
+		r := scanned(answered)
+		if r.Complete() != want.complete || r.Unanswered() != want.line {
+			t.Errorf("%d answered: complete %v, %q", answered, r.Complete(), r.Unanswered())
+		}
+		// Never the one shown unasked, wherever it comes from.
+		for _, local := range []bool{true, false} {
+			runs := []StoredRun{{Report: r, Local: local}, {Report: scanned(150)}}
+			if got := Newest(runs, "c", "p"); (got == 0) != want.complete {
+				t.Errorf("%d answered, local %v: run %d is shown", answered, local, got)
+			}
+			if got := Newest(runs, "other", "p"); (got == 0) != want.complete {
+				t.Errorf("%d answered, local %v, another state: run %d is shown", answered, local, got)
+			}
+		}
+	}
+	if got := Newest([]StoredRun{{Report: scanned(3)}}, "c", "p"); got != -1 {
+		t.Errorf("run %d of an incomplete one alone", got)
+	}
+	// An answer the file lacks was asked for all the same.
+	r := scanned(150)
+	r.Cases[0].Chunks[0].Samples = r.Cases[0].Chunks[0].Samples[:3]
+	if got := r.Unanswered(); got != "148 of 150 scans answered" {
+		t.Errorf("two answers not in the file: %q", got)
+	}
+	// No outcome on record: nothing is said.
+	r = scanned(3)
+	r.Cases[7].Chunks[0].Samples[1].Scan.Outcome = ""
+	if !r.Complete() || r.Unanswered() != "" {
+		t.Errorf("without an outcome: complete %v, %q", r.Complete(), r.Unanswered())
 	}
 }
 

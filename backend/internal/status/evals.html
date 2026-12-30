@@ -41,9 +41,9 @@
     <thead><tr><th scope="col">Run</th><th scope="col">Model</th><th scope="col" title="How the cases were shown to the model, and answers per case">Size</th><th scope="col" title="The cases the run had, the release it was made with, and whether that one's corpus and prompts are this one's">Tested</th><th scope="col" class="num" title="Seeded flaws the scan reported">Caught</th><th scope="col" class="num" title="Critical flaws caught and rated critical">Critical</th><th scope="col" class="num" title="Rated critical, not critical in the corpus">False crit.</th><th scope="col" class="num" title="Claims put to the judge directly, without the scan: verdicts that agree with the corpus">Judge right</th><th scope="col" class="num">Calls</th><th scope="col" class="num" title="Input tokens, of them from cache; output tokens">Tokens</th><th scope="col" class="num">$</th><th scope="col" class="num">Time</th></tr></thead>
     <tbody>
 {{range .Rows}}    <tr{{if .Current}} class="sel"{{end}}>
-      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}, <a class="file" href="{{.JSON}}" title="Result file {{.File}}">JSON</a></span><span class="l2">{{.Origin}}</span>{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
+      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}, <a class="file" href="{{.JSON}}" title="Result file {{.File}}">JSON</a></span><span class="l2">{{.Origin}}</span>{{if .Incomplete}}<span class="pill warn">Incomplete</span>{{end}}{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
       <td data-label="Model"><span class="code">{{.Model}}</span><span class="l2">{{.Effort}}</span></td>
-      <td data-label="Size">{{.Kind}}<span class="l2">{{.Answers}}</span></td>
+      <td data-label="Size">{{.Kind}}<span class="l2">{{.Answers}}</span>{{with .Unanswered}}<span class="l2">{{.}}</span>{{end}}</td>
       <td data-label="Tested">{{.Cases}}{{template "tested" .Tested}}</td>
       <td class="num" data-label="Caught">{{template "ratio" .Caught}}</td>
       <td class="num" data-label="Critical">{{template "ratio" .Critical}}</td>

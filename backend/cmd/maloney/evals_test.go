@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,13 +159,27 @@ func TestRunEvals(t *testing.T) {
 	}
 }
 
-// A run that is cut short, or that nobody answers, exits 2 without a file.
-func TestRunEvals_noResult(t *testing.T) {
-	refuse := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+// failAfter is the fake gateway for the first n calls, then one that refuses
+// the key.
+func failAfter(t *testing.T, n int64) http.Handler {
+	t.Helper()
+	answer := fakeGateway(t).Handler()
+	var calls atomic.Int64
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= n {
+			answer.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"error": {"message": "key team-key-leak of account-leak refused", "code": "code-leak"}}`)
 	})
+}
+
+// A run that is cut short, or that too few scans answered, exits 2 without a
+// file.
+func TestRunEvals_noResult(t *testing.T) {
+	refuse := failAfter(t, 0)
 	for _, tc := range []struct {
 		name    string
 		gateway http.Handler // nil is the fake one
@@ -174,7 +189,9 @@ func TestRunEvals_noResult(t *testing.T) {
 		{"calls", nil, []string{"-samples", "1", "-max-calls", "35"}, []string{"the limit of 35 calls is reached; 35 calls made", " of 30 scans answered", "no result stored"}},
 		{"dollars without a price", nil, []string{"-max-usd", "2.50"}, []string{"without a price", "no result stored"}},
 		{"time", nil, []string{"-timeout", "1ns"}, []string{"the time of -timeout 1ns is over; 0 calls made", "no result stored"}},
-		{"refused key", refuse, []string{"-cases", "go-search-sqli"}, []string{"status 401, authentication failed", "no scan was answered; no result stored"}},
+		{"refused key", refuse, []string{"-cases", "go-search-sqli"}, []string{"status 401, authentication failed", "0 of 5 scans answered; a run is kept from 5; no result stored"}},
+		{"most calls failed", failAfter(t, 4), []string{"-cases", "control-clean-go", "-samples", "10", "-parallel", "1"},
+			[]string{"status 401, authentication failed", "4 of 10 scans answered; the rates are over those alone", "4 of 10 scans answered; a run is kept from 9; no result stored"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.gateway == nil {

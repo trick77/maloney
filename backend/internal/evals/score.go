@@ -438,6 +438,9 @@ func (r Report) Write(w io.Writer) {
 	t := r.Totals
 	p("\nscan: %s seeded caught, %d extra, %d category misses, %d repeats; %d cases, %d controls, %d chunks, %d answer(s) each\n",
 		Share{t.Caught, t.Seeded}, t.Extra, t.CategoryMisses, t.Repeats, t.Cases, t.Controls, t.Chunks, r.Samples)
+	if s := r.Unanswered(); s != "" {
+		p("%s; the rates are over those alone\n", s)
+	}
 	if t.UnionOfTwo != nil {
 		p("union of two answers: %s of pairs caught\n", t.UnionOfTwo)
 	}

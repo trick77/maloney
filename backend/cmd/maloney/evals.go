@@ -110,9 +110,10 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 		return fail(fmt.Errorf("%w; no result stored", err))
 	}
 	res.Write(stdout)
-	if !res.Answered() {
+	if !res.Complete() {
 		_ = res.Exit(stderr)
-		return fail(errors.New("no scan was answered; no result stored"))
+		answered, of := res.Scans()
+		return fail(fmt.Errorf("%d of %d scans answered; a run is kept from %d; no result stored", answered, of, evals.MinAnswered(of)))
 	}
 	name, err := dir.Write(res, started)
 	if err != nil {

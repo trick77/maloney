@@ -1,6 +1,8 @@
 package status
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/evals"
+	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
 
@@ -404,6 +407,140 @@ func TestOriginNote(t *testing.T) {
 	}
 }
 
+// silent finds nothing, and gives no answer after a number of scans.
+type silent struct{ scans int }
+
+func (s *silent) Ask(_ context.Context, _, _ string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	if schema.Name == scan.SchemaName {
+		if s.scans--; s.scans < 0 {
+			return "", llm.CallCost{}, llm.OutcomeTooLarge, errors.New("too large")
+		}
+		return `{"findings": []}`, llm.CallCost{Answered: true}, llm.OutcomeOK, nil
+	}
+	return `{"verdicts": [], "needs": []}`, llm.CallCost{Answered: true}, llm.OutcomeOK, nil
+}
+
+// answeredRun stores a run of day at path of whose 150 scans answered did.
+func answeredRun(t *testing.T, path, day string, answered int) (string, []byte) {
+	t.Helper()
+	r, err := evals.Record(t.Context(), evals.Options{Asker: &silent{answered}, Count: func(s string) int { return len(s) / 4 },
+		Budget: config.DefaultChunkTokens, Samples: 5, Parallel: 1}, shippedRef().cases, "m", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, of := r.Scans(); got != answered || of != 150 {
+		t.Fatalf("%d of %d scans answered, want %d of 150", got, of, answered)
+	}
+	return instanceRun(t, path, day, func(out *evals.Report) { *out = r })
+}
+
+// rowsOf are the table's rows by the run's id.
+func rowsOf(all string) map[string]string {
+	out := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)<a class="name" href="evals\?run=([^"#&]*)#run".*?</tr>`).FindAllStringSubmatch(all, -1) {
+		out[m[1]] = m[0]
+	}
+	return out
+}
+
+// Rates are over the answers alone: every run that lacks some says so in its
+// row and in its head, and no other does.
+func TestEvals_unanswered(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	for day, answered := range map[string]int{"2027-01-02": 150, "2027-01-03": 135, "2027-01-04": 134, "2027-01-05": 3, "2027-01-06": 0} {
+		answeredRun(t, path, day, answered)
+	}
+	rec, err := d.Evals.Recorded()
+	if err != nil || len(rec.Unreadable) > 0 {
+		t.Fatal(err, rec.Unreadable)
+	}
+	h := Routes(d)
+	said := 0
+	for _, r := range rec.Runs {
+		answered, asked := 0, 0
+		for _, c := range r.Cases {
+			for _, ch := range c.Chunks {
+				for _, s := range ch.Samples {
+					asked++
+					if s.Scan.Outcome == llm.OutcomeOK.String() {
+						answered++
+					}
+				}
+			}
+		}
+		_, body := get(t, h, "/evals?run="+r.ID)
+		all, run := parts(t, body)
+		head, _, _ := strings.Cut(run, "</section>")
+		for where, text := range map[string]string{"row": rowsOf(all)[r.ID], "head": head} {
+			if text == "" {
+				t.Fatalf("%s: no %s", r.ID, where)
+			}
+			if has := strings.Contains(text, fmt.Sprintf(">%d of %d scans answered<", answered, asked)); has != (answered < asked) {
+				t.Errorf("%s, %d of %d answered: said in the %s: %v", r.ID, answered, asked, where, has)
+			}
+			if answered == asked && strings.Contains(text, "scans answered") {
+				t.Errorf("%s: a run without a gap has a line in the %s", r.ID, where)
+			}
+			if has := strings.Contains(text, `<span class="pill warn">Incomplete</span>`); has != (answered*10 < asked*9) {
+				t.Errorf("%s, %d of %d answered: marked in the %s: %v", r.ID, answered, asked, where, has)
+			}
+		}
+		if answered < asked {
+			said++
+		}
+		if answered == 0 && strings.Count(run, `<dd class="n">No scan answered</dd>`) != 2 {
+			t.Errorf("%s: the rates of no answer read %s", r.ID, textOf(run)[:600])
+		}
+	}
+	if said < 5 { // four from here, and shipped ones
+		t.Errorf("%d runs with a gap", said)
+	}
+}
+
+// An incomplete run is there to pick and to download, and never what the page
+// shows unasked.
+func TestEvals_incompleteRun(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	h := Routes(d)
+	name, raw := answeredRun(t, path, "2027-01-04", 134)
+	id := "instance-" + strings.TrimSuffix(name, ".json")
+	shipped := storedRuns(t)[0].ID
+	open := func(query string) string {
+		t.Helper()
+		_, body := get(t, h, "/evals"+query)
+		if _, again := get(t, h, "/evals"+query); again != body {
+			t.Errorf("%q differs from one time to the next", query)
+		}
+		all, _ := parts(t, body)
+		return all
+	}
+	all := open("")
+	if got := shownRun(t, all); got != shipped {
+		t.Errorf("%s is shown, want the shipped %s", got, shipped)
+	}
+	wantAll(t, all, "No complete run on this instance yet: the run shown below ships with the release and did not record its corpus and prompts, "+
+		"so its figures are not those of this release.", `>134 of 150 scans answered<`)
+	all = open("?run=" + id)
+	if got := shownRun(t, all); got != id || strings.Contains(all, `class="panel origin"`) {
+		t.Errorf("%s is shown, want %s and nothing said of its origin", got, id)
+	}
+	if res, body := get(t, h, "/evals/run.json?run="+id); res.StatusCode != http.StatusOK || body != string(raw) {
+		t.Errorf("its file: %d, %d bytes", res.StatusCode, len(body))
+	}
+
+	older, _ := answeredRun(t, path, "2027-01-02", 135)
+	all = open("")
+	if got := shownRun(t, all); got != "instance-"+strings.TrimSuffix(older, ".json") || strings.Contains(all, `class="panel origin"`) {
+		t.Errorf("%s is shown, want the older complete run", got)
+	}
+}
+
 // A run without a price, as behind a gateway that names none, is said to be so
 // once and not again as its calls.
 func TestEvals_unpricedRun(t *testing.T) {
@@ -657,7 +794,7 @@ func TestEvals_madeUpRun(t *testing.T) {
 			Dropped: map[string]int{"no_evidence": 1}},
 	}}
 	_, body := get(t, evalsDeps().evals(evalsRef{corpus: "c", prompts: "new"},
-		func() (evals.Recorded, error) { return evals.Recorded{Runs: []evals.StoredRun{r}}, nil }), "/evals")
+		func() (evals.Recorded, error) { return evals.Recorded{Runs: []evals.StoredRun{r}}, nil }), "/evals?run="+r.ID)
 	all, run := parts(t, body)
 	wantAll(t, all, `title="Corpus c, prompts old"`, "Older prompts", "Large, 1,500 tokens",
 		`3 answers, 1 position`, "1 h 1 min")

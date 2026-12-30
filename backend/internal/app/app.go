@@ -84,8 +84,8 @@ type App struct {
 	Config *config.Config
 	DB     *sql.DB
 	Runner *run.Runner
-	// Handler is the one mux: probes, onboarding, webhook, the login and the
-	// status page, whose tabs need a session.
+	// Handler is the one mux: probes, in bitbucket mode onboarding and the
+	// webhook, the login and the status page, whose tabs need a session.
 	Handler http.Handler
 	log     *slog.Logger
 	// stopOIDC ends the search for the OIDC provider and waits for its end.
@@ -95,8 +95,9 @@ type App struct {
 // New opens and migrates the store under cfg.DataDir, runs the boot checks,
 // builds every team's clients and wires the runner and the handler. A team
 // whose model client cannot be built is disabled (team_disabled, as a
-// teams.yaml fault); a claim another team's teams.yaml block holds aborts.
-// Close releases the store and ends what runs in the background.
+// teams.yaml fault); a claim another team's teams.yaml block holds aborts. In
+// github mode the unusable model aborts: its one team disabled, nothing would
+// be left to run. Close releases the store and ends what runs in the background.
 func New(ctx context.Context, cfg *config.Config, opt Options) (*App, error) {
 	log := opt.Log
 	if log == nil {
@@ -143,10 +144,18 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		return nil, err
 	}
 	claims := store.NewClaims(db)
-	if err := checkClaims(ctx, claims, cfg.Teams, log); err != nil {
+	// Not in github mode: claims an earlier bitbucket mode left in the data
+	// dir would abort the boot over a teams.yaml nobody reads, and POST
+	// /onboard, the way to remove them, is off.
+	if !cfg.GitHubMode() {
+		if err := checkClaims(ctx, claims, cfg.Teams, log); err != nil {
+			return nil, err
+		}
+	}
+	served, models, err := buildModels(cfg, opt.Lookup, log)
+	if err != nil {
 		return nil, err
 	}
-	served, models := buildModels(cfg, opt.Lookup, log)
 
 	clones := filepath.Join(cfg.DataDir, ClonesDir)
 	git := gitrepo.New(gitBin, clones, cfg.Scan.CloneMaxBytes).WithCAFile(cfg.GitCAFile)
@@ -161,13 +170,17 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 			log.WarnContext(ctx, "forge_error_record_failed", "team", f.Team, logging.Err(err))
 		}
 	}
-	reporter := report.New(report.Deps{
-		DB:               db,
-		Forge:            func(t *config.Team) (report.Forge, error) { return forges.get(t) },
-		Clock:            clock(now),
-		Log:              log,
-		MaxCommentsPerPR: cfg.Scan.MaxCommentsPerPR,
-	})
+	// None in github mode: its team is scan-only.
+	var reporter run.Reporter
+	if !cfg.GitHubMode() {
+		reporter = report.New(report.Deps{
+			DB:               db,
+			Forge:            func(t *config.Team) (report.Forge, error) { return forges.get(t) },
+			Clock:            clock(now),
+			Log:              log,
+			MaxCommentsPerPR: cfg.Scan.MaxCommentsPerPR,
+		})
+	}
 	runner, err := run.New(run.Deps{
 		DB:    db,
 		Teams: served.Teams,
@@ -192,21 +205,25 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 
 	mux := http.NewServeMux()
 	httpx.Health(mux, log, httpx.Check{Name: "db", Run: db.PingContext})
-	// Holders are cfg.Teams, the list checkClaims reads, and cfg.Held: a
-	// team disabled for its model or for a fault in its block still holds
-	// its teams.yaml projects, so a claim on them, accepted now, would abort
-	// the boot once the team is back.
-	holders := append(slices.Clone(cfg.Teams), cfg.Held...)
-	mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
-		Teams: served.Teams, Disabled: served.Disabled, Holders: holders, PublicURL: cfg.PublicURL,
-		Claims: claims, Log: log,
-		Forge: func(t *config.Team) (api.Forge, error) { return forges.get(t) },
-	}))
-	mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
-		Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims,
-		Now: now, Log: log,
-		Forge: func(t *config.Team) (webhook.Forge, error) { return forges.get(t) },
-	}))
+	// Neither route in github mode: a claim would add repositories behind the
+	// list's back, and no webhook is ever installed.
+	if !cfg.GitHubMode() {
+		// Holders are cfg.Teams, the list checkClaims reads, and cfg.Held: a
+		// team disabled for its model or for a fault in its block still holds
+		// its teams.yaml projects, so a claim on them, accepted now, would abort
+		// the boot once the team is back.
+		holders := append(slices.Clone(cfg.Teams), cfg.Held...)
+		mux.Handle(api.OnboardRoute, api.Onboard(api.OnboardDeps{
+			Teams: served.Teams, Disabled: served.Disabled, Holders: holders, PublicURL: cfg.PublicURL,
+			Claims: claims, Log: log,
+			Forge: func(t *config.Team) (api.Forge, error) { return forges.get(t) },
+		}))
+		mux.Handle(webhook.Route, webhook.Handler(webhook.Deps{
+			Teams: served.Teams, Disabled: served.Disabled, DB: db, Claims: claims,
+			Now: now, Log: log,
+			Forge: func(t *config.Team) (webhook.Forge, error) { return forges.get(t) },
+		}))
+	}
 	pageDeps := status.Deps{
 		DB: db, Teams: served.Teams, Disabled: served.Disabled, Scan: cfg.Scan, Version: version.String(),
 		Now: now, Repos: runner.Repos, Unlisted: runner.Unlisted,
@@ -220,6 +237,9 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 		},
 		Evals: evals.NewDir(cfg.EvalsPath()),
 		User:  auth.Username, LogoutPath: auth.PathLogout,
+	}
+	if cfg.GitHubMode() {
+		pageDeps.Single = cfg.Teams[0]
 	}
 	page := status.Routes(pageDeps)
 	tabs := login.Require(page)
@@ -324,8 +344,9 @@ func ModelClient(t *config.Team, apiKey string, lookup func(string) (string, boo
 // buildModels builds every enabled team's model client. A team whose client
 // cannot be built (a model the gateway does not serve, no key) is disabled
 // with the reason, logged as teams.yaml faults are; the error names
-// variables, never a key's value.
-func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *slog.Logger) (*config.Config, map[string]*llm.Client) {
+// variables, never a key's value. In github mode the fault is returned
+// instead.
+func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *slog.Logger) (*config.Config, map[string]*llm.Client, error) {
 	served := *cfg
 	served.Teams = nil
 	served.Disabled = maps.Clone(cfg.Disabled)
@@ -335,6 +356,9 @@ func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *sl
 	models := map[string]*llm.Client{}
 	for _, t := range cfg.Teams {
 		c, err := ModelClient(t, t.APIKey, lookup, log)
+		if err != nil && cfg.GitHubMode() {
+			return nil, nil, fmt.Errorf("%s, %s: %w", config.EnvLLMModel, config.EnvLLMAPIKey, err)
+		}
 		if err != nil {
 			reason := "model: " + err.Error()
 			served.Disabled[t.Slug] = reason
@@ -344,7 +368,7 @@ func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *sl
 		models[t.Slug] = c
 		served.Teams = append(served.Teams, t)
 	}
-	return &served, models
+	return &served, models, nil
 }
 
 // pruneClones removes the clones under root that belong to no running scan:

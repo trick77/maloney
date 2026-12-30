@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +20,6 @@ import (
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/fakes"
-	"github.com/trick77/maloney/internal/forge"
-	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/scan"
@@ -52,15 +51,16 @@ type e2e struct {
 	logs       *logBuf
 }
 
-// newE2E builds the app for a team on the fake forge of the given kind; the
+// newE2E builds the app for a claims-only team on the fake Bitbucket; the
 // clock stands at the first scan day, 2026-12-14.
-func newE2E(t *testing.T, kind string, projects ...config.ProjectScope) *e2e {
+func newE2E(t *testing.T) *e2e {
 	t.Helper()
-	return newE2EWith(t, func(*config.Scan) {}, kind, projects...)
+	return newE2EWith(t, func(*config.Scan) {})
 }
 
-// newE2EWith is newE2E with the scan limits as tune leaves them.
-func newE2EWith(t *testing.T, tune func(*config.Scan), kind string, projects ...config.ProjectScope) *e2e {
+// newE2EWith is newE2E with the scan limits as tune leaves them and the team's
+// projects listed.
+func newE2EWith(t *testing.T, tune func(*config.Scan), projects ...config.ProjectScope) *e2e {
 	t.Helper()
 	bin := gittest.Bin(t)
 	f, err := fakes.New(fakes.Options{Dir: t.TempDir(), GitBin: bin, Log: slog.New(slog.DiscardHandler)})
@@ -83,7 +83,7 @@ func newE2EWith(t *testing.T, tune func(*config.Scan), kind string, projects ...
 	t.Cleanup(appSrv.Close)
 
 	team := &config.Team{Slug: "e2e", Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
-		Forge:         config.Forge{Kind: kind, BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
+		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL, AdminToken: adminToken,
@@ -128,7 +128,7 @@ func (e *e2e) onboard(t *testing.T, body, token string) (int, string) {
 // second day after the PR is declined and the head moved.
 func TestEndToEnd(t *testing.T) {
 	ctx := t.Context()
-	e := newE2E(t, config.KindBitbucket)
+	e := newE2E(t)
 	f, bb, a, served, clock, logs := e.f, e.forge, e.a, e.served, e.clock, e.logs
 
 	// 1. Onboard: the admin claims SHOP for the team and grants the bot.
@@ -300,7 +300,7 @@ func TestEndToEnd(t *testing.T) {
 // three's scan opens it again and reports it in a new PR.
 func TestFindingLifecycle(t *testing.T) {
 	ctx := t.Context()
-	e := newE2E(t, config.KindBitbucket)
+	e := newE2E(t)
 	if status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`, fakes.AdminToken); status != http.StatusOK {
 		t.Fatalf("onboard = %d %s", status, body)
 	}
@@ -394,7 +394,7 @@ func TestFindingLifecycle(t *testing.T) {
 // again.
 func TestFixBetweenQuotedLines(t *testing.T) {
 	ctx := t.Context()
-	e := newE2E(t, config.KindBitbucket)
+	e := newE2E(t)
 	const file = "invoice.go"
 	const read, use = "\tid := r.URL.Query().Get(\"id\")\n", "\treturn repo.Find(id)\n"
 	if fakes.FlawIDOR != read+use {
@@ -485,7 +485,7 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 // another head.
 func TestIncrementalScan(t *testing.T) {
 	ctx := t.Context()
-	e := newE2EWith(t, func(s *config.Scan) { s.MaxChunksPerRepo, s.ChunkTokens = 3, 220 }, config.KindBitbucket,
+	e := newE2EWith(t, func(s *config.Scan) { s.MaxChunksPerRepo, s.ChunkTokens = 3, 220 },
 		config.ProjectScope{Key: fakes.SeedProject, Repos: []string{fakes.SeedClean}})
 	if status, body := e.onboard(t, `{"action":"grant-bot"}`, fakes.AdminToken); status != http.StatusOK {
 		t.Fatalf("onboard = %d %s", status, body)
@@ -603,217 +603,139 @@ func TestIncrementalScan(t *testing.T) {
 	}
 }
 
-// The same story for a GitHub team, its repositories named in teams.yaml: the
-// fake's GitHub API is the only one the app is given. Two findings, so that a
-// mute has to hit its own; the one left is reported anew on day two, in a PR
-// that is merged.
+// The github mode over the fakes, configured as main is, from the environment
+// and a repos.yaml: a public and a private repository are scanned, the finding
+// is on the status page alone, and GitHub sees no writing request.
 func TestEndToEndGitHub(t *testing.T) {
 	ctx := t.Context()
-	e := newE2E(t, config.KindGitHub, config.ProjectScope{Key: fakes.SeedProject,
-		Repos: []string{fakes.SeedVulnerable, fakes.SeedClean}})
-	const flaw2 = "package main\n\nfunc report(day string) {\n" +
-		"\trows, err := db.Query(\"SELECT id FROM reports WHERE day = '\" + day + \"'\")\n}\n"
-	if _, err := e.f.Commit(fakes.SeedProject, fakes.SeedVulnerable, "reports.go", []byte(flaw2)); err != nil {
-		t.Fatal(err)
+	bin := gittest.Bin(t)
+	seeds := fakes.DefaultSeeds()
+	for i := range seeds {
+		seeds[i].Public = seeds[i].Slug == fakes.SeedVulnerable
 	}
-	client := func(token string) *github.Client {
-		t.Helper()
-		c, err := github.New("e2e", config.Forge{Kind: config.KindGitHub, BaseURL: e.forge.URL, Token: token},
-			slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	admin := client(fakes.AdminToken)
-	// hooks are the webhooks on both repositories.
-	hooks := func() (urls []string) {
-		t.Helper()
-		for _, repo := range []string{fakes.SeedVulnerable, fakes.SeedClean} {
-			hs, err := admin.Hooks(ctx, fakes.SeedProject, repo)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, h := range hs {
-				urls = append(urls, h.URL)
-			}
-		}
-		return urls
-	}
-	pulls := e.forge.URL + "/api/v3/repos/" + fakes.SeedProject + "/" + fakes.SeedVulnerable + "/pulls/"
-
-	// 1. Onboard. An owner without a repository is refused, and so is a
-	// caller without admin rights; neither writes anything.
-	if status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP"}]}`, fakes.AdminToken); status != http.StatusBadRequest {
-		t.Errorf("onboard a whole owner = %d %s, want 400", status, body)
-	}
-	if status, body := e.onboard(t, `{"action":"grant-bot","projects":[{"key":"SHOP","repos":["shop-infra"]}]}`,
-		fakes.AliceToken); status != http.StatusOK || !strings.Contains(body, "no project admin on SHOP/shop-infra") {
-		t.Errorf("onboard without admin rights = %d %s", status, body)
-	}
-	if claims, err := store.NewClaims(e.a.DB).All(ctx); err != nil || len(claims) != 0 || len(hooks()) != 0 {
-		t.Errorf("after the refusals: claims %v, %v, hooks %v", claims, err, hooks())
-	}
-	status, body := e.onboard(t, `{"action":"grant-bot"}`, fakes.AdminToken)
-	if status != http.StatusOK || !strings.Contains(body, `"healthy":true`) ||
-		strings.Count(body, "webhook created") < 2 || !strings.Contains(body, "maloney granted write") {
-		t.Fatalf("onboard = %d %s", status, body)
-	}
-	hookURL := e.app.URL + "/webhooks/e2e"
-	if got := hooks(); !slices.Equal(got, []string{hookURL, hookURL}) {
-		t.Errorf("hooks = %v, want %s on each repository", got, hookURL)
-	}
-	for _, repo := range []string{fakes.SeedVulnerable, fakes.SeedClean} {
-		if got, err := admin.Access(ctx, fakes.SeedProject, repo, fakes.BotUser); err != nil || !got.CanWrite {
-			t.Errorf("the bot's access to %s = %+v, %v; want the invitation accepted", repo, got, err)
-		}
-	}
-	if status, body := e.onboard(t, `{}`, fakes.AdminToken); status != http.StatusOK || !strings.Contains(body, `"healthy":true`) {
-		t.Errorf("status = %d %s", status, body)
-	}
-
-	// 2. Day one: both named repositories, no other.
-	if err := e.a.Runner.RunDay(ctx, e.served, "2026-12-14"); err != nil {
-		t.Fatal(err)
-	}
-	api1 := lastScan(t, e.a, fakes.SeedVulnerable)
-	if api1.Status != store.ScanCompleted || api1.ReportedAt == nil {
-		t.Fatalf("shop-api day 1 = %+v, want completed and reported\n%s", api1, e.logs)
-	}
-	if s := lastScan(t, e.a, fakes.SeedClean); s.Status != store.ScanCompleted {
-		t.Errorf("shop-web = %s", s.Status)
-	}
-	if n := scanCount(t, e.a, fakes.SeedInfra) + scanCount(t, e.a, fakes.SeedLarge); n != 0 {
-		t.Errorf("scans of repositories not named = %d", n)
-	}
-	crit, err := store.ScanFindings(ctx, e.a.DB, api1.ID, store.FindingCritical)
-	if err != nil || len(crit) != 2 {
-		t.Fatalf("critical findings = %+v, %v; want 2", crit, err)
-	}
-
-	// The report PR: every finding a review comment of its own, a thread on
-	// line 1 of the one marker file.
-	prs := e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)
-	if len(prs) != 1 || prs[0].State != "OPEN" || !strings.HasPrefix(prs[0].From, report.BranchPrefix) {
-		t.Fatalf("PRs = %+v", prs)
-	}
-	pr := prs[0].ID
-	if n := len(e.f.PRs(fakes.SeedProject, fakes.SeedClean)); n != 0 {
-		t.Errorf("shop-web has %d PRs", n)
-	}
-	comments := reviewComments(t, pulls+strconv.Itoa(pr))
-	if len(comments) != len(crit) {
-		t.Fatalf("review comments = %+v, want one per finding", comments)
-	}
-	var muteID int
-	for _, c := range comments {
-		if c.User.Login != fakes.BotUser || c.InReplyTo != 0 || c.Line != 1 || c.Path != comments[0].Path ||
-			!strings.HasPrefix(c.Path, forge.MarkerDir) || !strings.Contains(c.Body, report.MutePhraseDE) {
-			t.Errorf("review comment = %+v", c)
-		}
-		if strings.Contains(c.Body, fakes.FlawFile) {
-			muteID = c.ID
-		}
-	}
-	if muteID == 0 {
-		t.Fatalf("no comment names %s: %+v", fakes.FlawFile, comments)
-	}
-	if html := statusPage(t, e.a, "/?team=e2e"); !strings.Contains(html, fmt.Sprintf(`href="%s/SHOP/shop-api/pull/%d"`, e.forge.URL, pr)) {
-		t.Error("status page lacks the link to the PR")
-	}
-
-	// 3. Alice mutes one by reply: that finding alone, one confirmation, in
-	// the same thread.
-	answer, err := client(fakes.AliceToken).ReplyToComment(ctx, fakes.SeedProject, fakes.SeedVulnerable, pr, muteID, report.MutePhraseDE)
+	f, err := fakes.New(fakes.Options{Dir: t.TempDir(), GitBin: bin, Seeds: seeds, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	muted, err := store.ScanFindings(ctx, e.a.DB, api1.ID, store.FindingMuted)
-	if err != nil || len(muted) != 1 || muted[0].File != fakes.FlawFile {
-		t.Errorf("muted = %+v, %v; want the one in %s", muted, err, fakes.FlawFile)
-	}
-	var replies []reviewComment
-	for _, c := range reviewComments(t, pulls+strconv.Itoa(pr)) {
-		if c.InReplyTo != 0 && c.ID != answer {
-			replies = append(replies, c)
-		}
-	}
-	if len(replies) != 1 || replies[0].InReplyTo != muteID || replies[0].User.Login != fakes.BotUser {
-		t.Errorf("confirmations = %+v, want one by the bot under comment %d", replies, muteID)
-	}
+	gh := httptest.NewServer(f.Handler())
+	t.Cleanup(gh.Close)
 
-	// 4. The PR is closed without a merge, then the head moves.
-	if status, body := send(t, http.MethodPatch, pulls+strconv.Itoa(pr), `{"state":"closed"}`,
-		"Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
-		t.Fatalf("close = %d %s", status, body)
-	}
-	wantPRState(t, e.a, pr, store.PRDeclined)
-	if _, err := e.f.Commit(fakes.SeedProject, fakes.SeedVulnerable, "NOTES.md", []byte("release notes\n")); err != nil {
+	repos := filepath.Join(t.TempDir(), "repos.yaml")
+	if err := os.WriteFile(repos, []byte("repositories:\n  - repo: SHOP/shop-api\n  - repo: SHOP/shop-web\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// 5. Day two: the muted finding stays muted, the other one is reported in
-	// a new PR, which is merged.
-	e.clock.set(time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC))
-	if err := e.a.Runner.RunDay(ctx, e.served, "2026-12-15"); err != nil {
+	env := map[string]string{
+		config.EnvMode: "github", config.EnvReposConfig: repos, config.EnvDataDir: t.TempDir(), config.EnvAdminToken: adminToken,
+		config.EnvGitHubToken: fakes.BotToken, config.EnvLLMModel: "mimo-v2.6-pro", config.EnvLLMAPIKey: e2eKey,
+		config.EnvScanMaxCalls: "10", config.EnvScanMaxRepos: "10",
+		"LLMWIRE_LITELLM_BASE_URL": gh.URL + "/v1", "LLMWIRE_LITELLM_MODELS": "mimo-v2.6-pro",
+	}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	cfg, err := config.Load(lookup)
+	if err != nil {
 		t.Fatal(err)
 	}
-	prs = e.f.PRs(fakes.SeedProject, fakes.SeedVulnerable)
-	if len(prs) != 2 || prs[1].State != "OPEN" {
-		t.Fatalf("PRs after day 2 = %+v, want a second, open\n%s", prs, e.logs)
-	}
-	pr = prs[1].ID
-	if cs := reviewComments(t, pulls+strconv.Itoa(pr)); len(cs) != 1 || !strings.Contains(cs[0].Body, "reports.go") {
-		t.Errorf("second PR's comments = %+v, want the finding not muted", cs)
-	}
-	if status, body := send(t, http.MethodPut, pulls+strconv.Itoa(pr)+"/merge", `{}`,
-		"Authorization", "Bearer "+fakes.AliceToken); status != http.StatusOK {
-		t.Fatalf("merge = %d %s", status, body)
-	}
-	wantPRState(t, e.a, pr, store.PRMerged)
-
-	// 6. Remove takes the webhooks away.
-	if status, body := e.onboard(t, `{"action":"remove"}`, fakes.AdminToken); status != http.StatusOK ||
-		strings.Count(body, "webhook removed") < 2 {
-		t.Errorf("remove = %d %s", status, body)
-	}
-	if got := hooks(); len(got) != 0 {
-		t.Errorf("hooks after remove = %v", got)
+	// The mode is of github.com alone, so the environment names no server.
+	cfg.Teams[0].Forge.BaseURL = gh.URL
+	clock := &clockAt{t: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)}
+	logs := &logBuf{}
+	a := newAppWith(t, cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin, Log: slog.New(slog.NewTextHandler(logs, nil))})
+	served := a.Config.Teams[0]
+	last := func(repo string) *store.Scan {
+		t.Helper()
+		s, err := store.LastScan(ctx, a.DB, config.GitHubTeamSlug, fakes.SeedProject, repo)
+		if err != nil || s == nil {
+			t.Fatalf("last scan of %s = %v, %v\n%s", repo, s, err, logs)
+		}
+		return s
 	}
 
-	for _, d := range e.f.Deliveries() {
-		if d.Status != http.StatusOK {
-			t.Errorf("delivery %+v not accepted", d)
+	// Both listed repositories are scanned, the public one too.
+	if err := a.Runner.RunDay(ctx, served, "2026-12-14"); err != nil {
+		t.Fatal(err)
+	}
+	api1, web1 := last(fakes.SeedVulnerable), last(fakes.SeedClean)
+	if api1.Status != store.ScanCompleted || web1.Status != store.ScanCompleted {
+		t.Fatalf("day 1 = %+v and %+v, want both completed\n%s", api1, web1, logs)
+	}
+	crit, err := store.ScanFindings(ctx, a.DB, api1.ID, store.FindingCritical)
+	if err != nil || len(crit) != 1 {
+		t.Fatalf("critical findings = %+v, %v; want 1", crit, err)
+	}
+
+	// The Findings tab has all of it, and nobody sees it without a login.
+	page := statusPage(t, a, "/findings")
+	for _, want := range []string{crit[0].Headline, crit[0].Explanation, crit[0].Attack, crit[0].Evidence[0],
+		fmt.Sprintf("%s:%d", fakes.FlawFile, fakes.FlawLine),
+		fmt.Sprintf(`href="%s/%s/%s/blob/%s/%s#L%d"`, gh.URL, fakes.SeedProject, fakes.SeedVulnerable, api1.CommitID,
+			fakes.FlawFile, fakes.FlawLine)} {
+		if want == "" || !strings.Contains(html.UnescapeString(page), want) {
+			t.Errorf("the Findings tab lacks %q", want)
 		}
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte(fakes.BotUser + ":" + fakes.BotToken))
-	for _, leak := range []string{e2eSecret, e2eKey, fakes.BotToken, fakes.AdminToken, fakes.AliceToken, basic} {
-		if strings.Contains(e.logs.String(), leak) {
+	if w := callWith(a.Handler, http.MethodGet, "/findings"); strings.Contains(w.Body.String(), fakes.SeedVulnerable) {
+		t.Errorf("the Findings tab without a login = %d %s", w.Code, w.Body)
+	}
+	if scans := statusPage(t, a, "/"); !strings.Contains(scans, `<span class="bad">1 critical finding</span> is open.`) {
+		t.Error("the Scans tab does not count the finding")
+	}
+
+	// Day two, after a fix: the finding is resolved, no PR was there to merge,
+	// and the unchanged repository is not scanned again.
+	fix := []byte("package main\n\nfunc customers() {}\n")
+	if _, err := f.Commit(fakes.SeedProject, fakes.SeedVulnerable, fakes.FlawFile, fix); err != nil {
+		t.Fatal(err)
+	}
+	clock.set(time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC))
+	if err := a.Runner.RunDay(ctx, served, "2026-12-15"); err != nil {
+		t.Fatal(err)
+	}
+	if s := last(fakes.SeedVulnerable); s.ID == api1.ID || s.Status != store.ScanCompleted {
+		t.Errorf("shop-api day 2 = %+v, want a new completed scan\n%s", s, logs)
+	}
+	if s := last(fakes.SeedClean); s.ID != web1.ID {
+		t.Errorf("shop-web scanned again at an unchanged head: %+v", s)
+	}
+	if page := statusPage(t, a, "/findings"); !strings.Contains(page, "No finding matches these filters.") {
+		t.Error("the fixed finding is still open")
+	}
+	if page := statusPage(t, a, "/findings?state=resolved"); !strings.Contains(page, "Lines gone") {
+		t.Error("the fixed finding is not listed as resolved")
+	}
+
+	// Nothing takes a delivery or a claim.
+	for _, path := range []string{"/webhooks/github", "/onboard/github"} {
+		if got := call(a.Handler, http.MethodPost, path); got != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404", path, got)
+		}
+	}
+
+	// GitHub was read, by API and git, and never written to.
+	var api, git int
+	for _, r := range f.Requests() {
+		switch {
+		case r.Writes():
+			t.Errorf("a writing request: %s", r)
+		case strings.HasPrefix(r.Path, "/api/v3/"):
+			api++
+		case strings.HasSuffix(r.Path, "/git-upload-pack"):
+			git++
+		}
+	}
+	if api == 0 || git == 0 {
+		t.Errorf("%d API requests and %d fetches recorded, want some of each", api, git)
+	}
+	for _, repo := range []string{fakes.SeedVulnerable, fakes.SeedClean} {
+		if prs := f.PRs(fakes.SeedProject, repo); len(prs) != 0 {
+			t.Errorf("%s has PRs: %+v", repo, prs)
+		}
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + fakes.BotToken))
+	for _, leak := range []string{e2eKey, fakes.BotToken, basic, adminToken} {
+		if strings.Contains(logs.String(), leak) {
 			t.Errorf("log carries %q", leak)
 		}
 	}
-}
-
-// reviewComment is a review comment as GitHub's API lists it.
-type reviewComment struct {
-	ID        int    `json:"id"`
-	InReplyTo int    `json:"in_reply_to_id"`
-	Path      string `json:"path"`
-	Line      int    `json:"line"`
-	Body      string `json:"body"`
-	User      struct {
-		Login string `json:"login"`
-	} `json:"user"`
-}
-
-func reviewComments(t *testing.T, pull string) []reviewComment {
-	t.Helper()
-	status, body := send(t, http.MethodGet, pull+"/comments", "", "Authorization", "Bearer "+fakes.AliceToken)
-	var out []reviewComment
-	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
-		t.Fatalf("comments = %d %s, %v", status, body, err)
-	}
-	return out
 }
 
 func wantPRState(t *testing.T, a *App, id int, want string) {
@@ -834,16 +756,10 @@ func statusPage(t *testing.T, a *App, path string) string {
 	return w.Body.String()
 }
 
-// post is send with POST.
+// post posts a JSON body with headers (name, value pairs).
 func post(t *testing.T, url, body string, headers ...string) (int, string) {
 	t.Helper()
-	return send(t, http.MethodPost, url, body, headers...)
-}
-
-// send sends a JSON body with headers (name, value pairs).
-func send(t *testing.T, method, url, body string, headers ...string) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

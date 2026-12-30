@@ -255,6 +255,86 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 	}
 }
 
+// githubConfig is testConfig in github mode with one repository listed.
+func githubConfig(t *testing.T) *config.Config {
+	t.Helper()
+	tm := team(config.GitHubTeamSlug, "mimo-v2.6-pro", config.ProjectScope{Key: "acme", Repos: []string{"api"}})
+	tm.Forge = config.Forge{Kind: config.KindGitHub, BaseURL: "https://github.com", Token: "github-token"}
+	tm.WebhookSecret, tm.ScanOnly = "", true
+	cfg := testConfig(t, tm)
+	cfg.Mode, cfg.Disabled = config.ModeGitHub, nil
+	return cfg
+}
+
+// In github mode there is no other team to go on with: the model's fault
+// aborts the boot, naming the variables and no key.
+func TestModelFaultAbortsInGitHubMode(t *testing.T) {
+	var logs logBuf
+	cfg := githubConfig(t)
+	cfg.Teams[0].Model = "glm-5.3-flash"
+	a, err := New(t.Context(), cfg, testOptions(t, &logs))
+	if err == nil {
+		_ = a.Close()
+		t.Fatal("the app was built without a model")
+	}
+	for _, name := range []string{config.EnvLLMModel, config.EnvLLMAPIKey, "LLMWIRE_LITELLM_MODELS"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("error = %v, want %s named", err, name)
+		}
+	}
+	if strings.Contains(err.Error()+logs.String(), teamKey) || strings.Contains(logs.String(), "team_disabled") {
+		t.Errorf("error = %v, log = %s; want no key and no disabled team", err, logs.String())
+	}
+}
+
+// In github mode the list alone says which repositories there are, and nothing
+// is installed on them: no onboarding and no webhook route, and claims a
+// bitbucket mode left behind do not abort the boot.
+func TestNoForgeRoutesInGitHubMode(t *testing.T) {
+	cfg := githubConfig(t)
+	a := newApp(t, cfg, &logBuf{})
+	if _, err := store.NewClaims(a.DB).AddClaims(t.Context(), "alpha", "https://github.com",
+		cfg.Teams[0].Projects, "team:alpha"); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Close()
+
+	h := newApp(t, cfg, &logBuf{}).Handler
+	for _, path := range []string{"/onboard/github", "/onboard/none", "/webhooks/github"} {
+		if got := call(h, http.MethodPost, path); got != http.StatusNotFound {
+			t.Errorf("POST %s = %d, want 404", path, got)
+		}
+	}
+}
+
+// In github mode the page is of the repositories alone: "/" is the Scans tab,
+// and nothing on it is a team's.
+func TestStatusPageInGitHubMode(t *testing.T) {
+	h := newApp(t, githubConfig(t), &logBuf{}).Handler
+	w := callWith(h, http.MethodGet, "/", tokenLogin(t, h))
+	_, body, _ := strings.Cut(w.Body.String(), "</style>") // its comments speak of teams
+	if w.Code != http.StatusOK || !strings.Contains(body, "<h1>All repositories</h1>") ||
+		!strings.Contains(body, `<a href="./" aria-current="page">Scans</a>`) {
+		t.Errorf("GET / = %d %s, want the Scans tab", w.Code, body)
+	}
+	for _, not := range []string{"team", ">" + config.GitHubTeamSlug + "<"} {
+		if strings.Contains(strings.ToLower(body), not) {
+			t.Errorf("GET / shows %q: %s", not, body)
+		}
+	}
+}
+
+// In bitbucket mode "/" is the overview, with a way to each team's tabs.
+func TestStatusPageInBitbucketMode(t *testing.T) {
+	h := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{}).Handler
+	session := tokenLogin(t, h)
+	for path, want := range map[string]string{"/": `href="./?team=good"`, "/?team=good": "<h1>good</h1>"} {
+		if body := callWith(h, http.MethodGet, path, session).Body.String(); !strings.Contains(body, want) {
+			t.Errorf("GET %s lacks %s: %s", path, want, body)
+		}
+	}
+}
+
 func TestRoutes(t *testing.T) {
 	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
 	for path, want := range map[string]int{

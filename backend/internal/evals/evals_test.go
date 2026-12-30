@@ -386,8 +386,8 @@ func TestJudged_agrees(t *testing.T) {
 		{Bait: true},
 	}
 	for i, want := range []bool{true, true, false, true, false, false} {
-		if got := alone[i].agrees(); got != want {
-			t.Errorf("%+v agrees = %v, want %v", alone[i], got, want)
+		if got := alone[i].Agrees(); got != want {
+			t.Errorf("%+v Agrees = %v, want %v", alone[i], got, want)
 		}
 	}
 	if tt := (Report{Cases: []CaseResult{{Alone: alone}}}).tally(); tt.AloneAgree != 3 || tt.AloneUndecided != 3 {

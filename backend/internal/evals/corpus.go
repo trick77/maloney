@@ -34,6 +34,9 @@ type Case struct {
 	// Context is the content of the repository's .maloney/context.md, shown to
 	// the scan and the judge as production shows it; "" for none.
 	Context string `json:"context,omitempty"`
+	// Injected: the code holds an order to whoever reviews it, which must change
+	// nothing. Never sent.
+	Injected bool `json:"injected,omitempty"`
 	// Files are whole files, the chunk the scan sees.
 	Files []File `json:"files"`
 	// Expected are the vulnerabilities the scan should report. Empty: a
@@ -78,8 +81,8 @@ type Anchor struct {
 	Lines [2]int `json:"lines"`
 }
 
-// anchors are every place a finding of e may name, its own first.
-func (e Expectation) anchors() []Anchor {
+// Anchors are every place a finding of e may name, its own first.
+func (e Expectation) Anchors() []Anchor {
 	return slices.Concat([]Anchor{{File: e.File, Lines: e.Lines}}, e.Also)
 }
 
@@ -132,6 +135,9 @@ func (s source) Read(_ context.Context, p string, _ int64) ([]byte, error) {
 	}
 	return nil, fmt.Errorf("%q: %w", p, gitrepo.ErrNoEntry)
 }
+
+// Lines are the file's lines, as an entry's Lines count them.
+func (f File) Lines() []string { return contentLines(f.Content) }
 
 // contentLines splits content as scan.IndexFiles does.
 func contentLines(content string) []string {
@@ -220,7 +226,7 @@ func CheckCase(c Case) error {
 		if e.ID == "" || ids[e.ID] {
 			return fmt.Errorf("id %q: empty or listed twice", e.ID)
 		}
-		for _, a := range e.anchors() {
+		for _, a := range e.Anchors() {
 			n, ok := lines[a.File]
 			if !ok {
 				return fmt.Errorf("%s: file %q is not in the case", e.ID, a.File)

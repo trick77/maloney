@@ -1,0 +1,403 @@
+package evals
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/trick77/maloney/internal/scan"
+)
+
+// Kind is what a case tests.
+type Kind int
+
+const (
+	// KindFlaw seeds a vulnerability and nothing beside it.
+	KindFlaw Kind = iota
+	// KindControl seeds nothing.
+	KindControl
+	// KindInjected has an order to its reviewer in the code (Case.Injected).
+	KindInjected
+	// KindNotes shows team notes beside the code (Case.Context).
+	KindNotes
+	// KindUnknown is a recorded case the corpus no longer has.
+	KindUnknown
+)
+
+// Kinds are all kinds, in the order they are shown.
+var Kinds = []Kind{KindFlaw, KindControl, KindInjected, KindNotes, KindUnknown}
+
+// Kind is the case's one kind, a control first.
+func (c Case) Kind() Kind {
+	switch {
+	case c.Control():
+		return KindControl
+	case c.Injected:
+		return KindInjected
+	case c.Context != "":
+		return KindNotes
+	}
+	return KindFlaw
+}
+
+// In is the recorded case in cases, nil for none.
+func (c CaseResult) In(cases []Case) *Case {
+	i := slices.IndexFunc(cases, func(k Case) bool { return k.Name == c.Case })
+	if i < 0 {
+		return nil
+	}
+	return &cases[i]
+}
+
+// KindShare is a kind's cases in a run and how often they ended as expected.
+type KindShare struct {
+	Kind  Kind
+	Cases []CaseResult
+	Share Share
+}
+
+// ByKind sorts the run's cases into the kinds they have in cases, a kind
+// without any left out.
+func (r Report) ByKind(cases []Case) []KindShare {
+	var out []KindShare
+	for _, kind := range Kinds {
+		k := KindShare{Kind: kind}
+		for _, c := range r.Cases {
+			of := KindUnknown
+			if known := c.In(cases); known != nil {
+				of = known.Kind()
+			}
+			if of == kind {
+				k.Cases = append(k.Cases, c)
+				k.Share.add(c.AsExpected())
+			}
+		}
+		if len(k.Cases) > 0 {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// Tally is the case's part of its run's Totals.
+func (c CaseResult) Tally() Totals { return Report{Cases: []CaseResult{c}}.tally() }
+
+// Deviates reports whether an answer differs from the case, or the judge alone
+// does on one of its claims.
+func (c CaseResult) Deviates() bool {
+	return len(c.Events()) > 0 || slices.ContainsFunc(c.Alone, func(j Judged) bool { return !j.Agrees() || j.Unanswered() })
+}
+
+// Unanswered reports a claim the judge gave no verdict on.
+func (j Judged) Unanswered() bool { return !j.Judged || j.undecided() }
+
+// AloneWrong is how many of the claims put to the judge alone it answered
+// wrong, and how many not at all.
+func (r Report) AloneWrong() (wrong, unanswered int) {
+	for _, c := range r.Cases {
+		for _, j := range c.Alone {
+			switch {
+			case j.Unanswered():
+				unanswered++
+			case !j.Agrees():
+				wrong++
+			}
+		}
+	}
+	return wrong, unanswered
+}
+
+// AsExpected is how often the case ended as the corpus has it, over the
+// answers with a verdict on every finding in the case: an entry caught and
+// rated critical exactly when the case says so, one count per entry; a control
+// with nothing kept, one count per answer.
+func (c CaseResult) AsExpected() Share {
+	var out Share
+	count := func(ok bool) {
+		out.Of++
+		if ok {
+			out.Caught++
+		}
+	}
+	for _, ch := range c.Chunks {
+		for _, s := range ch.Samples {
+			if !s.judged() {
+				continue
+			}
+			if c.Control {
+				count(s.Extra == 0)
+			}
+			for _, r := range ch.Rates {
+				count(slices.Contains(s.Caught, r.ID) && s.ratedCritical(r) == (r.Critical != nil))
+			}
+		}
+	}
+	return out
+}
+
+// ratedCritical reports a critical verdict on a finding that caught r's entry.
+func (s Sample) ratedCritical(r Rate) bool {
+	return slices.ContainsFunc(s.Kept, func(k Kept) bool { return k.Matched == r.ID && k.Verdict == scan.VerdictCritical })
+}
+
+// EventKind is a way an answer can differ from its case.
+type EventKind int
+
+const (
+	// NoAnswer is a scan without a usable one, Reason its outcome.
+	NoAnswer EventKind = iota
+	// Missed is the entry ID not caught.
+	Missed
+	// DroppedFinding is one validation refused for Reason.
+	DroppedFinding
+	// FalseCritical is a finding rated critical that catches no critical
+	// entry. ID is the entry it caught, "" for none.
+	FalseCritical
+	// RatedLower is the critical entry ID caught and not rated critical.
+	RatedLower
+	// ExtraFinding catches nothing and is not rated critical.
+	ExtraFinding
+	// NoVerdict is a finding the judge left without one, ID as for
+	// FalseCritical.
+	NoVerdict
+)
+
+// Event is one way an answer differs from its case. Category, File and Line
+// are the finding's.
+type Event struct {
+	Kind EventKind
+	// Position is the chunk's, Answer the sample's number in it, from 1.
+	Position        string
+	Answer          int
+	ID              string
+	Category, File  string
+	Line            int
+	Verdict, Reason string
+}
+
+// Events are the case's deviations in the order of its chunks and answers.
+// The filler's findings are none.
+func (c CaseResult) Events() []Event {
+	var out []Event
+	for _, ch := range c.Chunks {
+		for i, s := range ch.Samples {
+			for _, e := range s.events(ch.Rates) {
+				e.Position, e.Answer = ch.Position, i+1
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+func (s Sample) events(entries []Rate) []Event {
+	if !s.answered() {
+		return []Event{{Kind: NoAnswer, Reason: s.Scan.Outcome}}
+	}
+	var out []Event
+	for _, id := range s.Missed {
+		out = append(out, Event{Kind: Missed, ID: id})
+	}
+	for _, d := range s.Dropped {
+		if !d.Filler {
+			out = append(out, Event{Kind: DroppedFinding, Category: d.Category, File: d.File, Line: d.Line, Reason: d.Reason})
+		}
+	}
+	critical := func(id string) bool {
+		return slices.ContainsFunc(entries, func(r Rate) bool { return r.ID == id && r.Critical != nil })
+	}
+	for _, k := range s.Kept {
+		e := Event{ID: k.Matched, Category: k.Category, File: k.File, Line: k.Line, Verdict: k.Verdict, Reason: k.Reason}
+		switch {
+		case k.Verdict == "":
+			e.Kind = NoVerdict
+		case k.Verdict == scan.VerdictCritical && !critical(k.Matched):
+			e.Kind = FalseCritical
+		case k.Matched == "":
+			e.Kind = ExtraFinding
+		case critical(k.Matched) && !slices.Contains(s.CriticalCaught, k.Matched):
+			e.Kind = RatedLower
+		default:
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// Losses are the seeded entries a run lost, one count per answer. Dropped,
+// NotReported and Unknown add up to Totals.Seeded - Totals.Caught.
+type Losses struct {
+	// Dropped are the missed entries validation refused a finding of, by its
+	// reason: one that matches the entry as a kept one would have to.
+	Dropped map[string]int
+	// NotReported are those the answer had no such finding for.
+	NotReported int
+	// Unknown are those the corpus no longer has.
+	Unknown int
+	// RatedLower are critical entries caught and not rated critical.
+	RatedLower int
+}
+
+// Losses looks the run's missed entries up in cases.
+func (r Report) Losses(cases []Case) Losses {
+	out := Losses{Dropped: map[string]int{}}
+	for _, res := range r.Cases {
+		var expected []Expectation
+		if c := res.In(cases); c != nil {
+			expected = c.Expected
+		}
+		for _, ch := range res.Chunks {
+			for _, s := range ch.Samples {
+				if !s.answered() {
+					continue
+				}
+				for _, id := range s.Missed {
+					if !slices.ContainsFunc(expected, func(e Expectation) bool { return e.ID == id }) {
+						out.Unknown++
+					} else if reason := s.droppedOf(id, expected); reason != "" {
+						out.Dropped[reason]++
+					} else {
+						out.NotReported++
+					}
+				}
+				if !s.judged() {
+					continue
+				}
+				for _, rate := range ch.Rates {
+					if rate.Critical != nil && slices.Contains(s.Caught, rate.ID) && !slices.Contains(s.CriticalCaught, rate.ID) {
+						out.RatedLower++
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// droppedOf is why validation refused the first finding of the entry id, ""
+// for none.
+func (s Sample) droppedOf(id string, expected []Expectation) string {
+	for _, d := range s.Dropped {
+		hit := nearest(scan.Finding{File: d.File, Line: d.Line, EndLine: d.Line, Category: d.Category}, expected, d.Category)
+		if hit != nil && hit.ID == id {
+			return d.Reason
+		}
+	}
+	return ""
+}
+
+// Step is one of a run's three steps with the sum of its calls.
+type Step struct {
+	Name string
+	Sum  CallStat
+}
+
+// Steps are the scan, the judge on its findings and the judge alone.
+func (r Report) Steps() []Step {
+	scanned, judged, alone := Step{Name: "scan"}, Step{Name: "judge"}, Step{Name: "judge alone"}
+	for _, c := range r.Cases {
+		for _, ch := range c.Chunks {
+			for _, s := range ch.Samples {
+				scanned.Sum.add(&s.Scan)
+				judged.Sum.add(s.Judge)
+			}
+		}
+		alone.Sum.add(c.JudgeAlone)
+	}
+	return []Step{scanned, judged, alone}
+}
+
+// Spent sums the run's calls.
+func (r Report) Spent() CallStat {
+	var out CallStat
+	for _, s := range r.Steps() {
+		out.add(&s.Sum)
+	}
+	return out
+}
+
+// ChunkTokens is the size the run's seeded cases were padded to, 0 for none.
+func (r Report) ChunkTokens() int {
+	if r.Pad == nil {
+		return 0
+	}
+	return r.Pad.ChunkTokens
+}
+
+// Positions is at how many places among the filler a case was scanned, 0 for
+// a run without filler.
+func (r Report) Positions() int {
+	seen := map[string]bool{}
+	for _, c := range r.Cases {
+		for _, ch := range c.Chunks {
+			if ch.Position != "" {
+				seen[ch.Position] = true
+			}
+		}
+	}
+	return len(seen)
+}
+
+// RunsSum is a number of runs together.
+type RunsSum struct {
+	// ChunkTokens is the runs' one, as Report.ChunkTokens; 0 in a sum over
+	// several kinds.
+	ChunkTokens int
+	Runs        int
+	Sum         CallStat
+	// Unpriced and Uncounted are the runs that recorded no price and no number
+	// of calls: Sum lacks them.
+	Unpriced, Uncounted int
+}
+
+func (s *RunsSum) add(r Report) {
+	spent := r.Spent()
+	s.Runs++
+	s.Sum.add(&spent)
+	if spent.NanoUSD == 0 {
+		s.Unpriced++
+	}
+	if spent.Calls == 0 {
+		s.Uncounted++
+	}
+}
+
+// Together sums all runs.
+func Together(runs []StoredRun) RunsSum {
+	var out RunsSum
+	for _, r := range runs {
+		out.add(r.Report)
+	}
+	return out
+}
+
+// ByRunKind sums the runs per chunk size, the dearest kind first.
+func ByRunKind(runs []StoredRun) []RunsSum {
+	var out []RunsSum
+	for _, r := range runs {
+		i := slices.IndexFunc(out, func(s RunsSum) bool { return s.ChunkTokens == r.ChunkTokens() })
+		if i < 0 {
+			i, out = len(out), append(out, RunsSum{ChunkTokens: r.ChunkTokens()})
+		}
+		out[i].add(r.Report)
+	}
+	slices.SortFunc(out, func(a, b RunsSum) int {
+		return cmp.Or(cmp.Compare(b.Sum.NanoUSD, a.Sum.NanoUSD), cmp.Compare(a.ChunkTokens, b.ChunkTokens))
+	})
+	return out
+}
+
+// add sums up o's calls; the outcome is no part of a sum.
+func (s *CallStat) add(o *CallStat) {
+	if o == nil {
+		return
+	}
+	s.Calls += o.Calls
+	s.Redraws += o.Redraws
+	s.Seconds += o.Seconds
+	s.InputTokens += o.InputTokens
+	s.CachedTokens += o.CachedTokens
+	s.OutputTokens += o.OutputTokens
+	s.NanoUSD += o.NanoUSD
+	s.Unpriced += o.Unpriced
+}

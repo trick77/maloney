@@ -8,6 +8,9 @@ import (
 type Seed struct {
 	Project, Slug string
 	Files         map[string][]byte
+	// Public is the visibility the GitHub API names. It opens nothing: every
+	// request needs a known token.
+	Public bool
 }
 
 // The seeded project and its repositories.

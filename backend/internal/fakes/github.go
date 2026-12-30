@@ -195,6 +195,10 @@ func (s *Server) ghGetRepo(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	out := ghRepoRefJSON(rp)
 	out["id"], out["archived"], out["default_branch"], out["clone_url"] = rp.id, false, "main", s.cloneURL(r, rp)
+	out["private"], out["visibility"] = !rp.public, "private"
+	if rp.public {
+		out["visibility"] = "public"
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

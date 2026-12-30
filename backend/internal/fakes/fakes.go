@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,7 @@ type Server struct {
 	delivered []Delivery
 	blind     bool // SetBlind
 	calls     []ModelCall
+	requests  []Request
 
 	// The GitHub side's own state: its hooks (numbered with nextHook) and
 	// the collaborator invitations not accepted yet.
@@ -99,6 +101,48 @@ type ModelCall struct {
 	Files  []string
 }
 
+// Request is a request Handler got, whatever it answered.
+type Request struct {
+	Method, Path, Query string
+}
+
+func (r Request) String() string {
+	if r.Query == "" {
+		return r.Method + " " + r.Path
+	}
+	return r.Method + " " + r.Path + "?" + r.Query
+}
+
+// Writes reports whether the request changes, or asks to change, something on
+// the forge: an API call by its method, git by its service, since a fetch is a
+// POST as well. A model call writes nothing.
+func (r Request) Writes() bool {
+	switch {
+	case strings.HasPrefix(r.Path, "/scm/"):
+		return strings.Contains(r.Path+"?"+r.Query, "git-receive-pack")
+	case strings.HasSuffix(r.Path, "/chat/completions"):
+		return false
+	}
+	return r.Method != http.MethodGet && r.Method != http.MethodHead
+}
+
+// Requests are the requests served so far, in the order they arrived.
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
+}
+
+// record notes every request before h serves it.
+func (s *Server) record(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery})
+		s.mu.Unlock()
+		h.ServeHTTP(w, r)
+	})
+}
+
 type project struct {
 	key   string
 	repos []*repo
@@ -109,6 +153,7 @@ type repo struct {
 	project string
 	slug    string
 	dir     string
+	public  bool // Seed.Public
 	prs     []*pullRequest
 }
 
@@ -162,7 +207,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /chat/completions", s.chat)
 	// Seeding is done once New returns: serving means ready.
 	httpx.Health(mux, s.log)
-	return mux
+	return s.record(mux)
 }
 
 // user is the account the request's bearer token belongs to, "" for none.

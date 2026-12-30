@@ -7,6 +7,8 @@ bin/
 /data/
 # The deployment's own teams file; teams.example.yaml is the template.
 /teams.yaml
+# The github mode's repository list; repos.example.yaml is the template.
+/conf/
 # The HTTP client's filled-in environment: team secret and Bitbucket token.
 /http/http-client.env.json
 # Claude Code local state and worktrees.

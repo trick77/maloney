@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,7 +36,9 @@ const evalsTeams = `teams:
     webhook_secret_env: HOOK_LEAK
     api_key_env: KEY_LEAK
     model: ` + evalsModel + `
-  - slug: broken
+  - slug: locked-leak
+    projects: [{key: LOCKLEAK}]
+    bitbucket: {url: https://forge-leak.example.com, token_env: UNSET_LEAK, username: user-leak}
     webhook_secret_env: HOOK_LEAK
     model: ` + evalsModel + `
 `
@@ -195,33 +198,79 @@ func TestRunEvals_noResult(t *testing.T) {
 	}
 }
 
+// noCalls is an instance whose gateway must not be asked.
+func noCalls(t *testing.T) instance {
+	t.Helper()
+	return newInstance(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a call was made") }))
+}
+
+// refused holds a run to exit 2 with want, naming nothing of the instance or
+// of what was typed.
+func (i instance) refused(t *testing.T, want string, args ...string) {
+	t.Helper()
+	code, out := i.run(t, time.Now(), args...)
+	if code != 2 || !strings.Contains(out, want) {
+		t.Errorf("%v: exit %d, %s; want %q", args, code, out, want)
+	}
+	i.noLeak(t, "the output", out)
+}
+
 // What can be refused is refused before the first call.
 func TestRunEvals_refused(t *testing.T) {
-	i := newInstance(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a call was made") }))
+	i := noCalls(t)
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"-team", ""}, "-team is required"},
-		{[]string{"-team", "nope"}, "no such team"},
-		{[]string{"-team", "broken"}, "the team is disabled"},
-		{[]string{"extra"}, "nothing but flags"},
-		{[]string{"-cases", "nope"}, `no case named "nope"`},
+		{[]string{"-team", "nope-leak"}, "-team: no such team;"},
+		{[]string{"-team", "locked-leak"}, "-team: the team is disabled;"},
+		{[]string{"slug-leak"}, "nothing but flags"},
+		{[]string{"-cases", "go-search-sqli,slug-leak"}, "-cases: name 2 of 2 is no case of the corpus"},
 		{[]string{"-samples", "0"}, "must be positive"},
+		{[]string{"-samples", "slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-max-calls", "0"}, "must be positive"},
 		{[]string{"-max-calls", "149"}, "the scans alone are 150 calls"},
-		{[]string{"-max-usd", "-1"}, "want a positive amount"},
-		{[]string{"-pad-dir", "x"}, "not defined"},
+		{[]string{"-max-usd", "slug-leak"}, "want a positive amount"},
+		{[]string{"-slug-leak"}, "an unknown flag, or a flag without a value it takes"},
+		{[]string{"-team"}, "an unknown flag, or a flag without a value it takes"},
 	} {
-		if code, out := i.run(t, time.Now(), tc.args...); code != 2 || !strings.Contains(out, tc.want) {
-			t.Errorf("%v: exit %d, %s; want %q", tc.args, code, out, tc.want)
-		}
+		i.refused(t, tc.want, tc.args...)
 	}
 	// A data dir that takes no file: the run would be paid for and lost.
 	if err := os.WriteFile(i.data, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := i.run(t, time.Now()); code != 2 || !strings.Contains(out, "no result could be stored") {
-		t.Errorf("exit %d: %s", code, out)
+	i.refused(t, "no result could be stored in evals/ under the data directory: mkdir: not a directory")
+}
+
+// A configuration that does not load is told by its kind.
+func TestRunEvals_badConfig(t *testing.T) {
+	const env, file = "an environment variable of the instance is not valid;", "the teams file is missing or not valid;"
+	for _, tc := range []struct {
+		name  string
+		teams string            // "" is evalsTeams
+		env   map[string]string // over the instance's
+		want  string
+	}{
+		{"bad value", "", map[string]string{config.EnvPublicFQDN: "https://fqdn-leak.example.com/leak"}, env},
+		{"bad path", "", map[string]string{config.EnvGitCAFile: "/ca-leak.pem"}, env},
+		{"no teams file", "", map[string]string{config.EnvTeamsConfig: "/teams-leak/none.yaml"}, file},
+		{"not YAML", "teams: [slug-leak", nil, file},
+		{"duplicate slug", evalsTeams + strings.TrimPrefix(evalsTeams, "teams:\n"), nil, file},
+		{"two teams claiming one repo", evalsTeams + strings.ReplaceAll(strings.TrimPrefix(evalsTeams, "teams:\n"), "slug: ", "slug: other-"), nil, file},
+		{"model not on the gateway", "", map[string]string{"LLMWIRE_LITELLM_MODELS": ""}, "-team: the team is disabled;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := noCalls(t)
+			if tc.teams != "" {
+				if err := os.WriteFile(i.env[config.EnvTeamsConfig], []byte(tc.teams), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			maps.Copy(i.env, tc.env)
+			maps.DeleteFunc(i.env, func(_, v string) bool { return v == "" }) // which any text holds
+			i.refused(t, tc.want)
+		})
 	}
 }

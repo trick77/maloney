@@ -21,10 +21,12 @@ func SelectCases(only string) ([]Case, error) {
 		return cases, err
 	}
 	var out []Case
-	for name := range strings.SplitSeq(only, ",") {
+	names := strings.Split(only, ",")
+	for n, name := range names {
 		i := slices.IndexFunc(cases, func(c Case) bool { return c.Name == strings.TrimSpace(name) })
 		if i < 0 {
-			return nil, fmt.Errorf("-cases: no case named %q", name)
+			// By its place: what was typed may name anything.
+			return nil, fmt.Errorf("-cases: name %d of %d is no case of the corpus", n+1, len(names))
 		}
 		out = append(out, cases[i])
 	}

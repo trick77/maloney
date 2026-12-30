@@ -21,10 +21,12 @@ import (
 // no daily budget counts its calls: -max-calls and -max-usd bound them.
 //
 // Nothing it prints or stores names the team, the gateway or a path of the
-// host: the result is made to be published, the output to be pasted.
+// host: the result is made to be published, the output to be pasted. So a
+// refusal repeats neither a configuration error nor what was typed, the slug
+// included.
 func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time) int {
 	fl := flag.NewFlagSet("maloney evals", flag.ContinueOnError)
-	fl.SetOutput(stderr)
+	fl.SetOutput(io.Discard) // its errors quote the arguments
 	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked (required)")
 	samples := fl.Int("samples", 5, "answers per case; rates are over them")
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
@@ -32,15 +34,17 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	timeout := fl.Duration("timeout", 2*time.Hour, "cap on the whole run")
 	maxCalls := fl.Int("max-calls", 600, "stop, without a result, before a call more than this")
 	maxUSD := fl.String("max-usd", "", "stop, without a result, once the answered calls reach this many dollars; needs a model with a price")
-	if err := fl.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
 	fail := func(err error) int {
 		_, _ = fmt.Fprintf(stderr, "maloney evals: %v\n", err)
 		return 2
+	}
+	if err := fl.Parse(args); err != nil {
+		fl.SetOutput(stderr)
+		fl.Usage()
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return fail(errors.New("an unknown flag, or a flag without a value it takes"))
 	}
 	limits := evals.Limits{Calls: *maxCalls}
 	switch {
@@ -51,7 +55,7 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	case *maxUSD != "":
 		var ok bool
 		if limits.NanoUSD, ok = config.ParseNanoUSD(*maxUSD); !ok {
-			return fail(fmt.Errorf("-max-usd: want a positive amount such as 3 or 2.50, got %q", *maxUSD))
+			return fail(errors.New("-max-usd: want a positive amount such as 3 or 2.50"))
 		}
 	}
 	cases, err := evals.SelectCases(*only)
@@ -69,7 +73,10 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	defer slog.SetDefault(logger)
 	cfg, err := config.Load(lookup)
 	if err != nil {
-		return fail(err)
+		if _, envErr := config.LoadEnv(lookup); envErr != nil {
+			return fail(errEnv)
+		}
+		return fail(errTeamsFile)
 	}
 	team, err := teamOf(cfg, *slug)
 	if err != nil {
@@ -77,7 +84,8 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	}
 	client, err := app.ModelClient(team, lookup, slog.Default())
 	if err != nil {
-		return fail(err)
+		// The service disables such a team when it starts.
+		return fail(errDisabled)
 	}
 	if limits.NanoUSD > 0 && client.NoPrice() {
 		return fail(fmt.Errorf("-max-usd: model %s has no price, so its dollars cannot be limited; use -max-calls", team.Model))
@@ -115,6 +123,16 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	return code
 }
 
+// What is wrong with the configuration, by its kind alone: the errors behind
+// these hold paths, slugs, repositories, variables and their values. The
+// service logs them.
+var (
+	errEnv       = errors.New("an environment variable of the instance is not valid; the service's log says which, at its start")
+	errTeamsFile = errors.New("the teams file is missing or not valid; the service's log says why, at its start")
+	errDisabled  = errors.New("-team: the team is disabled; the service's log says why, at its start (team_disabled)")
+	errNoTeam    = errors.New("-team: no such team; the service's log names those it has, at its start (team_ready, team_disabled)")
+)
+
 // teamOf is the enabled team slug names.
 func teamOf(cfg *config.Config, slug string) (*config.Team, error) {
 	for _, t := range cfg.Teams {
@@ -122,8 +140,8 @@ func teamOf(cfg *config.Config, slug string) (*config.Team, error) {
 			return t, nil
 		}
 	}
-	if reason, ok := cfg.Disabled[slug]; ok {
-		return nil, fmt.Errorf("-team: the team is disabled: %s", reason)
+	if _, ok := cfg.Disabled[slug]; ok {
+		return nil, errDisabled
 	}
-	return nil, errors.New("-team: no such team in teams.yaml")
+	return nil, errNoTeam
 }

@@ -186,7 +186,7 @@ func TestIdentity(t *testing.T) {
 	if c.BotUsername() != fakes.BotUser {
 		t.Errorf("BotUsername = %q", c.BotUsername())
 	}
-	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(fakes.BotUser+":s3cret"))
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:s3cret"))
 	if got := c.GitAuthHeader(); got != want {
 		t.Errorf("GitAuthHeader = %q, want %q", got, want)
 	}

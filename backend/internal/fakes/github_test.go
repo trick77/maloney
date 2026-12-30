@@ -580,6 +580,45 @@ func TestGitHubInvitations(t *testing.T) {
 	permission(AliceUser, "write")
 }
 
+// A request is recorded, and as a write only when it is one: a clone is a POST
+// as well, a refused push a write all the same.
+func TestRequests(t *testing.T) {
+	e := newEnv(t)
+	host := strings.TrimPrefix(e.srv.URL, "http://")
+	remote := "http://x-access-token:" + BotToken + "@" + host + "/scm/shop/" + SeedClean + ".git"
+	dir := t.TempDir()
+	git := func(args ...string) error {
+		_, err := gittest.Run(gittest.Bin(t), dir, nil, []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS="}, args...)
+		return err
+	}
+	writes := func() (out []string) {
+		for _, r := range e.f.Requests() {
+			if r.Writes() {
+				out = append(out, r.String())
+			}
+		}
+		return out
+	}
+	if err := git("clone", "-q", remote, "."); err != nil {
+		t.Fatal(err)
+	}
+	e.gh(t, BotToken, "GET", ghRepoPath, nil, 200, nil)
+	if got := writes(); len(got) != 0 || len(e.f.Requests()) < 3 {
+		t.Fatalf("writes after a clone and a GET = %q of %v", got, e.f.Requests())
+	}
+	if err := git("push", "-q", "origin", "HEAD:refs/heads/pushed"); err == nil {
+		t.Error("the fake took a push")
+	}
+	if got := writes(); len(got) == 0 || !strings.Contains(got[len(got)-1], "git-receive-pack") {
+		t.Errorf("writes after a push = %q", got)
+	}
+	n := len(writes())
+	e.gh(t, "wrong", "DELETE", ghRepoPath+"/hooks/1", nil, 401, nil)
+	if got := writes(); len(got) != n+1 {
+		t.Errorf("writes after a refused DELETE = %q", got)
+	}
+}
+
 func TestGitBasicAuth(t *testing.T) {
 	e := newEnv(t)
 	host := strings.TrimPrefix(e.srv.URL, "http://")

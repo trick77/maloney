@@ -135,10 +135,15 @@ func (c *Client) WithToken(token string) forge.Admin {
 // comments.
 func (c *Client) BotUsername() string { return c.botUsername }
 
+// gitUser is the user name git sends beside the token. github.com reads the
+// account off the token and ignores the name, but wants one; an app's
+// installation token wants this one.
+const gitUser = "x-access-token"
+
 // GitAuthHeader is the Authorization header git clones with: Basic, since
 // github.com takes no Bearer for git. A secret: never logged.
 func (c *Client) GitAuthHeader() string {
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(c.botUsername+":"+c.token))
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(gitUser+":"+c.token))
 }
 
 // BrowseURL is a file's page at commit at, scrolled to line when line > 0.

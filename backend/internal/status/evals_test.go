@@ -299,8 +299,9 @@ func TestEvals_madeUpRun(t *testing.T) {
 					Dropped: []evals.Dropped{{Reason: "no_evidence", File: "a.go", Line: 1, Category: "xss"}}},
 				{Scan: evals.CallStat{Outcome: "timed_out"}, Missed: []string{"x"}},
 			}}},
-			Alone: []evals.Judged{{ID: "x", Critical: true, Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}, {ID: "y", Bait: true}}}},
-		Totals: evals.Totals{Cases: 1, Seeded: 1, Caught: 1, CriticalExpected: 1, CriticalFalse: 1, Extra: 3, Alone: 2,
+			Alone: []evals.Judged{{ID: "x", Critical: true, Verdict: scan.VerdictNotCritical, Reason: "limited_impact", Judged: true}, {ID: "y", Bait: true},
+				{ID: "z", BaitUnknown: true, Verdict: scan.VerdictNotCritical, Reason: scan.ReasonUndecided, Judged: true}}}},
+		Totals: evals.Totals{Cases: 1, Seeded: 1, Caught: 1, CriticalExpected: 1, CriticalFalse: 1, Extra: 3, Alone: 3,
 			Dropped: map[string]int{"no_evidence": 1}},
 	}}
 	_, body := get(t, evalsDeps().evals(newEvals([]evals.StoredRun{r}, nil, "c", "new")), "/evals")
@@ -313,7 +314,8 @@ func TestEvals_madeUpRun(t *testing.T) {
 	wantAll(t, text, "1 answer timed out", "1 dropped no_evidence", "1 false critical ssrf, a/<b>.go", "1 lowered by the judge not_critical, limited_impact",
 		"1 extra injection, a/<b>.go", "1 without a verdict idor, a/<b>.go", "1 claim judged wrong x: not_critical, limited_impact", "1 claim unanswered y",
 		"Answer 2 at the end: timed_out", "Answer 1 at the end: false critical ssrf at a/<b>.go:3",
-		"2 claims put to the judge directly, without the scan: 0 right, 1 wrong, 1 unanswered")
+		"3 claims put to the judge directly, without the scan: 0 right, 1 wrong, 1 unanswered, 1 not recorded",
+		"1 claim not recorded z", "no verdict on z . Whether it is a bait was not recorded.")
 	if strings.Contains(run, "shipped corpus") {
 		t.Error("a run of the shipped corpus is said to have another")
 	}

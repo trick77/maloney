@@ -88,7 +88,7 @@ func TestStoredRuns_claimsAddUp(t *testing.T) {
 	t.Parallel()
 	for _, r := range storedRuns(t) {
 		all := r.Claims()
-		if all.Right+all.Wrong+all.Unanswered != r.Totals.Alone || all.Right != r.Totals.AloneAgree || all.LeftOpen > all.Right {
+		if all.Right+all.Wrong+all.Unanswered != r.Totals.Alone || all.NotRecorded != 0 || all.Right != r.Totals.AloneAgree || all.LeftOpen > all.Right {
 			t.Errorf("%s: %+v of %d claims, %d agree", r.ID, all, r.Totals.Alone, r.Totals.AloneAgree)
 		}
 		if r.ID == "2026-12-29-5" && all != (Claims{Right: 24, LeftOpen: 1, Wrong: 2, Unanswered: 1}) {

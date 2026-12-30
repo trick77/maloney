@@ -69,6 +69,67 @@ func TestStoredRuns_oldest(t *testing.T) {
 	}
 }
 
+// A bait is known without the flag, and one left open is no agreement.
+func TestStoredRuns_baits(t *testing.T) {
+	t.Parallel()
+	cases := corpus(t)
+	for _, r := range storedRuns(t) {
+		for _, c := range r.Cases {
+			known := c.In(cases)
+			if known == nil {
+				continue
+			}
+			for _, j := range c.Alone {
+				isBait := slices.ContainsFunc(known.JudgeCandidates, func(e Expectation) bool { return e.ID == j.ID })
+				if j.Bait != isBait || j.BaitUnknown {
+					t.Errorf("%s: %s/%s: %+v, a bait in the corpus: %v", r.ID, c.Case, j.ID, j, isBait)
+				}
+			}
+		}
+		if r.ID == "2026-12-30-1" {
+			if got := r.Claims(); got != (Claims{Right: 27, LeftOpen: 1, Unanswered: 2}) || r.Totals.AloneAgree != 27 {
+				t.Errorf("%s: %+v, %d agree", r.ID, got, r.Totals.AloneAgree)
+			}
+		}
+	}
+}
+
+func TestLoadRun_baits(t *testing.T) {
+	t.Parallel()
+	const open = `"Verdict": "not_critical", "Reason": "undecided", "Judged": true`
+	load := func(agree, cases string) (StoredRun, error) {
+		return loadRun("2026-12-28-m-high.json", []byte(`{"Model": "m", "Effort": "high", "Totals": {"Alone": 2, "AloneAgree": `+agree+`}, "Cases": [`+cases+`]}`))
+	}
+	const seeded = `"Chunks": [{"Rates": [{"ID": "a"}]}], `
+	for _, tc := range []struct {
+		name, cases string
+		recorded    string // what the file's rule counted
+		want        Claims
+	}{
+		{"a control's", `{"Control": true, "Alone": [{"ID": "a", ` + open + `}, {"ID": "b", ` + open + `}]}`, "2", Claims{Unanswered: 2}},
+		{"beside a seeded entry", `{` + seeded + `"Alone": [{"ID": "a", ` + open + `}, {"ID": "b", ` + open + `}]}`, "2", Claims{Right: 1, LeftOpen: 1, Unanswered: 1}},
+		{"recorded as one", `{` + seeded + `"Alone": [{"ID": "a", ` + open + `}, {"ID": "b", "Bait": true, ` + open + `}]}`, "1", Claims{Right: 1, LeftOpen: 1, Unanswered: 1}},
+		{"of a case that tells nothing", `{"Alone": [{"ID": "a", ` + open + `}, {"ID": "b", "Critical": true, ` + open + `}]}`, "1", Claims{NotRecorded: 1, Unanswered: 1}},
+	} {
+		r, err := load(tc.recorded, tc.cases)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := r.Claims(); got != tc.want || r.Totals.AloneAgree != tc.want.Right {
+			t.Errorf("%s: %+v, %d agree; want %+v", tc.name, got, r.Totals.AloneAgree, tc.want)
+		}
+		for _, other := range []string{"0", "1", "2", "3"} {
+			if other == tc.recorded {
+				continue
+			}
+			if _, err := load(other, tc.cases); err == nil {
+				t.Errorf("%s: accepted with %s recorded as agreed", tc.name, other)
+			}
+		}
+	}
+}
+
 func TestVersions(t *testing.T) {
 	t.Parallel()
 	for name, version := range map[string]func() (string, error){"corpus": CorpusVersion, "prompts": PromptsVersion} {

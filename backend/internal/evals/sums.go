@@ -100,12 +100,17 @@ const (
 	ClaimWrong
 	// ClaimUnanswered has no verdict and is not right.
 	ClaimUnanswered
+	// ClaimNotRecorded was left open, and the run's file does not tell whether
+	// it is a bait: right if not, unanswered if so.
+	ClaimNotRecorded
 )
 
 // End is how the judge alone ended on the claim: the first two where Agrees.
 func (j Judged) End() ClaimEnd {
 	open := !j.Judged || j.undecided()
 	switch {
+	case j.BaitUnknown && j.Judged && j.undecided():
+		return ClaimNotRecorded
 	case j.Agrees() && open:
 		return ClaimLeftOpen
 	case j.Agrees():
@@ -116,10 +121,10 @@ func (j Judged) End() ClaimEnd {
 	return ClaimWrong
 }
 
-// Claims are a run's claims put to the judge alone: Right, Wrong and
-// Unanswered add up to Totals.Alone, Right is Totals.AloneAgree.
+// Claims are a run's claims put to the judge alone: Right, Wrong, Unanswered
+// and NotRecorded add up to Totals.Alone, Right is Totals.AloneAgree.
 type Claims struct {
-	Right, Wrong, Unanswered int
+	Right, Wrong, Unanswered, NotRecorded int
 	// LeftOpen is the part of Right that ended as ClaimLeftOpen.
 	LeftOpen int
 }
@@ -139,6 +144,8 @@ func (r Report) Claims() Claims {
 				out.Wrong++
 			case ClaimUnanswered:
 				out.Unanswered++
+			case ClaimNotRecorded:
+				out.NotRecorded++
 			}
 		}
 	}

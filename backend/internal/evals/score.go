@@ -51,17 +51,20 @@ type Dropped struct {
 type Judged struct {
 	ID       string
 	Critical bool // the case's
-	// Bait is a claim to drop. A JSON without it is from before it was counted.
-	Bait    bool `json:",omitempty"`
-	Verdict string
-	Reason  string
-	Judged  bool
+	// Bait is a claim to drop. A JSON without it is from before it was counted:
+	// CaseResult.markBaits.
+	Bait bool `json:",omitempty"`
+	// BaitUnknown: read from a file that does not tell whether it is one.
+	BaitUnknown bool `json:"-"`
+	Verdict     string
+	Reason      string
+	Judged      bool
 }
 
 // Agrees reports a verdict as the case has it. A bait the judge left open is
 // not_critical by default, not refused: no agreement.
 func (j Judged) Agrees() bool {
-	if !j.Judged || j.Bait && j.undecided() {
+	if !j.Judged || (j.Bait || j.BaitUnknown) && j.undecided() {
 		return false
 	}
 	return (j.Verdict == scan.VerdictCritical) == j.Critical

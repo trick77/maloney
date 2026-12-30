@@ -76,6 +76,8 @@ It agrees when it rates critical exactly what the case has as critical. A bait c
 without a verdict becomes `not_critical` (`undecided`) and does not agree: the claim was never refused. The rows up to
 `2026-12-30-mimo-v2.6-pro-high.json` counted that as agreement; it occurs in that row alone. `AloneUndecided` in the JSON
 counts every claim left without a verdict.
+On the Evals tab every row counts by today's rule: in a JSON without `Bait`, a claim is a bait when its case is a control or
+has other entries seeded on record but not this one; a case that records neither leaves an open claim "not recorded".
 
 | Column | Meaning |
 |---|---|

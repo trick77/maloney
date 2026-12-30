@@ -366,11 +366,17 @@ func TestEvals_origin(t *testing.T) {
 
 	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
 	const old = "instance-2027-01-03-mimo-v2.6-pro-high"
-	check("a run with other prompts", "", shipped[0].ID, "")
+	const none = "No complete run on this instance has this release's corpus and prompts on record yet: the run shown below ships with the release, made with "
+	check("a run with other prompts", "", shipped[0].ID, none+model+" .")
+	check("a run with other prompts, an old shipped one picked", "?run="+oldest, oldest, none+shipped[len(shipped)-1].Model+
+		" , and did not record its corpus and prompts, so its figures are not those of this release.")
 	all = check("a run with other prompts picked", "?run="+old, old, "The run shown below had older prompts: its figures are not those of this release.")
 	wantAll(t, all, `title="Corpus `+shippedRef().corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
 
 	instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
+	check("a run of this state, a shipped one picked", "?run="+shipped[0].ID, shipped[0].ID, "")
+	check("a run of this state, an old shipped one picked", "?run="+oldest, oldest,
+		"The run shown below did not record its corpus and prompts: its figures are not those of this release.")
 	all = check("an older run of this state", "", "instance-2027-01-02-mimo-v2.6-pro-high", "")
 	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
 		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
@@ -538,6 +544,16 @@ func TestEvals_incompleteRun(t *testing.T) {
 	if res, body := get(t, h, "/evals/run.json?run="+id); res.StatusCode != http.StatusOK || body != string(raw) {
 		t.Errorf("its file: %d, %d bytes", res.StatusCode, len(body))
 	}
+
+	// The incomplete one has this release's corpus and prompts, the complete
+	// one recorded none.
+	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Corpus, r.Prompts = "", "" })
+	all = open("")
+	if got := shownRun(t, all); got != shipped {
+		t.Errorf("%s is shown, want the shipped %s", got, shipped)
+	}
+	wantAll(t, textOf(all), "No complete run on this instance has this release's corpus and prompts on record yet: "+
+		"the run shown below ships with the release, made with "+runs[0].Model+" .")
 
 	older, _ := answeredRun(t, path, "2027-01-02", 135)
 	all = open("")

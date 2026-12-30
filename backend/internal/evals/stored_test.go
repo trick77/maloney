@@ -46,8 +46,11 @@ func TestStoredRuns(t *testing.T) {
 		got, want := r.tally(), r.Totals
 		if got.Seeded != want.Seeded || got.Caught != want.Caught || got.CriticalExpected != want.CriticalExpected ||
 			got.CriticalCaught != want.CriticalCaught || got.CriticalFalse != want.CriticalFalse || got.Extra != want.Extra ||
-			got.CategoryMisses != want.CategoryMisses || got.Alone != want.Alone || got.AloneAgree != want.AloneAgree || !maps.Equal(got.Dropped, want.Dropped) {
+			got.CategoryMisses != want.CategoryMisses || got.Repeats != want.Repeats || got.Controls != want.Controls || got.Unjudged != want.Unjudged || got.Alone != want.Alone || got.AloneAgree != want.AloneAgree || !maps.Equal(got.Dropped, want.Dropped) {
 			t.Errorf("%s run %d: the cases add up to %+v, recorded %+v", name, r.Number, got, want)
+		}
+		if r.RepeatsUnknown != (name == "2026-12-14") {
+			t.Errorf("%s run %d: repeats unknown: %v", name, r.Number, r.RepeatsUnknown)
 		}
 		if want.Seeded == 0 || want.Alone == 0 {
 			t.Errorf("%s run %d: totals %+v", name, r.Number, want)

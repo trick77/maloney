@@ -25,6 +25,9 @@ type StoredRun struct {
 	// ID is <date>-<number>, with model and effort between them for runs of
 	// several models that share both.
 	ID string
+	// RepeatsUnknown: the file has no count of repeats, Totals.Repeats is no
+	// zero.
+	RepeatsUnknown bool
 }
 
 // StoredRuns are the runs recorded in results, newest first.
@@ -80,7 +83,7 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 	if err != nil {
 		return StoredRun{}, err
 	}
-	run := StoredRun{Report: report, Number: 1}
+	run := StoredRun{Report: report, Number: 1, RepeatsUnknown: s.Totals.Repeats == nil}
 	day, rest, ok := strings.Cut(strings.TrimSuffix(name, ".json"), "-"+run.Model+"-"+run.Effort)
 	if !ok {
 		return StoredRun{}, fmt.Errorf("the name lacks the report's model and effort, %s-%s", run.Model, run.Effort)
@@ -99,14 +102,15 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 
 // storedReport is a result file of any age. Up to 2026-12-27 a case was its
 // one answer, with a sample's fields on it. 2026-12-14 is older still: other
-// names for the tokens and for the judge alone's count, no number of calls and
-// no price.
+// names for the tokens and for the judge alone's count, no repeats, no number
+// of calls and no price.
 type storedReport struct {
 	Report
 	Cases  []storedCase
 	Totals struct {
 		Totals
 		AloneCandidates int
+		Repeats         *int
 	}
 }
 
@@ -193,6 +197,9 @@ func (s storedReport) report() (Report, error) {
 	r := s.Report
 	r.Totals = s.Totals.Totals
 	r.Totals.Alone += s.Totals.AloneCandidates
+	if n := s.Totals.Repeats; n != nil {
+		r.Totals.Repeats = *n
+	}
 	r.Cases = make([]CaseResult, len(s.Cases))
 	leftOpen := 0
 	for i, c := range s.Cases {

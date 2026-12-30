@@ -36,6 +36,15 @@ func storedRuns(t *testing.T) []evals.StoredRun {
 	return runs
 }
 
+// recordedRef is a release of the newest shipped run's corpus and prompts: the
+// embedded ones may have changed since, and no run is owed for that.
+func recordedRef(t *testing.T) evalsRef {
+	t.Helper()
+	ref, newest := shippedRef(), storedRuns(t)[0]
+	ref.corpus, ref.prompts = newest.Corpus, newest.Prompts
+	return ref
+}
+
 // textOf is what a reader sees of a piece of markup, its blanks collapsed.
 func textOf(markup string) string {
 	return strings.Join(strings.Fields(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(markup, " "))), " ")
@@ -279,12 +288,12 @@ func TestEvals_sameBytes(t *testing.T) {
 }
 
 // instanceRun stores a run of day at path as the command would: the newest
-// shipped one's figures, on this release's corpus and prompts unless edit says
+// shipped one's figures, on recordedRef's corpus and prompts unless edit says
 // otherwise. It returns the file's name and bytes.
 func instanceRun(t *testing.T, path, day string, edit func(*evals.Report)) (string, []byte) {
 	t.Helper()
 	r := storedRuns(t)[0].Report
-	r.Version, r.Corpus, r.Prompts = "1.2.3", shippedRef().corpus, shippedRef().prompts
+	r.Version = "1.2.3"
 	if edit != nil {
 		edit(&r)
 	}
@@ -320,7 +329,8 @@ func TestEvals_origin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "evals")
 	d := evalsDeps()
 	d.Evals = evals.NewDir(path)
-	h := Routes(d)
+	ref := recordedRef(t)
+	h := d.evals(ref, d.Evals.Recorded)
 	shipped := storedRuns(t)
 	sentence := regexp.MustCompile(`<p class="panel origin">(.*?)</p>`)
 	check := func(when, query, id, want string) string {
@@ -371,7 +381,7 @@ func TestEvals_origin(t *testing.T) {
 	check("a run with other prompts, an old shipped one picked", "?run="+oldest, oldest, none+shipped[len(shipped)-1].Model+
 		" , and did not record its corpus and prompts, so its figures are not those of this release.")
 	all = check("a run with other prompts picked", "?run="+old, old, "The run shown below had older prompts: its figures are not those of this release.")
-	wantAll(t, all, `title="Corpus `+shippedRef().corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
+	wantAll(t, all, `title="Corpus `+ref.corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
 
 	instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
 	check("a run of this state, a shipped one picked", "?run="+shipped[0].ID, shipped[0].ID, "")
@@ -390,28 +400,59 @@ func TestEvals_origin(t *testing.T) {
 	check("all removed", "", shipped[0].ID, "No run on this instance yet"+from)
 }
 
+// The page is held against the embedded corpus and prompts: a run with them
+// comes before a newer one of any other.
+func TestEvals_ofThisRelease(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	name, _ := instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Corpus, r.Prompts = shippedRef().corpus, shippedRef().prompts })
+	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
+	all, _ := parts(t, page(t, d, "/evals"))
+	id := "instance-" + strings.TrimSuffix(name, ".json")
+	if got := shownRun(t, all); got != id || strings.Contains(all, `class="panel origin"`) {
+		t.Errorf("%s is shown, want %s and nothing said of its origin", got, id)
+	}
+	wantAll(t, rowsOf(all)[id], "Same corpus and prompts as this release")
+}
+
 // What the sentence says when shipped runs are of this state, and of several
-// models.
+// models:without a run of the instance's, then with one of another state.
 func TestOriginNote(t *testing.T) {
 	t.Parallel()
 	ref := evalsRef{corpus: "c", prompts: "p"}
 	run := func(model, corpus, prompts string) evals.StoredRun {
 		return evals.StoredRun{Report: evals.Report{Model: model, Corpus: corpus, Prompts: prompts}}
 	}
-	rec := evals.Recorded{Runs: []evals.StoredRun{run("a", "c", "p"), run("b", "x", "y"), run("a", "x", ""), run("d", "c", "p")}}
-	for i, want := range []string{
-		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d.",
-		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d; " +
-			"the run shown had an older corpus and older prompts, so its figures are not those of this release.",
-		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d; " +
-			"the run shown had an older corpus and did not record its prompts, so its figures are not those of this release.",
+	shipped := []evals.StoredRun{run("a", "c", "p"), run("b", "x", "y"), run("a", "x", ""), run("d", "c", "p"), run("d", "c", "y"), run("b", "x", "p")}
+	local := run("e", "x", "p")
+	local.Local = true
+	const (
+		without = "No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d"
+		with    = "No complete run on this instance has this release's corpus and prompts on record yet: the run shown below ships with the release, made with "
+		not     = ", so its figures are not those of this release."
+	)
+	for i, want := range []struct{ without, with string }{
+		{without + ".", with + "a."},
+		{without + "; the run shown had an older corpus and older prompts" + not, with + "b, and had an older corpus and older prompts" + not},
+		{without + "; the run shown had an older corpus and did not record its prompts" + not,
+			with + "a, and had an older corpus and did not record its prompts" + not},
+		{without + ".", with + "d."},
+		{without + "; the run shown had older prompts" + not, with + "d, and had older prompts" + not},
+		{without + "; the run shown had an older corpus" + not, with + "b, and had an older corpus" + not},
 	} {
-		var got strings.Builder
-		for _, s := range originNote(rec, rec.Runs[i], ref) {
-			got.WriteString(s.Text)
-		}
-		if got.String() != want {
-			t.Errorf("run %d: %q, want %q", i, got.String(), want)
+		for of, tc := range map[string]struct {
+			runs []evals.StoredRun
+			want string
+		}{"no local run": {shipped, want.without}, "a local run": {append([]evals.StoredRun{local}, shipped...), want.with}} {
+			var got strings.Builder
+			for _, s := range originNote(evals.Recorded{Runs: tc.runs}, shipped[i], ref) {
+				got.WriteString(s.Text)
+			}
+			if got.String() != tc.want {
+				t.Errorf("run %d, %s: %q, want %q", i, of, got.String(), tc.want)
+			}
 		}
 	}
 }
@@ -440,7 +481,10 @@ func answeredRun(t *testing.T, path, day string, answered int) (string, []byte) 
 	if got, of := r.Scans(); got != answered || of != 150 {
 		t.Fatalf("%d of %d scans answered, want %d of 150", got, of, answered)
 	}
-	return instanceRun(t, path, day, func(out *evals.Report) { *out = r })
+	return instanceRun(t, path, day, func(out *evals.Report) {
+		r.Corpus, r.Prompts = out.Corpus, out.Prompts
+		*out = r
+	})
 }
 
 // rowsOf are the table's rows by the run's id.
@@ -516,7 +560,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	h := Routes(d)
+	h := d.evals(recordedRef(t), d.Evals.Recorded)
 	name, raw := answeredRun(t, path, "2027-01-04", 134)
 	id := "instance-" + strings.TrimSuffix(name, ".json")
 	runs := storedRuns(t)
@@ -541,7 +585,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	if got := shownRun(t, all); got != id || strings.Contains(all, `class="panel origin"`) {
 		t.Errorf("%s is shown, want %s and nothing said of its origin", got, id)
 	}
-	if res, body := get(t, h, "/evals/run.json?run="+id); res.StatusCode != http.StatusOK || body != string(raw) {
+	if res, body := get(t, Routes(d), "/evals/run.json?run="+id); res.StatusCode != http.StatusOK || body != string(raw) {
 		t.Errorf("its file: %d, %d bytes", res.StatusCode, len(body))
 	}
 
@@ -671,8 +715,9 @@ func TestEvals_default(t *testing.T) {
 	t.Parallel()
 	d := evalsDeps()
 	latest := storedRuns(t)[0].ID
-	body := page(t, d, "/evals")
-	if body != page(t, d, "/evals?run="+latest+"&cases=LEAK%22%3E") {
+	h := d.evals(recordedRef(t), d.Evals.Recorded)
+	_, body := get(t, h, "/evals")
+	if _, picked := get(t, h, "/evals?run="+latest+"&cases=LEAK%22%3E"); body != picked {
 		t.Error("without a run, or with a filter there is none of, it is not the latest run with all cases")
 	}
 	all, run := parts(t, body)

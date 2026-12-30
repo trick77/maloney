@@ -117,8 +117,12 @@ func TestDispatch_writesReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	version, err := evals.CorpusVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var r evals.Report
-	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || len(r.Cases) != 1 {
-		t.Errorf("report %+v, %v", r, err)
+	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || r.Corpus != version || len(r.Cases) != 1 {
+		t.Errorf("report %+v, %v; want corpus %s", r, err, version)
 	}
 }

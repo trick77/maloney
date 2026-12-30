@@ -6,7 +6,9 @@ package evals
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,6 +165,25 @@ func LoadCorpus() ([]Case, error) {
 	}
 	slices.SortFunc(out, func(a, b Case) int { return cmp.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// CorpusVersion is a fingerprint of the embedded case files, names included:
+// any edit of a case is another version.
+func CorpusVersion() (string, error) {
+	names, err := fs.Glob(corpusFS, "corpus/*.json")
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, name := range names { // sorted, as Glob reads a directory
+		raw, err := corpusFS.ReadFile(name)
+		if err != nil {
+			return "", err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", path.Base(name), len(raw))
+		_, _ = h.Write(raw)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:10], nil
 }
 
 // CheckCase checks a case is well-formed: a context, if any, that a prompt

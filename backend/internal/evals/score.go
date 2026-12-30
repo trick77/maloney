@@ -350,6 +350,9 @@ type Totals struct {
 // Report is a run's result, as cmd/evals writes it.
 type Report struct {
 	Model, Effort string
+	// Corpus is the CorpusVersion the cases were taken from, "" in a file from
+	// before it was recorded.
+	Corpus string `json:",omitempty"`
 	// Pad is what the seeded cases were padded with, nil for not.
 	Pad *Pad `json:",omitempty"`
 	// Samples is how many answers each chunk was given.

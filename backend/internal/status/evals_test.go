@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -239,7 +241,7 @@ func TestEvals_dollarsAddUp(t *testing.T) {
 		return cents
 	}
 	sum := dollars(`<dt>All runs together</dt><dd class="v">\$(\d+)\.(\d\d)`)
-	rows := dollars(`data-label="\$">\$(\d+)\.(\d\d)`)
+	rows := dollars(`<td class="num sum" data-label="\$">\$(\d+)\.(\d\d)`)
 	// The facts' own sum is bold too.
 	kinds := dollars(`<b>\$(\d+)\.(\d\d)`) - sum
 	if sum == 0 || rows != sum || kinds != sum {
@@ -247,33 +249,263 @@ func TestEvals_dollarsAddUp(t *testing.T) {
 	}
 }
 
-// The same request gets the same bytes, whatever was asked in between; the
-// clock and the database are never read.
+// The same request gets the same bytes, whatever was asked in between and
+// whichever process answers: the clock and the database are never read.
 func TestEvals_sameBytes(t *testing.T) {
 	t.Parallel()
-	first, err := loadEvals()
+	path := t.TempDir()
+	instanceRun(t, path, "2027-01-02", nil)
+	d, other := evalsDeps(), evalsDeps()
+	d.Evals, other.Evals = evals.NewDir(path), evals.NewDir(path)
+	h, again := Routes(d), Routes(other)
+	rec, err := d.Evals.Recorded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := loadEvals()
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := evalsDeps()
-	h, fresh := Routes(d), http.Handler(d.evals(again))
-	for _, r := range first.runs {
+	for _, r := range rec.Runs {
 		for _, c := range caseChoices {
 			path := "/" + evalsHref(r.ID, c, "")
 			_, a := get(t, h, path)
 			_, b := get(t, h, path)
-			_, f := get(t, fresh, path)
-			// Mounted with an account by Routes alone.
-			_, f, _ = strings.Cut(f, "<main")
-			_, tail, _ := strings.Cut(a, "<main")
-			if a != b || tail != f {
+			_, f := get(t, again, path)
+			if a != b || a != f {
 				t.Errorf("%s differs from one time to the next", path)
 			}
 		}
+	}
+}
+
+// instanceRun stores a run of day at path as the command would: the newest
+// shipped one's figures, on this release's corpus and prompts unless edit says
+// otherwise. It returns the file's name and bytes.
+func instanceRun(t *testing.T, path, day string, edit func(*evals.Report)) (string, []byte) {
+	t.Helper()
+	r := storedRuns(t)[0].Report
+	r.Version, r.Corpus, r.Prompts = "1.2.3", shippedRef().corpus, shippedRef().prompts
+	if edit != nil {
+		edit(&r)
+	}
+	of, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := evals.NewDir(path).Write(r, of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(path, name)) //nolint:gosec // G304: the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, raw
+}
+
+// shownRun is the id of the run the page shows.
+func shownRun(t *testing.T, all string) string {
+	t.Helper()
+	m := regexp.MustCompile(`href="evals\?run=([^"#&]*)#run" aria-current="true"`).FindStringSubmatch(all)
+	if m == nil {
+		t.Fatal("no run is marked")
+	}
+	return m[1]
+}
+
+// Which run stands there unasked, and what the first sentence says of it. The
+// files come one after the other into the directory of a running service.
+func TestEvals_origin(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "evals")
+	d := evalsDeps()
+	d.Evals = evals.NewDir(path)
+	h := Routes(d)
+	shipped := storedRuns(t)
+	sentence := regexp.MustCompile(`<p class="panel origin">(.*?)</p>`)
+	check := func(when, id, want string) string {
+		t.Helper()
+		_, body := get(t, h, "/evals")
+		all, _ := parts(t, body)
+		if got := shownRun(t, all); got != id {
+			t.Errorf("%s: %s is shown, want %s", when, got, id)
+		}
+		got := ""
+		if m := sentence.FindStringSubmatch(all); m != nil {
+			got = textOf(m[1])
+		}
+		if got != want {
+			t.Errorf("%s: it says %q, want %q", when, got, want)
+		}
+		return all
+	}
+	model := shipped[0].Model
+	const unrecorded = "the run shown did not record its corpus and prompts, so its figures are not those of this release."
+	from := ": the figures below come from runs shipped with the release, made with " + model + " ; " + unrecorded
+	check("no directory", shipped[0].ID, "No run on this instance yet"+from)
+
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string, raw []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(path, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(shipped[0].File, shipped[0].Raw)
+	all := check("a copy of a shipped run", shipped[0].ID, "Every run on this instance ships with the release too"+from)
+	if n := strings.Count(all, `data-label="Tested"`); n != len(shipped) {
+		t.Errorf("%d rows for %d runs", n, len(shipped))
+	}
+	put("2027-01-01-<b>.json", []byte("{"))
+	all = check("a broken file", shipped[0].ID, "No readable run on this instance"+from)
+	wantAll(t, all, `<h2>Unreadable</h2>`, `<span class="code">2027-01-01-&lt;b&gt;.json</span>: unexpected end of JSON input`)
+
+	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
+	const old = "instance-2027-01-03-mimo-v2.6-pro-high"
+	all = check("a run with other prompts", old, "The run shown below had older prompts: its figures are not those of this release.")
+	wantAll(t, all, `title="Corpus `+shippedRef().corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
+
+	instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
+	all = check("an older run of this state", "instance-2027-01-02-mimo-v2.6-pro-high", "")
+	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
+		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
+	if a, b := strings.Count(all, `<span class="l2">This instance</span>`), strings.Count(all, `<span class="l2">Shipped</span>`); a != 2 || b != len(shipped) {
+		t.Errorf("%d runs of this instance and %d shipped, want 2 and %d", a, b, len(shipped))
+	}
+
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	check("all removed", shipped[0].ID, "No run on this instance yet"+from)
+}
+
+// What the sentence says when shipped runs are of this state, and of several
+// models.
+func TestOriginNote(t *testing.T) {
+	t.Parallel()
+	ref := evalsRef{corpus: "c", prompts: "p"}
+	run := func(model, corpus, prompts string) evals.StoredRun {
+		return evals.StoredRun{Report: evals.Report{Model: model, Corpus: corpus, Prompts: prompts}}
+	}
+	rec := evals.Recorded{Runs: []evals.StoredRun{run("a", "c", "p"), run("b", "x", "y"), run("a", "x", ""), run("d", "c", "p")}}
+	for i, want := range []string{
+		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d.",
+		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d; " +
+			"the run shown had an older corpus and older prompts, so its figures are not those of this release.",
+		"No run on this instance yet: the figures below come from runs shipped with the release, made with a, b and d; " +
+			"the run shown had an older corpus and did not record its prompts, so its figures are not those of this release.",
+	} {
+		var got strings.Builder
+		for _, s := range originNote(rec, rec.Runs[i], ref) {
+			got.WriteString(s.Text)
+		}
+		if got.String() != want {
+			t.Errorf("run %d: %q, want %q", i, got.String(), want)
+		}
+	}
+}
+
+// A run without a price, as behind a gateway that names none, is said to be so
+// once and not again as its calls.
+func TestEvals_unpricedRun(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	instanceRun(t, path, "2027-01-02", func(r *evals.Report) {
+		free := func(s *evals.CallStat) {
+			if s != nil {
+				s.NanoUSD, s.Unpriced = 0, s.Calls
+			}
+		}
+		for i := range r.Cases {
+			for j := range r.Cases[i].Chunks {
+				for k := range r.Cases[i].Chunks[j].Samples {
+					free(&r.Cases[i].Chunks[j].Samples[k].Scan)
+					free(r.Cases[i].Chunks[j].Samples[k].Judge)
+				}
+			}
+			free(r.Cases[i].JudgeAlone)
+		}
+	})
+	all, _ := parts(t, page(t, d, "/evals"))
+	wantAll(t, all, `data-label="$">Not priced</td>`, `data-label="$">–<span class="un">1 not priced</span></td>`, "2 not priced")
+	if strings.Contains(all, "unpriced") {
+		t.Error("its calls are said to be unpriced too")
+	}
+}
+
+// The origins' runs, calls, tokens and dollars add up to those of all.
+func TestEvals_originsAddUp(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	instanceRun(t, path, "2027-01-02", nil)
+	instanceRun(t, path, "2027-01-02", nil)
+	all, _ := parts(t, page(t, d, "/evals"))
+	_, table, _ := strings.Cut(all, `<table class="t cards origins">`)
+	table, _, _ = strings.Cut(table, "</table>")
+	digits := strings.NewReplacer(",", "", "$", "", ".", "")
+	for _, label := range []string{"Runs", "Calls", "Input tokens", "Output tokens", "$"} {
+		var n []int
+		for _, m := range regexp.MustCompile(`data-label="`+regexp.QuoteMeta(label)+`">([^<]*)<`).FindAllStringSubmatch(table, -1) {
+			v, err := strconv.Atoi(digits.Replace(m[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n = append(n, v)
+		}
+		if len(n) != 3 || n[0] == 0 || n[1] == 0 || n[0]+n[1] != n[2] {
+			t.Errorf("%s: %v", label, n)
+		}
+	}
+	rows := 0
+	for _, m := range regexp.MustCompile(`<td class="num sum" data-label="\$">\$(\d+)\.(\d\d)`).FindAllStringSubmatch(all, -1) {
+		c, _ := strconv.Atoi(m[1] + m[2])
+		rows += c
+	}
+	if sum := regexp.MustCompile(`<dt>All runs together</dt><dd class="v">\$([\d.]+)`).FindStringSubmatch(all); sum == nil ||
+		strconv.Itoa(rows) != digits.Replace(sum[1]) {
+		t.Errorf("%d cents over the rows, %v in all", rows, sum)
+	}
+}
+
+// Every run's link answers its file's own bytes.
+func TestEvals_file(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	want := map[string][]byte{}
+	for _, r := range storedRuns(t) {
+		raw, err := os.ReadFile(filepath.Join("..", "evals", "results", r.File)) //nolint:gosec // G304: a file of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[r.File] = raw
+	}
+	name, raw := instanceRun(t, path, "2027-01-02", nil)
+	want[name] = raw
+	h := Routes(d)
+	_, body := get(t, h, "/evals")
+	links := regexp.MustCompile(`href="([^"]*)" title="Result file ([^"]*)">JSON</a>`).FindAllStringSubmatch(body, -1)
+	if len(links) != len(want) {
+		t.Errorf("%d links for %d runs", len(links), len(want))
+	}
+	for _, m := range links {
+		res, got := get(t, h, "/"+html.UnescapeString(m[1]))
+		if res.StatusCode != http.StatusOK || got != string(want[m[2]]) || res.Header.Get("Content-Type") != "application/json" ||
+			res.Header.Get("Content-Disposition") != `attachment; filename="`+m[2]+`"` || res.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s = %d, %v, %d bytes", m[1], res.StatusCode, res.Header, len(got))
+		}
+	}
+	for _, q := range []string{"", "?run=", "?run=nope", "?run=" + name, "?run=../../secret"} {
+		res, body := get(t, h, "/evals/run.json"+q)
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("%q = %d, want 404", q, res.StatusCode)
+		}
+		checkHeaders(t, res, body, csp(nestedCSS, "'none'"), "'none'")
+		wantAll(t, body, "<h1>No such run</h1>", `href="../icon.svg`, `url("../fonts/`)
 	}
 }
 
@@ -368,7 +600,7 @@ func TestEvals_gaps(t *testing.T) {
 	oldest := runs[len(runs)-1]
 	all, run := parts(t, page(t, evalsDeps(), "/evals?run="+oldest.ID))
 	row := all[strings.Index(all, `<tr class="sel">`):]
-	wantAll(t, row, `<td class="num" data-label="Calls">–</td>`, `data-label="$">Not priced<`, "Corpus not recorded", "Prompts not recorded")
+	wantAll(t, row, `<td class="num" data-label="Calls">–</td>`, `data-label="$">Not priced<`, "Version not recorded", "Corpus and prompts not recorded")
 	wantAll(t, run, "Calls not recorded, 3 min 19 s", `<dd class="v">–</dd><dd class="n">Not priced</dd>`,
 		"the run did not record which it had", "; repeats not recorded")
 	if strings.Contains(run, "$0") {
@@ -376,11 +608,21 @@ func TestEvals_gaps(t *testing.T) {
 	}
 }
 
-func TestVersion(t *testing.T) {
+// The fingerprints decide, whatever the version says.
+func TestTested(t *testing.T) {
 	t.Parallel()
-	for recorded, want := range map[string]string{"": "Corpus not recorded", "a": "Corpus", "b": "Older corpus"} {
-		if got := version("corpus", recorded, "a"); got.Label != want || got.Value != recorded {
-			t.Errorf("%q: %+v, want %s", recorded, got, want)
+	ref := evalsRef{corpus: "c", prompts: "p"}
+	for _, tc := range []struct{ version, corpus, prompts, want string }{
+		{"0.0.1", "c", "p", "Maloney 0.0.1|Same corpus and prompts as this release|corpus c, prompts p"},
+		{"", "c", "old", "Version not recorded|Older prompts|corpus c, prompts old"},
+		{"1.2.3", "old", "p", "Maloney 1.2.3|Older corpus|corpus old, prompts p"},
+		{"dev-abc", "old", "old", "Maloney dev-abc|Older corpus|Older prompts|corpus old, prompts old"},
+		{"", "", "p", "Version not recorded|Corpus not recorded|prompts p"},
+		{"", "", "", "Version not recorded|Corpus and prompts not recorded|"},
+	} {
+		v := tested(evals.StoredRun{Report: evals.Report{Version: tc.version, Corpus: tc.corpus, Prompts: tc.prompts}}, ref)
+		if got := v.Version + "|" + strings.Join(v.State, "|") + "|" + v.Title; got != tc.want {
+			t.Errorf("%q, want %q", got, tc.want)
 		}
 	}
 }
@@ -414,9 +656,10 @@ func TestEvals_madeUpRun(t *testing.T) {
 		Totals: evals.Totals{Cases: 1, Seeded: 2, Caught: 2, CriticalExpected: 1, CriticalFalse: 1, Extra: 3, Unjudged: 1, Alone: 4, AloneAgree: 1,
 			Dropped: map[string]int{"no_evidence": 1}},
 	}}
-	_, body := get(t, evalsDeps().evals(newEvals([]evals.StoredRun{r}, nil, "c", "new")), "/evals")
+	_, body := get(t, evalsDeps().evals(evalsRef{corpus: "c", prompts: "new"},
+		func() (evals.Recorded, error) { return evals.Recorded{Runs: []evals.StoredRun{r}}, nil }), "/evals")
 	all, run := parts(t, body)
-	wantAll(t, all, `Corpus <span class="code">c</span>`, `Older prompts <span class="code">old</span>`, "Large, 1,500 tokens",
+	wantAll(t, all, `title="Corpus c, prompts old"`, "Older prompts", "Large, 1,500 tokens",
 		`3 answers, 1 position`, "1 h 1 min")
 	wantAll(t, textOf(all), "1 priced run, + 4 unpriced", "$0.04 + 4 unpriced")
 	wantAll(t, run, "<b>No longer in the corpus</b>1 case", `Among code of <span class="code">service</span> at <span class="code">0123456789</span>`)

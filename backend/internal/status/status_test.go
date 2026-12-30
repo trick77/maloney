@@ -179,7 +179,7 @@ func TestNoLoginShowsNothing(t *testing.T) {
 	}
 	d.User = nil
 	h := Routes(d)
-	for _, path := range append(paths, "/?team=nope", "/cost", "/evals", "/evals?run=nope") {
+	for _, path := range append(paths, "/?team=nope", "/cost", "/evals", "/evals?run=nope", "/evals/run.json", "/evals/run.json?run=2026-12-29-3") {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, h, path)
 			if res.StatusCode != http.StatusForbidden {

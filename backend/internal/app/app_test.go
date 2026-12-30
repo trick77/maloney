@@ -210,7 +210,7 @@ func wantSession(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
 	return session
 }
 
-var tabPaths = []string{"/", "/?team=good", "/findings?team=good", "/cost?team=good", "/operations?team=good"}
+var tabPaths = []string{"/", "/?team=good", "/findings?team=good", "/cost?team=good", "/operations?team=good", "/evals"}
 
 func call(h http.Handler, method, path string) int {
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
@@ -258,6 +258,7 @@ func TestRoutes(t *testing.T) {
 		"/findings":   http.StatusSeeOther,
 		"/cost":       http.StatusSeeOther,
 		"/operations": http.StatusSeeOther,
+		"/evals":      http.StatusSeeOther,
 		"/login":      http.StatusOK,
 		"/logout":     http.StatusMethodNotAllowed,
 		"/icon.svg":   http.StatusOK,

@@ -17,7 +17,7 @@
 <main class="page">
 <section class="now">
 {{if .Crumb}}  <a class="crumb" href="./">All teams</a>
-{{end}}  <div class="hd"><h1>{{.Headline}}</h1>{{if or .Pill.Text .Next.Text}}<div class="facts">{{if .Pill.Text}}{{template "pill" .Pill}}{{end}}{{with .Next}}{{if .Text}}<span title="{{cap .Title}}">Next run <b>{{.Text}}</b></span>{{end}}{{end}}</div>{{end}}</div>
+{{end}}  <div class="hd"><h1>{{.Headline}}</h1>{{if or .Pill.Text .Next.Text .Facts}}<div class="facts">{{if .Pill.Text}}{{template "pill" .Pill}}{{end}}{{with .Next}}{{if .Text}}<span title="{{cap .Title}}">Next run <b>{{.Text}}</b></span>{{end}}{{end}}{{range .Facts}}<span>{{template "spans" .}}</span>{{end}}</div>{{end}}</div>
 {{with .Lede}}  <p>{{template "spans" .}}</p>
 {{end}}</section>
 {{end}}
@@ -76,13 +76,13 @@
 {{- define "counts"}}{{if .}}<span class="cnt">{{range .}}<span class="{{.Class}}" title="{{cap .Title}}"><b>{{.N}}</b>{{.Label}}</span>{{end}}</span>{{else}}<span class="na">None</span>{{end}}{{end}}
 
 {{- define "tiles"}}<dl class="tiles">
-{{range .}}          <div class="tile{{if .NA}} off{{end}}"{{with .Title}} title="{{cap .}}"{{end}}><dt>{{.Label}}</dt><dd class="v">{{.Value}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</dd>{{with .Meter}}<dd class="m">{{template "meter" .}}</dd>{{end}}{{with .Note}}<dd class="n">{{.}}</dd>{{end}}</div>
+{{range .}}          <div class="tile{{if .NA}} off{{end}}"{{with .Title}} title="{{cap .}}"{{end}}><dt>{{.Label}}</dt><dd class="v">{{.Value}}{{with .Of}}<span class="of">{{.}}</span>{{end}}</dd>{{if .Meter}}<dd class="m{{with .Tone}} {{.}}{{end}}">{{template "meter" .Meter}}</dd>{{end}}{{with .Note}}<dd class="n">{{.}}</dd>{{end}}</div>
 {{end}}        </dl>{{end}}
 
 {{- define "meter"}}<svg class="meter" aria-hidden="true" focusable="false">{{with .}}<rect width="{{.}}" height="100%"/>{{end}}</svg>{{end}}
 
 {{- define "rank"}}<ul class="rank">
-{{range .}}          <li{{if not .Width}} class="zero"{{end}}{{with .Title}} title="{{cap .}}"{{end}}><span class="l{{if .Code}} code{{end}}">{{.Label}}</span>{{template "meter" .Width}}<b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>
+{{range .}}          <li{{if not .Width}} class="zero"{{else if .Tone}} class="{{.Tone}}"{{end}}{{with .Title}} title="{{cap .}}"{{end}}><span class="l{{if .Code}} code{{end}}">{{.Label}}</span>{{template "meter" .Width}}<b>{{.Value}}{{with .Share}}<span class="of">{{.}}</span>{{end}}</b></li>
 {{end}}        </ul>{{end}}
 
 {{- define "bar"}}{{if .Bar}}<svg class="seg" role="img" aria-label="{{.Aria}}" focusable="false">

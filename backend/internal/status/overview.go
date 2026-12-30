@@ -69,6 +69,7 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 		v.Teams = append(v.Teams, teamRow{Slug: slug, Reason: d.Disabled[slug],
 			Scanning: cell{Text: "Disabled", Class: "bad"}, Today: cell{Text: "None", Class: classNone}})
 	}
+	v.Tabs = mainTabs("Teams")
 	v.Headline = overviewHeadline(scanning, len(v.Teams))
 	if len(d.Teams) > 0 {
 		v.Lede = criticalLede(open)

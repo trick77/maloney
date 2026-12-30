@@ -178,7 +178,7 @@ func TestNoLoginShowsNothing(t *testing.T) {
 	}
 	d.User = nil
 	h := Routes(d)
-	for _, path := range append(paths, "/?team=nope", "/cost") {
+	for _, path := range append(paths, "/?team=nope", "/cost", "/evals", "/evals?run=nope") {
 		t.Run(path, func(t *testing.T) {
 			res, body := get(t, h, path)
 			if res.StatusCode != http.StatusForbidden {
@@ -209,7 +209,7 @@ func TestLoggedIn(t *testing.T) {
 	seedAlpha(t, &d)
 	d.User = func(r *http.Request) string { return r.Header.Get("X-Test-User") }
 	h := Routes(d)
-	for _, path := range append([]string{"/"}, tabPaths...) {
+	for _, path := range append([]string{"/", "/evals"}, tabPaths...) {
 		for _, c := range []struct{ user, want string }{
 			{"jane@example.com", `<span class="user-name" title="jane@example.com">jane@example.com</span>`},
 			{"<script>x</script>", `">&lt;script&gt;x&lt;/script&gt;</span>`},

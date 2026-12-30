@@ -1,13 +1,20 @@
 // Package config is the two-layer configuration: the instance environment
 // (BACKEND_*: where the process listens, where it keeps its state, who may
-// see the status page, the scan budget) and teams.yaml (one block per team, secrets referenced by env var
-// name, never written into the file).
+// see the status page, the scan budget) and one file, which BACKEND_MODE
+// chooses.
+//
+// In bitbucket mode that is teams.yaml: one block per team, secrets
+// referenced by env var name, never written into the file. In github mode it
+// is repos.yaml, a plain list of github.com repositories; there are no teams,
+// and since every table is keyed by one, Load makes up a single team
+// (GitHubTeamSlug) that holds them all, its settings from the environment.
 //
 // An instance env fault aborts startup, every fault reported at once and
 // named by its variable. A file-level teams.yaml fault (missing, unparseable,
 // no teams, duplicate slug, two teams claiming the same repo) aborts too. A
 // fault inside one team's block disables that team only, reason logged with
-// team=<slug>; the instance still boots.
+// team=<slug>; the instance still boots. Any repos.yaml fault aborts: with
+// one team there is nothing left to run without it.
 package config
 
 import (
@@ -30,7 +37,13 @@ const (
 	EnvAddr                = "BACKEND_ADDR"
 	EnvLogLevel            = "BACKEND_LOG_LEVEL"
 	EnvDataDir             = "BACKEND_DATA_DIR"
+	EnvMode                = "BACKEND_MODE"
 	EnvTeamsConfig         = "BACKEND_TEAMS_CONFIG"
+	EnvReposConfig         = "BACKEND_REPOS_CONFIG"
+	EnvGitHubToken         = "BACKEND_GITHUB_TOKEN" //nolint:gosec // G101: a variable name, not a credential
+	EnvLLMModel            = "BACKEND_LLM_MODEL"
+	EnvLLMAPIKey           = "BACKEND_LLM_API_KEY" //nolint:gosec // G101: a variable name, not a credential
+	EnvLLMReasoningEffort  = "BACKEND_LLM_REASONING_EFFORT"
 	EnvScanDayStart        = "BACKEND_SCAN_DAY_START"
 	EnvScanMaxCalls        = "BACKEND_SCAN_MAX_CALLS_PER_DAY"
 	EnvScanMaxRepos        = "BACKEND_SCAN_MAX_REPOS_PER_DAY"
@@ -49,6 +62,7 @@ const (
 	DefaultAddr            = ":8080"
 	DefaultDataDir         = "/data"
 	DefaultTeamsConfig     = "teams.yaml"
+	DefaultReposConfig     = "repos.yaml"
 	DefaultScanDayStart    = "02:00"
 	DefaultScanMaxCalls    = 3
 	DefaultScanMaxRepos    = 1
@@ -63,6 +77,33 @@ const (
 // EnvEvalsLLMKey holds the gateway key `maloney evals` asks with when its
 // stdin does not. The service never reads it.
 const EnvEvalsLLMKey = "BACKEND_EVALS_LLM_KEY" //nolint:gosec // G101: a variable name, not a credential
+
+// Mode is what an instance works on (BACKEND_MODE).
+type Mode string
+
+// The two modes. The zero value counts as ModeBitbucket.
+const (
+	// ModeBitbucket: teams from teams.yaml, repositories on Bitbucket.
+	ModeBitbucket Mode = "bitbucket"
+	// ModeGitHub: no teams, one list of github.com repositories.
+	ModeGitHub Mode = "github"
+)
+
+// modeBound is every variable exactly one mode reads. Set in the other mode
+// it is a fault: it would be ignored while the environment looks set up for
+// it.
+var modeBound = []struct {
+	name string
+	mode Mode
+}{
+	{EnvTeamsConfig, ModeBitbucket},
+	{EnvScanMaxComments, ModeBitbucket},
+	{EnvReposConfig, ModeGitHub},
+	{EnvGitHubToken, ModeGitHub},
+	{EnvLLMModel, ModeGitHub},
+	{EnvLLMAPIKey, ModeGitHub},
+	{EnvLLMReasoningEffort, ModeGitHub},
+}
 
 // DBFile is the SQLite file's name inside the data dir.
 const DBFile = "maloney.db"
@@ -123,8 +164,11 @@ type Config struct {
 	Addr     string
 	LogLevel string
 	// DataDir holds the SQLite file, the clones and the instance's eval runs.
-	DataDir   string
-	TeamsPath string
+	DataDir string
+	// Mode is asked through GitHubMode, which knows the zero value.
+	Mode Mode
+	// TeamsPath is set in bitbucket mode only, ReposPath in github mode only.
+	TeamsPath, ReposPath string
 	// GitCAFile is a PEM bundle git trusts for https remotes in place of its
 	// own store: the git binary ignores SSL_CERT_FILE, so a TLS-inspecting
 	// proxy's CA reaches it only this way. Empty: git's own store.
@@ -146,7 +190,8 @@ type Config struct {
 	OIDCClientSecret string
 	Scan             Scan
 	// Teams are the enabled teams in file order; Disabled the rest by slug,
-	// with the reason. A slug is in exactly one of the two.
+	// with the reason. A slug is in exactly one of the two. In github mode
+	// Teams is the one implicit team and nothing is ever in Disabled or Held.
 	Teams    []*Team
 	Disabled map[string]string
 	// Held are the teams disabled for a fault in their block, reduced to
@@ -162,6 +207,10 @@ func (c *Config) DBPath() string { return filepath.Join(c.DataDir, DBFile) }
 
 // EvalsPath is the directory of the eval runs made on this instance.
 func (c *Config) EvalsPath() string { return filepath.Join(c.DataDir, "evals") }
+
+// GitHubMode reports whether the instance runs in github mode; the zero Mode
+// is bitbucket.
+func (c *Config) GitHubMode() bool { return c.Mode == ModeGitHub }
 
 // OIDCEnabled reports whether the login offers an OIDC provider beside the
 // admin token.
@@ -259,15 +308,43 @@ func loadAuth(r *kitenv.Reader, c *Config) {
 	}
 }
 
+// loadMode reads the mode into c with what depends on it, and returns the
+// github mode's team, its repositories still to be read; nil in bitbucket
+// mode.
+func loadMode(r *kitenv.Reader, c *Config) *Team {
+	c.Mode = Mode(r.String(EnvMode, string(ModeBitbucket)))
+	if c.Mode != ModeBitbucket && c.Mode != ModeGitHub {
+		// Which variables belong is unknown without a mode, so none is judged.
+		r.Fail("%s: must be %s or %s, got %q", EnvMode, ModeGitHub, ModeBitbucket, c.Mode)
+		return nil
+	}
+	for _, b := range modeBound {
+		if b.mode != c.Mode && r.String(b.name, "") != "" {
+			r.Fail("%s: read in %s mode only, and %s is %s; remove it", b.name, b.mode, EnvMode, c.Mode)
+		}
+	}
+	if !c.GitHubMode() {
+		c.TeamsPath = r.String(EnvTeamsConfig, DefaultTeamsConfig)
+		return nil
+	}
+	c.ReposPath = r.String(EnvReposConfig, DefaultReposConfig)
+	return loadGitHubTeam(r)
+}
+
 // LoadEnv reads the instance layer from lookup (os.LookupEnv in production).
 // Every fault is collected and reported at once.
 func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
+	c, _, err := loadEnv(lookup)
+	return c, err
+}
+
+// loadEnv is LoadEnv plus loadMode's team.
+func loadEnv(lookup func(string) (string, bool)) (*Config, *Team, error) {
 	r := kitenv.New(func(name string) string { v, _ := lookup(name); return v })
 	c := &Config{
 		Addr:      r.String(EnvAddr, DefaultAddr),
 		LogLevel:  r.String(EnvLogLevel, "info"),
 		DataDir:   r.String(EnvDataDir, DefaultDataDir),
-		TeamsPath: r.String(EnvTeamsConfig, DefaultTeamsConfig),
 		GitCAFile: r.String(EnvGitCAFile, ""),
 		Scan: Scan{
 			MaxCallsPerDay:   positive(r, EnvScanMaxCalls, DefaultScanMaxCalls),
@@ -281,6 +358,7 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		},
 		Disabled: map[string]string{},
 	}
+	team := loadMode(r, c)
 	if _, _, err := net.SplitHostPort(c.Addr); err != nil {
 		r.Fail("%s: must be host:port or :port, got %q", EnvAddr, c.Addr)
 	}
@@ -312,9 +390,9 @@ func LoadEnv(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 	if err := r.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return c, nil
+	return c, team, nil
 }
 
 // readableFile refuses what git could not read as a CA bundle at the first
@@ -355,7 +433,9 @@ func publicURL(fqdn string) (string, bool) {
 	return "https://" + host, true
 }
 
-// Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.
+// Load is the instance env plus every team from BACKEND_TEAMS_CONFIG, or in
+// github mode the one team holding the repositories BACKEND_REPOS_CONFIG
+// lists.
 func Load(lookup func(string) (string, bool)) (*Config, error) { return load(lookup, true) }
 
 // LoadWithoutModelKeys is Load for `maloney evals`, which asks with a key of
@@ -365,9 +445,16 @@ func LoadWithoutModelKeys(lookup func(string) (string, bool)) (*Config, error) {
 }
 
 func load(lookup func(string) (string, bool), modelKeys bool) (*Config, error) {
-	c, err := LoadEnv(lookup)
+	c, team, err := loadEnv(lookup)
 	if err != nil {
 		return nil, err
+	}
+	if c.GitHubMode() {
+		if team.Projects, err = loadRepos(c.ReposPath); err != nil {
+			return nil, err
+		}
+		c.Teams = []*Team{team}
+		return c, nil
 	}
 	teams, disabled, held, err := loadTeams(c.TeamsPath, lookup, modelKeys)
 	if err != nil {

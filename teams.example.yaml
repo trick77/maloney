@@ -1,5 +1,7 @@
 # One block per team. Secrets are never written here: each *_env key names the
 # environment variable that holds the value. Unknown keys disable the team.
+# These names belong to the github mode and abort the start here, so give a team's secret another one:
+# BACKEND_GITHUB_TOKEN, BACKEND_REPOS_CONFIG, BACKEND_LLM_MODEL, BACKEND_LLM_API_KEY, BACKEND_LLM_REASONING_EFFORT.
 #
 # A scanned repository can hold .maloney/context.md on its default branch: up to 2000 characters (the rest is cut) on
 # what the code does not show, such as what is exposed, what stands in front of the service, which directories are
@@ -30,19 +32,3 @@ teams:
     reasoning_effort: high          # a level the model's profile lists; default high
     language: de                    # de or en, the finding texts' language; default de
     security_scan: true             # default false
-
-  # A team on github.com: a `github:` block in place of `bitbucket:`, never both. Uncomment and adapt.
-  #- slug: storefront
-  #  projects:                       # on GitHub the key is the owner (user or organization)
-  #    - key: example-org
-  #      repos: [shop-web, shop-api] # required: repositories are named one by one, never a whole owner
-  #                                # findings are posted as pull request comments: on a PUBLIC repository everyone can
-  #                                # read unfixed ones, so name only private repositories unless that is intended
-  #  github:
-  #    token_env: STOREFRONT_GITHUB_TOKEN # classic personal access token, scope `repo`, of a separate bot account
-  #    username: storefront-maloney  # that bot account; a reply it writes itself never mutes a finding, so not your own
-  #  webhook_secret_env: STOREFRONT_WEBHOOK_SECRET # signs the webhook; also the bearer token of POST /onboard/storefront
-  #  model: mimo-v2.6-pro
-  #  security_scan: true
-  # Onboarding is the same POST /onboard/<team>, with OWNER/repo targets; the caller's own token (X-Forge-Token)
-  # needs admin on the repository.

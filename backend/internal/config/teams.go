@@ -200,6 +200,12 @@ type Team struct {
 	Language        Lang
 	// SecurityScan is the daily scan switch, off unless the block sets it.
 	SecurityScan bool
+	// ScanOnly: the team's findings are shown on the status page only, and
+	// nothing is ever written to its forge: no report PR, no comment, no
+	// webhook. True in github mode, where a PR comment on a public repository
+	// would show everyone a flaw before it is fixed; false for every
+	// teams.yaml team.
+	ScanOnly bool
 }
 
 // TeamsFileError means teams.yaml as a whole is unusable and startup aborts.
@@ -222,44 +228,55 @@ func teamErrorf(format string, args ...any) error {
 
 // readTeamsFile parses teams.yaml into raw block nodes.
 func readTeamsFile(path string) ([]*yaml.Node, error) {
+	blocks, err := readYAMLList("teams file", path, "teams", EnvTeamsConfig)
+	if err != nil {
+		return nil, &TeamsFileError{Msg: err.Error()}
+	}
+	return blocks, nil
+}
+
+// readYAMLList is the entries of a file whose one top-level key holds a
+// non-empty list of mappings. what names the file in an error and envName the
+// variable that sets its path.
+func readYAMLList(what, path, key, envName string) ([]*yaml.Node, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: operator configuration, not request data
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fileErrorf("teams file %s not found: set %s to a teams.yaml", path, EnvTeamsConfig)
+			return nil, fmt.Errorf("%s %s not found: set %s to its path", what, path, envName)
 		}
 		// e.g. a directory: a compose bind mount of a missing host file
 		// creates a directory in its place.
-		return nil, fileErrorf("teams file %s cannot be read: %v", path, err)
+		return nil, fmt.Errorf("%s %s cannot be read: %w", what, path, err)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fileErrorf("teams file %s is not valid YAML: %v", path, err)
+		return nil, fmt.Errorf("%s %s is not valid YAML: %w", what, path, err)
 	}
 	root := &doc
 	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
 		root = root.Content[0]
 	}
 	if root.Kind != yaml.MappingNode {
-		return nil, fileErrorf("teams file %s must be a mapping with a top-level `teams:` list", path)
+		return nil, fmt.Errorf("%s %s must be a mapping with a top-level `%s:` list", what, path, key)
 	}
 	var e blockErrors
-	e.checkKeys(root, "", "teams")
+	e.checkKeys(root, "", key)
 	if len(e.list) > 0 {
-		return nil, fileErrorf("teams file %s: %s", path, strings.Join(e.list, "; "))
+		return nil, fmt.Errorf("%s %s: %s", what, path, strings.Join(e.list, "; "))
 	}
-	teams := mappingGet(root, "teams")
-	if teams == nil {
-		return nil, fileErrorf("teams file %s must be a mapping with a top-level `teams:` list", path)
+	list := mappingGet(root, key)
+	if list == nil {
+		return nil, fmt.Errorf("%s %s must be a mapping with a top-level `%s:` list", what, path, key)
 	}
-	if teams.Kind != yaml.SequenceNode || len(teams.Content) == 0 {
-		return nil, fileErrorf("teams file %s: `teams:` must be a non-empty list", path)
+	if list.Kind != yaml.SequenceNode || len(list.Content) == 0 {
+		return nil, fmt.Errorf("%s %s: `%s:` must be a non-empty list", what, path, key)
 	}
-	for i, item := range teams.Content {
+	for i, item := range list.Content {
 		if item.Kind != yaml.MappingNode {
-			return nil, fileErrorf("teams file %s: teams[%d] must be a mapping", path, i)
+			return nil, fmt.Errorf("%s %s: %s[%d] must be a mapping", what, path, key, i)
 		}
 	}
-	return teams.Content, nil
+	return list.Content, nil
 }
 
 func mappingGet(m *yaml.Node, key string) *yaml.Node {
@@ -378,9 +395,7 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 		}
 		rn := mappingGet(item, "repos")
 		if rn == nil {
-			if fg.WholeProjects() {
-				scopes = append(scopes, ProjectScope{Key: key})
-			}
+			scopes = append(scopes, ProjectScope{Key: key})
 			continue
 		}
 		var raw []string
@@ -403,34 +418,16 @@ func HeldBy(block *yaml.Node, slug string) *Team {
 	return &Team{Slug: slug, Projects: scopes, Forge: fg}
 }
 
-// heldForge is the kind and server a block names, false when it names no
-// forge, both, or a server that does not parse.
+// heldForge is the server a block names, false when it names none or one that
+// does not parse. A block with a `github:` key has none either: whether its
+// projects are Bitbucket's keys or GitHub's owners is anyone's guess.
 func heldForge(block *yaml.Node) (Forge, bool) {
-	switch forgeKind(block) {
-	case KindGitHub:
-		return Forge{Kind: KindGitHub, BaseURL: githubURL}, true
-	case KindBitbucket:
-		bb := mappingGet(block, KindBitbucket)
-		if bb.Kind != yaml.MappingNode {
-			return Forge{}, false
-		}
-		base, err := baseURL(strings.TrimSpace(rawScalar(bb, "url")))
-		return Forge{Kind: KindBitbucket, BaseURL: base}, err == nil
+	bb := mappingGet(block, KindBitbucket)
+	if bb == nil || bb.Kind != yaml.MappingNode || mappingGet(block, KindGitHub) != nil {
+		return Forge{}, false
 	}
-	return Forge{}, false
-}
-
-// forgeKind is the kind of the one forge block (its key is the kind), ""
-// when there is none or both are there.
-func forgeKind(block *yaml.Node) string {
-	bb, gh := mappingGet(block, KindBitbucket) != nil, mappingGet(block, KindGitHub) != nil
-	switch {
-	case bb == gh:
-		return ""
-	case gh:
-		return KindGitHub
-	}
-	return KindBitbucket
+	base, err := baseURL(strings.TrimSpace(rawScalar(bb, "url")))
+	return Forge{Kind: KindBitbucket, BaseURL: base}, err == nil
 }
 
 // checkOverlap refuses two teams claiming the same repo on the same server:
@@ -483,7 +480,6 @@ type teamBlock struct {
 	slug             string
 	projects         []ProjectScope
 	excludeRepos     []string
-	forgeKind        string
 	bitbucketURL     string
 	tokenEnv         string
 	username         string
@@ -577,9 +573,13 @@ func (b *blockErrors) stringList(m *yaml.Node, path, key string) []string {
 	return out
 }
 
-// mapping is the mapping under key, which is present.
+// mapping is the required mapping under key, nil when it is faulty.
 func (b *blockErrors) mapping(m *yaml.Node, key string) *yaml.Node {
 	n := mappingGet(m, key)
+	if n == nil {
+		b.add(key, "Field required")
+		return nil
+	}
 	if n.Kind != yaml.MappingNode {
 		b.add(key, "Input should be a valid dictionary")
 		return nil
@@ -588,9 +588,15 @@ func (b *blockErrors) mapping(m *yaml.Node, key string) *yaml.Node {
 }
 
 func parseBlock(m *yaml.Node) (*teamBlock, error) {
+	// The one reason, alone: the rest of such a block follows GitHub's rules,
+	// and Bitbucket's would only add faults that are none.
+	if mappingGet(m, KindGitHub) != nil {
+		return nil, teamErrorf("github: GitHub repositories need %s=%s and are listed in the file %s names",
+			EnvMode, ModeGitHub, EnvReposConfig)
+	}
 	var e blockErrors
-	tb := &teamBlock{language: DefaultLang, reasoningEffort: DefaultReasoningEffort, forgeKind: forgeKind(m)}
-	e.checkKeys(m, "", "slug", "projects", "exclude_repos", KindBitbucket, KindGitHub, "webhook_secret_env",
+	tb := &teamBlock{language: DefaultLang, reasoningEffort: DefaultReasoningEffort}
+	e.checkKeys(m, "", "slug", "projects", "exclude_repos", KindBitbucket, "webhook_secret_env",
 		"model", "api_key_env", "reasoning_effort", "language", "security_scan")
 
 	if slug, ok := e.scalar(m, "", "slug", true); ok {
@@ -600,10 +606,7 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 		tb.slug = slug
 	}
 
-	// Without one forge there are no rules to read the names by.
-	if tb.forgeKind != "" {
-		tb.projects = e.projects(m, Forge{Kind: tb.forgeKind})
-	}
+	tb.projects = e.projects(m)
 	tb.excludeRepos = e.stringList(m, "", "exclude_repos")
 	for i, glob := range tb.excludeRepos {
 		if _, err := path.Match(glob, ""); err != nil {
@@ -611,17 +614,11 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 		}
 	}
 
-	if tb.forgeKind == "" {
-		e.add("bitbucket, github", "Value error, exactly one of the two is required")
-	} else if fb := e.mapping(m, tb.forgeKind); fb != nil {
-		if tb.forgeKind == KindBitbucket {
-			e.checkKeys(fb, tb.forgeKind, "url", "token_env", "username")
-			tb.bitbucketURL = e.nonEmpty(fb, tb.forgeKind, "url")
-		} else {
-			e.checkKeys(fb, tb.forgeKind, "token_env", "username")
-		}
-		tb.tokenEnv = e.nonEmpty(fb, tb.forgeKind, "token_env")
-		tb.username = e.nonEmpty(fb, tb.forgeKind, "username")
+	if fb := e.mapping(m, KindBitbucket); fb != nil {
+		e.checkKeys(fb, KindBitbucket, "url", "token_env", "username")
+		tb.bitbucketURL = e.nonEmpty(fb, KindBitbucket, "url")
+		tb.tokenEnv = e.nonEmpty(fb, KindBitbucket, "token_env")
+		tb.username = e.nonEmpty(fb, KindBitbucket, "username")
 	}
 	tb.webhookSecretEnv = e.nonEmpty(m, "", "webhook_secret_env")
 	tb.model = e.nonEmpty(m, "", "model")
@@ -629,7 +626,7 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 		tb.apiKeyEnv = e.nonEmpty(m, "", "api_key_env")
 	}
 	if mappingGet(m, "reasoning_effort") != nil {
-		tb.reasoningEffort = strings.ToLower(e.nonEmpty(m, "", "reasoning_effort"))
+		tb.reasoningEffort = parseEffort(e.nonEmpty(m, "", "reasoning_effort"))
 	}
 
 	if v, ok := e.scalar(m, "", "language", false); ok {
@@ -655,9 +652,8 @@ func parseBlock(m *yaml.Node) (*teamBlock, error) {
 // projects parses the optional projects list. Without the key the team has
 // no projects of its own and holds only what it claims through POST
 // /onboard; an empty list is refused, since it reads as a mistake rather
-// than as "claims only". Keys and repos are checked by fg's rules.
-func (b *blockErrors) projects(m *yaml.Node, fg Forge) []ProjectScope {
-	projectFormat, repoFormat := fg.NameFormats()
+// than as "claims only".
+func (b *blockErrors) projects(m *yaml.Node) []ProjectScope {
 	pn := mappingGet(m, "projects")
 	if pn == nil {
 		return nil
@@ -679,19 +675,16 @@ func (b *blockErrors) projects(m *yaml.Node, fg Forge) []ProjectScope {
 		}
 		b.checkKeys(item, path, "key", "repos")
 		scope := ProjectScope{Key: b.nonEmpty(item, path, "key")}
-		if scope.Key != "" && !fg.ValidProject(scope.Key) {
-			b.add(path+".key", "Value error, "+projectFormat)
-		}
-		if !fg.WholeProjects() && mappingGet(item, "repos") == nil {
-			b.add(path+".repos", "Field required, repositories are named one by one on GitHub")
+		if scope.Key != "" && !ValidProjectKey(scope.Key) {
+			b.add(path+".key", "Value error, "+ProjectKeyFormat)
 		}
 		if repos := b.stringList(item, path, "repos"); repos != nil {
 			if len(repos) == 0 {
 				b.add(path+".repos", "Value error, repos must list at least one slug when present")
 			}
 			for j, r := range repos {
-				if !fg.ValidRepo(r) {
-					b.add(fmt.Sprintf("%s.repos.%d", path, j), "Value error, "+repoFormat)
+				if !ValidRepoSlug(r) {
+					b.add(fmt.Sprintf("%s.repos.%d", path, j), "Value error, "+RepoSlugFormat)
 				}
 			}
 			scope.Repos = repos
@@ -753,6 +746,17 @@ func secretFromEnv(field, variable string, lookup func(string) (string, bool)) (
 	return value, nil
 }
 
+// parseEffort is a reasoning level as the model profiles spell them.
+func parseEffort(v string) string { return strings.ToLower(v) }
+
+// checkModel checks the profile and the level against llmwire's registry, no
+// network. Whether the model is routed through the gateway is the
+// environment's, read when the client is built (llm.New).
+func checkModel(model, effort string) error {
+	_, err := llm.CheckProfile(llmwire.Default(), model, effort)
+	return err
+}
+
 // ResolveTeam turns one raw block into a Team with its secrets read. Any
 // fault is a TeamError; the caller disables the team and goes on. Without
 // modelKeys the variable of api_key_env is not looked up and APIKey stays "".
@@ -761,13 +765,11 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool), modelKeys
 	if err != nil {
 		return nil, err
 	}
-	base := githubURL
-	if tb.forgeKind == KindBitbucket {
-		if base, err = baseURL(tb.bitbucketURL); err != nil {
-			return nil, err
-		}
+	base, err := baseURL(tb.bitbucketURL)
+	if err != nil {
+		return nil, err
 	}
-	token, err := secretFromEnv(tb.forgeKind+".token_env", tb.tokenEnv, lookup)
+	token, err := secretFromEnv("bitbucket.token_env", tb.tokenEnv, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -775,10 +777,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool), modelKeys
 	if err != nil {
 		return nil, err
 	}
-	// The profile and the level are checked against llmwire's registry, no
-	// network. Whether the model is routed through the gateway is the
-	// environment's, read when the client is built (llm.New).
-	if _, err := llm.CheckProfile(llmwire.Default(), tb.model, tb.reasoningEffort); err != nil {
+	if err := checkModel(tb.model, tb.reasoningEffort); err != nil {
 		return nil, teamErrorf("model: %v", err)
 	}
 	var apiKey string
@@ -795,7 +794,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool), modelKeys
 		Slug:            tb.slug,
 		Projects:        tb.projects,
 		ExcludeRepos:    exclude,
-		Forge:           Forge{Kind: tb.forgeKind, BaseURL: base, Token: token, Username: tb.username},
+		Forge:           Forge{Kind: KindBitbucket, BaseURL: base, Token: token, Username: tb.username},
 		WebhookSecret:   webhookSecret,
 		Model:           tb.model,
 		APIKey:          apiKey,

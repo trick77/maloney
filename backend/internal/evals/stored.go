@@ -71,7 +71,19 @@ func arrange(runs []StoredRun) {
 	}
 }
 
-// loadRun reads a result file named <date>-<model>-<effort>[-<number>].json.
+// fileSafe is a model's or an effort's name in a file's: every character but
+// ASCII letters, digits, ".", "_" and "-" is a "-".
+func fileSafe(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' {
+			return r
+		}
+		return '-'
+	}, name)
+}
+
+// loadRun reads a result file named <date>-<model>-<effort>[-<number>].json,
+// the two names as fileSafe has them.
 // The model's own name holds dashes and digits, so the report says where the
 // number starts.
 func loadRun(name string, raw []byte) (StoredRun, error) {
@@ -84,9 +96,10 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 		return StoredRun{}, err
 	}
 	run := StoredRun{Report: report, Number: 1, RepeatsUnknown: s.Totals.Repeats == nil}
-	day, rest, ok := strings.Cut(strings.TrimSuffix(name, ".json"), "-"+run.Model+"-"+run.Effort)
+	of := "-" + fileSafe(run.Model) + "-" + fileSafe(run.Effort)
+	day, rest, ok := strings.Cut(strings.TrimSuffix(name, ".json"), of)
 	if !ok {
-		return StoredRun{}, fmt.Errorf("the name lacks the report's model and effort, %s-%s", run.Model, run.Effort)
+		return StoredRun{}, fmt.Errorf("the name lacks the report's model and effort, %s", of[1:])
 	}
 	if run.Date, err = time.Parse(time.DateOnly, day); err != nil {
 		return StoredRun{}, err

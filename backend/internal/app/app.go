@@ -310,6 +310,13 @@ func checkClaims(ctx context.Context, claims *store.Claims, teams []*config.Team
 		" (remove the claim with POST /onboard remove, or the scope from teams.yaml)"}
 }
 
+// ModelClient is the client the team's scans ask, and `maloney evals`: the
+// team's model, effort and key, lookup the environment llmwire reads.
+func ModelClient(t *config.Team, lookup func(string) (string, bool), log *slog.Logger) (*llm.Client, error) {
+	return llm.New(llm.Options{Model: t.Model, ReasoningEffort: t.ReasoningEffort, APIKey: t.APIKey,
+		Env: lookup, Logger: log.With("team", t.Slug)})
+}
+
 // buildModels builds every enabled team's model client. A team whose client
 // cannot be built (a model the gateway does not serve, no key) is disabled
 // with the reason, logged as teams.yaml faults are; the error names
@@ -323,8 +330,7 @@ func buildModels(cfg *config.Config, lookup func(string) (string, bool), log *sl
 	}
 	models := map[string]*llm.Client{}
 	for _, t := range cfg.Teams {
-		c, err := llm.New(llm.Options{Model: t.Model, ReasoningEffort: t.ReasoningEffort, APIKey: t.APIKey,
-			Env: lookup, Logger: log.With("team", t.Slug)})
+		c, err := ModelClient(t, lookup, log)
 		if err != nil {
 			reason := "model: " + err.Error()
 			served.Disabled[t.Slug] = reason

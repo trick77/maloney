@@ -60,6 +60,19 @@ func (r Report) JSON() ([]byte, error) {
 	return append(blob, '\n'), err
 }
 
+// Answered reports whether any scan gave a usable answer: without one, a wrong
+// key or no gateway, the report has no figure.
+func (r Report) Answered() bool {
+	for _, c := range r.Cases {
+		for _, ch := range c.Chunks {
+			if slices.ContainsFunc(ch.Samples, Sample.answered) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Exit names on stderr what went wrong and is the command's exit code: 1 when
 // production would have got a case wrong, 2 when a call never answered.
 func (r Report) Exit(stderr io.Writer) int {

@@ -118,7 +118,7 @@ type Scan struct {
 type Config struct {
 	Addr     string
 	LogLevel string
-	// DataDir holds the SQLite file and the clones.
+	// DataDir holds the SQLite file, the clones and the instance's eval runs.
 	DataDir   string
 	TeamsPath string
 	// GitCAFile is a PEM bundle git trusts for https remotes in place of its
@@ -156,6 +156,9 @@ type Config struct {
 // DBPath is the SQLite file inside the data dir.
 func (c *Config) DBPath() string { return filepath.Join(c.DataDir, DBFile) }
 
+// EvalsPath is the directory of the eval runs made on this instance.
+func (c *Config) EvalsPath() string { return filepath.Join(c.DataDir, "evals") }
+
 // OIDCEnabled reports whether the login offers an OIDC provider beside the
 // admin token.
 func (c *Config) OIDCEnabled() bool { return c.OIDCIssuer != "" }
@@ -184,16 +187,16 @@ var usdRE = regexp.MustCompile(`^([0-9]+)(?:\.([0-9]{1,9}))?$`)
 // would turn 0.1 into a sliver less.
 func dollars(r *kitenv.Reader, name, def string) int64 {
 	v := r.String(name, def)
-	n, ok := parseNanoUSD(v)
+	n, ok := ParseNanoUSD(v)
 	if !ok {
 		r.Fail("%s: must be a positive amount in US dollars with at most 9 decimals, such as 3 or 2.50, got %q", name, v)
 	}
 	return n
 }
 
-// parseNanoUSD is s, a decimal dollar amount (usdRE), in nano USD; false
+// ParseNanoUSD is s, a decimal dollar amount (usdRE), in nano USD; false
 // for zero, a malformed amount or one past int64.
-func parseNanoUSD(s string) (int64, bool) {
+func ParseNanoUSD(s string) (int64, bool) {
 	m := usdRE.FindStringSubmatch(s)
 	if m == nil {
 		return 0, false

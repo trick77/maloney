@@ -25,7 +25,11 @@
 #  - The output can be pasted anywhere: it names no team, host, key or path. A
 #    configuration fault or a disabled team is told by its kind alone, the
 #    service's log has the detail.
-#  - Exit code 1 is a stored result with wrong answers, 2 a failure.
+#  - A run is kept when at least 90% of its scans were answered, 135 of 150. The
+#    Evals tab says how many were when some are missing.
+#  - Exit code 1 is a stored result with wrong answers. 2 is a call without an
+#    answer, the result still stored if enough scans had one, or a failure
+#    without a result; the last line says which.
 services:
   maloney:
     image: ghcr.io/trick77/maloney:latest

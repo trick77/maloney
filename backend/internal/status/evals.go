@@ -60,9 +60,10 @@ type originRow struct {
 type runRow struct {
 	Href, Date, Number      string
 	Origin, JSON, File      string
-	Current                 bool
+	Current, Incomplete     bool
 	Model, Effort           string
 	Kind, Answers, Cases    string
+	Unanswered              string
 	Tested                  testedView
 	Caught, Critical, Judge ratio
 	False                   cell
@@ -226,6 +227,13 @@ func modelsOf(runs []evals.StoredRun) []string {
 func originNote(rec evals.Recorded, shown evals.StoredRun, ref evalsRef) []span {
 	shipped, local := evals.ByOrigin(rec.Runs)
 	other := !shown.SameState(ref.corpus, ref.prompts)
+	if !shown.Local && len(local) > 0 && !slices.ContainsFunc(local, func(r evals.StoredRun) bool { return r.Complete() }) {
+		s := "No complete run on this instance yet: the run shown below ships with the release"
+		if other {
+			s += " and " + otherState(shown, ref) + ", so its figures are not those of this release"
+		}
+		return []span{plain("%s.", s)}
+	}
 	if len(local) > 0 {
 		if !other {
 			return nil
@@ -397,6 +405,7 @@ func newRunRow(r evals.StoredRun, shown money, ref evalsRef) runRow {
 	t, spent := r.Totals, r.Spent()
 	row := runRow{Date: runDay(r), Number: "Run " + strconv.Itoa(r.Number), Model: r.Model, Effort: r.Effort,
 		Origin: originOf(r), JSON: runFileHref(r.ID), File: r.File,
+		Incomplete: !r.Complete(), Unanswered: r.Unanswered(),
 		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases), Tested: tested(r, ref),
 		Caught: ratioOf(t.Caught, t.Seeded), Critical: ratioOf(t.CriticalCaught, t.CriticalExpected), Judge: ratioOf(t.AloneAgree, t.Alone),
 		False: cell{Text: strconv.Itoa(t.CriticalFalse)}, Calls: dash, Tokens: dash, Time: minutes(r.Seconds),
@@ -454,6 +463,9 @@ func newEvalRun(r evals.StoredRun, shown money, ref evalsRef, latest bool) evalR
 	if latest {
 		v.Pills = append(v.Pills, cell{Text: "Latest", Class: "run"})
 	}
+	if !r.Complete() {
+		v.Pills = append(v.Pills, cell{Text: "Incomplete", Class: "warn"})
+	}
 	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"}, cell{Text: originOf(r), Class: "own"})
 
 	kind := []span{plain("Standard run, ")}
@@ -463,6 +475,9 @@ func newEvalRun(r evals.StoredRun, shown money, ref evalsRef, latest bool) evalR
 		per = " per case and position"
 	}
 	v.Facts = append(v.Facts, append(kind, strong("%d", r.Samples), plain(" %s%s", plural(r.Samples, "answer", "answers"), per)))
+	if s := r.Unanswered(); s != "" {
+		v.Facts = append(v.Facts, []span{plain("%s", s)})
+	}
 	if r.Pad != nil {
 		filler := []span{plain("Among code of "), {Text: r.Pad.Dir, Class: classCode}}
 		if r.Pad.Commit == "" {
@@ -523,9 +538,13 @@ func resultTiles(r evals.StoredRun, shown money, l evals.Losses) []tile {
 		v.Value, v.Of, v.Meter, v.Tone, v.Note = s.N, " "+s.Of, s.Width, s.Tone, percent(n, of)
 		return v
 	}
-	caught := rate("Seeded flaws caught", "seeded flaws the scan reported, over all answers", t.Caught, t.Seeded, "no flaw in its cases")
+	noFlaw, noCritical := "no flaw in its cases", "no critical flaw in its cases"
+	if answered, of := r.Scans(); answered == 0 && of > 0 {
+		noFlaw, noCritical = "no scan answered", "no scan answered"
+	}
+	caught := rate("Seeded flaws caught", "seeded flaws the scan reported, over all answers", t.Caught, t.Seeded, noFlaw)
 	critical := rate("Critical rated critical", "flaws the corpus calls critical that were caught and rated critical",
-		t.CriticalCaught, t.CriticalExpected, "no critical flaw in its cases")
+		t.CriticalCaught, t.CriticalExpected, noCritical)
 
 	// The cases' rows name an extra finding by its verdict first.
 	falseByCategory, extraFalse, extraOpen := map[string]int{}, 0, 0

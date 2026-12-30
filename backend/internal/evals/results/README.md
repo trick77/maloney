@@ -28,7 +28,8 @@ In a file's name every character of model and effort but ASCII letters, digits, 
 ## A run made on an instance
 
 `maloney evals -team <slug>` (`compose.yaml`) runs the same corpus with a deployed instance's model and keeps the result
-there, beside the ones shipped from here. To bring it in:
+there, beside the ones shipped from here. It keeps a run only when at least 90% of its scans answered
+(`MinAnsweredShare`), 135 of 150. To bring it in:
 
 1. On the instance's Evals tab take the run's "JSON" link. The file names model and effort, no team, host or key.
 2. Put it here as it is named. The number counts the runs that instance knows: if the name is taken here, take the
@@ -65,8 +66,9 @@ alone still runs once per case. The JSON has every answer in `Samples` and per e
 - `UnionOfTwo`, from two answers on: over every pair of the chunk's answers, the pairs where either one caught it. What
   scanning each chunk twice would catch, without a call more.
 
-An answer that never came is in no rate and is no miss: the run names it and never exits 0. The totals sum the rates over
-cases and positions. The false criticals are printed per answer.
+An answer that never came is in no rate and is no miss: the run names it and never exits 0. The Evals tab says "148 of 150
+scans answered" beside such a run's rates; one under 90% is marked "Incomplete" there and is never the run shown unasked.
+`cmd/evals` writes its JSON all the same: do not commit such a run. The totals sum the rates over cases and positions. The false criticals are printed per answer.
 
 A padded chunk's findings can take several judge runs. When one fails that held filler findings alone, the answer still
 counts; `FillerUnjudged` has how many filler findings got no verdict, and the run does not exit 0.

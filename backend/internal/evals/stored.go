@@ -79,15 +79,18 @@ func (r StoredRun) SameState(corpus, prompts string) bool {
 }
 
 // Newest is the index of the run that says most about this instance and
-// release, runs newest first: made here with the release's corpus and prompts,
-// else shipped with them, else the newest.
+// release, runs newest first and Complete ones alone: made here with the
+// release's corpus and prompts, else shipped with them, else the newest. -1 for
+// none; the shipped runs have one.
 func Newest(runs []StoredRun, corpus, prompts string) int {
 	for _, local := range []bool{true, false} {
-		if i := slices.IndexFunc(runs, func(r StoredRun) bool { return r.Local == local && r.SameState(corpus, prompts) }); i >= 0 {
+		if i := slices.IndexFunc(runs, func(r StoredRun) bool {
+			return r.Local == local && r.SameState(corpus, prompts) && r.Complete()
+		}); i >= 0 {
 			return i
 		}
 	}
-	return 0
+	return slices.IndexFunc(runs, func(r StoredRun) bool { return r.Complete() })
 }
 
 // ByOrigin splits runs into the shipped ones and those made on this instance,

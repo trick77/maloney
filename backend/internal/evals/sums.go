@@ -82,28 +82,67 @@ func (r Report) ByKind(cases []Case) []KindShare {
 func (c CaseResult) Tally() Totals { return Report{Cases: []CaseResult{c}}.tally() }
 
 // Deviates reports whether an answer differs from the case, or the judge alone
-// does on one of its claims.
+// is not right on one of its claims.
 func (c CaseResult) Deviates() bool {
-	return len(c.Events()) > 0 || slices.ContainsFunc(c.Alone, func(j Judged) bool { return !j.Agrees() || j.Unanswered() })
+	return len(c.Events()) > 0 || slices.ContainsFunc(c.Alone, func(j Judged) bool { return !j.Agrees() })
 }
 
-// Unanswered reports a claim the judge gave no verdict on.
-func (j Judged) Unanswered() bool { return !j.Judged || j.undecided() }
+// ClaimEnd is how the judge alone ended on a claim, exactly one of these.
+type ClaimEnd int
 
-// AloneWrong is how many of the claims put to the judge alone it answered
-// wrong, and how many not at all.
-func (r Report) AloneWrong() (wrong, unanswered int) {
+const (
+	// ClaimRight is a verdict as the case has it.
+	ClaimRight ClaimEnd = iota
+	// ClaimLeftOpen has no verdict and is right all the same: a claim left open
+	// is not critical, and the case says so.
+	ClaimLeftOpen
+	// ClaimWrong is another verdict than the case's.
+	ClaimWrong
+	// ClaimUnanswered has no verdict and is not right.
+	ClaimUnanswered
+)
+
+// End is how the judge alone ended on the claim: the first two where Agrees.
+func (j Judged) End() ClaimEnd {
+	open := !j.Judged || j.undecided()
+	switch {
+	case j.Agrees() && open:
+		return ClaimLeftOpen
+	case j.Agrees():
+		return ClaimRight
+	case open:
+		return ClaimUnanswered
+	}
+	return ClaimWrong
+}
+
+// Claims are a run's claims put to the judge alone: Right, Wrong and
+// Unanswered add up to Totals.Alone, Right is Totals.AloneAgree.
+type Claims struct {
+	Right, Wrong, Unanswered int
+	// LeftOpen is the part of Right that ended as ClaimLeftOpen.
+	LeftOpen int
+}
+
+// Claims counts the run's claims by their End.
+func (r Report) Claims() Claims {
+	var out Claims
 	for _, c := range r.Cases {
 		for _, j := range c.Alone {
-			switch {
-			case j.Unanswered():
-				unanswered++
-			case !j.Agrees():
-				wrong++
+			switch j.End() {
+			case ClaimRight:
+				out.Right++
+			case ClaimLeftOpen:
+				out.Right++
+				out.LeftOpen++
+			case ClaimWrong:
+				out.Wrong++
+			case ClaimUnanswered:
+				out.Unanswered++
 			}
 		}
 	}
-	return wrong, unanswered
+	return out
 }
 
 // AsExpected is how often the case ended as the corpus has it, over the

@@ -2,7 +2,6 @@ package evals
 
 import (
 	"cmp"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -43,17 +42,14 @@ func TestStoredRuns(t *testing.T) {
 		if r.Model == "" || r.Effort == "" || r.Samples < 1 || r.Seconds <= 0 || r.Totals.Cases != len(r.Cases) {
 			t.Errorf("%s run %d: %s %s, %d samples, %.0f s, %d cases", name, r.Number, r.Model, r.Effort, r.Samples, r.Seconds, len(r.Cases))
 		}
-		got, want := r.tally(), r.Totals
-		if got.Seeded != want.Seeded || got.Caught != want.Caught || got.CriticalExpected != want.CriticalExpected ||
-			got.CriticalCaught != want.CriticalCaught || got.CriticalFalse != want.CriticalFalse || got.Extra != want.Extra ||
-			got.CategoryMisses != want.CategoryMisses || got.Repeats != want.Repeats || got.Controls != want.Controls || got.Unjudged != want.Unjudged || got.Alone != want.Alone || got.AloneAgree != want.AloneAgree || !maps.Equal(got.Dropped, want.Dropped) {
-			t.Errorf("%s run %d: the cases add up to %+v, recorded %+v", name, r.Number, got, want)
+		if err := r.consistent(); err != nil {
+			t.Errorf("%s run %d: %v: %+v, recorded %+v", name, r.Number, err, r.tally(), r.Totals)
 		}
 		if r.RepeatsUnknown != (name == "2026-12-14") {
 			t.Errorf("%s run %d: repeats unknown: %v", name, r.Number, r.RepeatsUnknown)
 		}
-		if want.Seeded == 0 || want.Alone == 0 {
-			t.Errorf("%s run %d: totals %+v", name, r.Number, want)
+		if r.Totals.Seeded == 0 || r.Totals.Alone == 0 {
+			t.Errorf("%s run %d: totals %+v", name, r.Number, r.Totals)
 		}
 	}
 }

@@ -223,23 +223,34 @@ func modelsOf(runs []evals.StoredRun) []string {
 	return out
 }
 
-// originNote says that the figures are not this instance's, or that the shown
-// run's are not this release's; nil when they are both.
+// originNote says that the instance has no complete run of this release's state
+// and a shipped one is shown, or that the shown run is not of that state; nil
+// when neither holds.
 func originNote(rec evals.Recorded, shown evals.StoredRun, ref evalsRef) []span {
 	shipped, local := evals.ByOrigin(rec.Runs)
 	other := !shown.SameState(ref.corpus, ref.prompts)
-	if !shown.Local && len(local) > 0 && !slices.ContainsFunc(local, func(r evals.StoredRun) bool { return r.Complete() }) {
+	complete := func(r evals.StoredRun) bool { return r.Complete() }
+	current := func(r evals.StoredRun) bool { return r.Complete() && r.SameState(ref.corpus, ref.prompts) }
+	switch {
+	case shown.Local || slices.ContainsFunc(local, current):
+		if !other {
+			return nil
+		}
+		return []span{plain("The run shown below %s: its figures are not those of this release.", otherState(shown, ref))}
+	case slices.ContainsFunc(local, complete):
+		// "On record": a run without fingerprints may have had them.
+		out := []span{plain("No complete run on this instance has this release's corpus and prompts on record yet: " +
+			"the run shown below ships with the release, made with "), {Text: shown.Model, Class: classCode}}
+		if other {
+			return append(out, plain(", and %s, so its figures are not those of this release.", otherState(shown, ref)))
+		}
+		return append(out, plain("."))
+	case len(local) > 0:
 		s := "No complete run on this instance yet: the run shown below ships with the release"
 		if other {
 			s += " and " + otherState(shown, ref) + ", so its figures are not those of this release"
 		}
 		return []span{plain("%s.", s)}
-	}
-	if len(local) > 0 {
-		if !other {
-			return nil
-		}
-		return []span{plain("The run shown below %s: its figures are not those of this release.", otherState(shown, ref))}
 	}
 	out := []span{plain("No run on this instance yet")}
 	switch {

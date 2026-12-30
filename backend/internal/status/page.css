@@ -197,6 +197,31 @@ svg.cols, svg.y { display: block; width: 100%; height: 140px; overflow: visible;
 .flaw pre { padding: 8px 10px; border: 1px solid var(--soft); border-radius: 6px; background: var(--bg); font: 12px/1.55 var(--mono); white-space: pre-wrap; }
 .cut { margin-top: 10px; }
 
+/* Evals: green as the corpus has it but for a few, ochre with more off. */
+.fine .meter rect { fill: var(--ok); }
+.part .meter rect { fill: var(--warn); }
+.dev { color: var(--warn); }
+.devbad, .runs .bad { color: var(--bad-text); }
+.sect { margin-top: 56px; padding-top: 36px; border-top: 1px solid var(--border); }
+.runs td.num, .runs td .code { white-space: nowrap; }
+.runs .pill { margin-top: 5px; }
+.runs th .name { text-decoration: underline 1px var(--line); }
+.runs th .name:hover { text-decoration-color: currentColor; }
+.runs .sum { color: var(--ink); font-weight: 500; }
+.t .sel > * { background: rgba(106,163,216,.08); }
+.t .sel > th { box-shadow: inset 2px 0 0 var(--own); }
+.evals .grp th b { font-family: var(--sans); color: var(--ink); }
+.evals td > div + div { margin-top: 8px; }
+.flaw summary .code { color: var(--text); font-size: 12.5px; }
+.flaw .desc { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.did { font-size: 13px; }
+.did li { padding: 1px 0; }
+.src { padding: 8px 0; border: 1px solid var(--soft); border-radius: 6px; background: var(--bg); font: 12px/1.6 var(--mono); }
+.src li { display: grid; grid-template-columns: 3.2em minmax(0, 1fr); padding-right: 10px; white-space: pre-wrap; }
+.src .n { padding-right: 10px; color: var(--sand-dim); text-align: right; user-select: none; }
+.src .hit { background: rgba(217,83,79,.13); box-shadow: inset 2px 0 0 var(--bad); }
+.src .hit .n { color: var(--bad-text); }
+
 /* The pages beside the tabs */
 .msg h1 { padding-top: 32px; margin-bottom: 12px; }
 .msg > p { max-width: 56ch; color: var(--muted); }
@@ -244,6 +269,22 @@ svg.cols, svg.y { display: block; width: 100%; height: 140px; overflow: visible;
   .flaws th:nth-child(2) { width: 16%; }
   .flaws th:nth-child(4) { width: 8%; }
   .flaws th:nth-child(5) { width: 17%; }
+  .evals th:nth-child(1) { width: 34%; }
+  .evals th:nth-child(2) { width: 22%; }
+  .evals th:nth-child(3), .evals th:nth-child(4) { width: 14%; }
+  .evals th:nth-child(5) { width: 16%; }
+  .runkinds .of { min-width: 10.5em; }
+  .runs { min-width: 1228px; }
+  .runs th:nth-child(n), .runs td { padding-left: 7px; padding-right: 7px; }
+  .runs th:nth-child(1) { width: 11.4%; padding-left: 22px; }
+  .runs th:nth-child(2) { width: 9%; }
+  .runs th:nth-child(3), .runs th:nth-child(4) { width: 11.8%; }
+  .runs th:nth-child(5), .runs th:nth-child(7) { width: 6.3%; }
+  .runs th:nth-child(6) { width: 5.3%; }
+  .runs th:nth-child(8), .runs th:nth-child(11) { width: 6.8%; }
+  .runs th:nth-child(9) { width: 3.9%; }
+  .runs th:nth-child(10) { width: 12.2%; }
+  .runs th:nth-child(12), .runs td:last-child { padding-right: 22px; }
 }
 
 @media (max-width: 960px) {
@@ -276,6 +317,9 @@ svg.cols, svg.y { display: block; width: 100%; height: 140px; overflow: visible;
   .t tbody:last-child tr:last-child { border-bottom: 0; }
   .t tbody th, .t td, .t th:first-child, .t td:first-child, .t td:last-child, .t .grp > * { padding: 0; border: 0; background: none; }
   .older summary { padding: 10px 16px; }
+  .t .sel { background: rgba(106,163,216,.08); box-shadow: inset 2px 0 0 var(--own); }
+  .t .sel > td, .t .sel > th { background: none; box-shadow: none; }
+  .runkinds .of { display: block; margin: 0; }
 
   .repos tr, .days tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
   .repos tr > th, .days tr > th { flex: 1 1 0; min-width: 0; }

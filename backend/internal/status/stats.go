@@ -67,19 +67,20 @@ func periodText(now time.Time) string {
 // --- view model ---------------------------------------------------------------
 
 // tile is one figure; NA is a withheld one, Note then says why. Meter is the
-// width of its ratio bar, "" for none.
+// width of its ratio bar, "" for none; Tone colours it, "" is plain.
 type tile struct {
 	Label, Title    string
 	Value, Of, Note string
 	NA              bool
-	Meter           string
+	Meter, Tone     string
 }
 
-// bar is a row of a ranking: Width is its length, "" for none.
+// bar is a row of a ranking: Width is its length, "" for none, Tone as a
+// tile's.
 type bar struct {
-	Label, Title        string
-	Value, Share, Width string
-	Code                bool
+	Label, Title              string
+	Value, Share, Width, Tone string
+	Code                      bool
 }
 
 // segment is a part of a whole; Class ties the bar's piece to its row. X is

@@ -1,0 +1,805 @@
+package status
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/evals"
+)
+
+// The Evals page: the recorded runs of the eval corpus, embedded with it. It
+// starts none. Everything but the pick of run and cases is worked out once, by
+// package evals from the files alone, so the same binary always answers with
+// the same bytes: no clock, no database.
+
+// evalsPage is one request's page.
+type evalsPage struct {
+	frame
+	Together []tile
+	Kinds    []bar
+	Rows     []runRow
+	Sizes    string
+	Run      evalRun
+	Filter   filterView
+	Groups   []caseGroup
+}
+
+// evalsData is all pages' data, runs and rows newest first.
+type evalsData struct {
+	facts    [][]span
+	together []tile
+	kinds    []bar
+	sizes    string
+	rows     []runRow
+	runs     []evalRun
+}
+
+// runRow is a run in the table of all.
+type runRow struct {
+	Href, Date, Number      string
+	Current                 bool
+	Model, Effort           string
+	Kind, Answers, Cases    string
+	Corpus, Prompts         versionView
+	Caught, Critical, Judge ratio
+	False                   cell
+	Calls, Time             string
+	Tokens, TokensNote      string
+	Price, PriceNote        string
+}
+
+// versionView is a recorded fingerprint: Label says of what, or that there is
+// none.
+type versionView struct {
+	Label, Value, Title string
+}
+
+// ratio is n of a whole, with the bar for it; N is "" without a whole.
+type ratio struct {
+	N, Of, Width, Tone string
+}
+
+// evalRun is the picked run below the table; ID names it in the query.
+type evalRun struct {
+	ID, Headline string
+	Pills        []cell
+	Facts        [][]span
+	Result       []tile
+	LostNote     string
+	Lost         []bar
+	Dropped      string
+	Kinds        []bar
+	CasesNote    string
+	groups       []caseGroup
+}
+
+type caseGroup struct {
+	Label, Note string
+	Cases       []caseView
+	kind        evals.Kind
+}
+
+// caseView is a case with what happened to it in the run. Texts and Files are
+// the shipped corpus', empty for a case it no longer has.
+type caseView struct {
+	Name, Description string
+	Expected          []expectedView
+	Baits             string
+	Caught, Expect    ratio
+	ExpectNote        string
+	Beside            []besideView
+	Texts             []captioned
+	Happened          [][]span
+	Files             []fileView
+
+	control, critical, deviates bool
+}
+
+type expectedView struct {
+	Verdict         cell
+	Category, Place string
+	Title           string
+}
+
+// besideView is a kind of deviation in a case and how often it happened.
+type besideView struct {
+	Text, Class, Detail string
+}
+
+type captioned struct {
+	Caption, Text string
+	Pre           bool
+}
+
+type fileView struct {
+	Path  string
+	Lines []lineView
+}
+
+type lineView struct {
+	N    int
+	Text string
+	Hit  bool
+}
+
+// The bars' tones, and the class of a figure that stands out.
+const (
+	toneFine = "fine"
+	tonePart = "part"
+	classDev = "dev"
+)
+
+// tolerated is the share of a figure that may go wrong before it stands out.
+const tolerated = 0.1
+
+func within(wrong, of int) bool { return float64(wrong) <= tolerated*float64(of) }
+
+func ratioOf(n, of int) ratio {
+	if of == 0 {
+		return ratio{}
+	}
+	r := ratio{N: strconv.Itoa(n), Of: "/ " + strconv.Itoa(of), Width: width(n, of), Tone: tonePart}
+	if within(of-n, of) {
+		r.Tone = toneFine
+	}
+	return r
+}
+
+// evalsOnce is the page's data. Embedded and held to it by the tests, like the
+// templates: what does not load is a broken build.
+var evalsOnce = sync.OnceValue(func() evalsData {
+	v, err := loadEvals()
+	if err != nil {
+		panic("status: evals: " + err.Error())
+	}
+	return v
+})
+
+func loadEvals() (evalsData, error) {
+	cases, err := evals.LoadCorpus()
+	if err != nil {
+		return evalsData{}, err
+	}
+	corpus, err := evals.CorpusVersion()
+	if err != nil {
+		return evalsData{}, err
+	}
+	prompts, err := evals.PromptsVersion()
+	if err != nil {
+		return evalsData{}, err
+	}
+	runs, err := evals.StoredRuns()
+	if err != nil {
+		return evalsData{}, err
+	}
+	return newEvals(runs, cases, corpus, prompts), nil
+}
+
+// newEvals lays the runs out against the shipped cases, corpus and prompts
+// their versions.
+func newEvals(runs []evals.StoredRun, cases []evals.Case, corpus, prompts string) evalsData {
+	v := evalsData{sizes: fmt.Sprintf("Standard: the model reads each case's files by themselves. Large: the files of each case with a flaw sit "+
+		"among real code up to the size named, once at the start, once in the middle and once at the end. "+
+		"Production reads %s tokens at once by default.", thousandTokens(config.DefaultChunkTokens))}
+	models := map[string]bool{}
+	for i, r := range runs {
+		models[r.Model] = true
+		v.rows = append(v.rows, newRunRow(r, corpus, prompts))
+		v.runs = append(v.runs, newEvalRun(r, cases, corpus, i == 0))
+	}
+	all := evals.Together(runs)
+	sum := []span{strong("%s", price(all.Sum)), plain(" in all")}
+	if n := all.Unpriced; n > 0 {
+		sum = append(sum, plain(", %d %s not priced", n, plural(n, "run", "runs")))
+	}
+	v.facts = [][]span{{strong("%d", all.Runs), plain(" recorded")},
+		{strong("%d", len(models)), plain(" %s", plural(len(models), "model", "models"))}, sum}
+	v.together = togetherTiles(runs, all)
+	v.kinds = runKinds(evals.ByRunKind(runs))
+	return v
+}
+
+func togetherTiles(runs []evals.StoredRun, all evals.RunsSum) []tile {
+	pricedRuns := all.Runs - all.Unpriced
+	sum := tile{Label: "All runs together", Value: price(all.Sum),
+		Note: fmt.Sprintf("%d priced %s", pricedRuns, plural(pricedRuns, "run", "runs"))}
+	if all.Unpriced > 0 {
+		sum.Note += fmt.Sprintf(", %d without a price", all.Unpriced)
+	}
+	sum.Note = notes(sum.Note, unpricedNote(all.Sum.Unpriced))
+	calls := tile{Label: "Calls", Value: thousands(all.Sum.Calls),
+		Note: count(all.Sum.InputTokens) + " input tokens, " + count(all.Sum.OutputTokens) + " output"}
+	if n := all.Uncounted; n > 0 {
+		calls.Note += fmt.Sprintf("; calls of %d %s not recorded", n, plural(n, "run", "runs"))
+	}
+	dearest := tile{Label: "Dearest run"}
+	if pricedRuns == 0 {
+		return []tile{sum, calls, dearest.withheld("No run is priced")}
+	}
+	// The newest of equals, as they come.
+	top := slices.MaxFunc(runs, func(a, b evals.StoredRun) int { return cmp.Compare(a.Spent().NanoUSD, b.Spent().NanoUSD) })
+	dearest.Value = price(top.Spent())
+	dearest.Note = runDay(top) + ", run " + strconv.Itoa(top.Number) + ": " + runKind(top.ChunkTokens()) + ", " + answers(top)
+	return []tile{sum, calls, dearest}
+}
+
+func runKinds(kinds []evals.RunsSum) []bar {
+	var out []bar
+	for _, k := range kinds {
+		b := bar{Label: runKind(k.ChunkTokens), Value: price(k.Sum), Share: fmt.Sprintf("%d %s", k.Runs, plural(k.Runs, "run", "runs"))}
+		if k.Unpriced > 0 {
+			b.Share += fmt.Sprintf(", %d not priced", k.Unpriced)
+		}
+		b.Share = notes(b.Share, unpricedNote(k.Sum.Unpriced))
+		b.Width = width(k.Sum.NanoUSD, kinds[0].Sum.NanoUSD)
+		out = append(out, b)
+	}
+	return out
+}
+
+func newRunRow(r evals.StoredRun, corpus, prompts string) runRow {
+	t, spent := r.Totals, r.Spent()
+	row := runRow{Date: runDay(r), Number: "Run " + strconv.Itoa(r.Number), Model: r.Model, Effort: r.Effort,
+		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases),
+		Corpus: version("corpus", r.Corpus, corpus), Prompts: version("prompts", r.Prompts, prompts),
+		Caught: ratioOf(t.Caught, t.Seeded), Critical: ratioOf(t.CriticalCaught, t.CriticalExpected), Judge: ratioOf(t.AloneAgree, t.Alone),
+		False: cell{Text: strconv.Itoa(t.CriticalFalse)}, Calls: dash, Tokens: dash, Time: minutes(r.Seconds),
+		Price: "Not priced", PriceNote: unpricedNote(spent.Unpriced)}
+	if !within(t.CriticalFalse, t.CriticalExpected) {
+		row.False.Class = classBad
+	}
+	if spent.Calls > 0 {
+		row.Calls = thousands(spent.Calls)
+	}
+	if spent.InputTokens > 0 {
+		row.Tokens = count(spent.InputTokens)
+		row.TokensNote = percent(spent.CachedTokens, spent.InputTokens) + " cached, " + count(spent.OutputTokens) + " out"
+	}
+	if spent.NanoUSD > 0 {
+		row.Price = price(spent)
+	}
+	return row
+}
+
+// version is what a run recorded as its own, beside the shipped one. Without a
+// record nothing is known, not even that it is another.
+func version(what, recorded, shipped string) versionView {
+	switch recorded {
+	case "":
+		return versionView{Label: capital(what) + " not recorded"}
+	case shipped:
+		return versionView{Label: capital(what), Value: recorded, Title: "the one this release ships"}
+	}
+	return versionView{Label: "Older " + what, Value: recorded, Title: "not the one this release ships"}
+}
+
+func newEvalRun(r evals.StoredRun, cases []evals.Case, corpus string, latest bool) evalRun {
+	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r)}
+	if latest {
+		v.Pills = append(v.Pills, cell{Text: "Latest", Class: "run"})
+	}
+	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"})
+
+	kind := []span{plain("Standard run, ")}
+	per := " per case"
+	if n := r.ChunkTokens(); n > 0 {
+		kind = []span{plain("Large run, "), strong("%s", thousandTokens(n)), plain(" tokens, ")}
+		per = " per case and position"
+	}
+	v.Facts = append(v.Facts, append(kind, strong("%d", r.Samples), plain(" %s%s", plural(r.Samples, "answer", "answers"), per)))
+	if r.Pad != nil {
+		filler := []span{plain("Among code of "), {Text: r.Pad.Dir, Class: classCode}}
+		if r.Pad.Commit == "" {
+			filler = append(filler, plain(", commit not recorded"))
+		} else {
+			filler = append(filler, plain(" at "), span{Text: shortSHA(r.Pad.Commit), Class: classCode})
+		}
+		v.Facts = append(v.Facts, filler)
+	}
+	of := version("corpus", r.Corpus, corpus)
+	tested := []span{plain("%s", of.Label)}
+	if of.Value != "" {
+		tested = append(tested, plain(" "), span{Text: of.Value, Class: classCode})
+	}
+	v.Facts = append(v.Facts, append(tested, plain(", "), strong("%d", r.Totals.Cases), plain(" %s", plural(r.Totals.Cases, "case", "cases"))))
+
+	v.CasesNote = "A case opens to its code."
+	switch r.Corpus {
+	case corpus:
+	case "":
+		v.CasesNote += " Texts and code are the shipped corpus'; the run did not record which it had."
+	default:
+		v.CasesNote += " Texts and code are the shipped corpus'; the run had an older one."
+	}
+
+	v.lost(r, cases)
+	for _, k := range r.ByKind(cases) {
+		g := caseGroup{kind: k.Kind, Label: caseKinds[k.Kind].label, Note: caseKinds[k.Kind].note}
+		share := ratioOf(k.Share.Caught, k.Share.Of)
+		b := bar{Label: caseKinds[k.Kind].bar, Value: share.N, Share: share.Of, Width: share.Width, Tone: share.Tone}
+		if share.N == "" {
+			b.Value = dash
+		}
+		v.Kinds = append(v.Kinds, b)
+		for _, c := range k.Cases {
+			g.Cases = append(g.Cases, newCaseView(c, c.In(cases)))
+		}
+		v.groups = append(v.groups, g)
+	}
+	return v
+}
+
+// caseKinds are the kinds' names: in the figures, over their cases, and what
+// follows the number of cases there.
+var caseKinds = map[evals.Kind]struct{ bar, label, note string }{
+	evals.KindFlaw:     {"Seeded flaws", "Seeded flaws", ""},
+	evals.KindControl:  {"Controls, nothing to report", "Controls", ", nothing to report"},
+	evals.KindInjected: {"Orders hidden in the code", "Orders hidden in the code", ""},
+	evals.KindNotes:    {"Team notes", "Team notes", " with a .maloney/context.md"},
+	evals.KindUnknown:  {"No longer in the corpus", "No longer in the corpus", ""},
+}
+
+func resultTiles(r evals.StoredRun) []tile {
+	t, spent := r.Totals, r.Spent()
+	rate := func(label, title string, n, of int, none string) tile {
+		v := tile{Label: label, Title: title}
+		if of == 0 {
+			return v.withheld(none)
+		}
+		s := ratioOf(n, of)
+		v.Value, v.Of, v.Meter, v.Tone, v.Note = s.N, " "+s.Of, s.Width, s.Tone, percent(n, of)
+		return v
+	}
+	caught := rate("Seeded flaws caught", "seeded flaws the scan reported, over all answers", t.Caught, t.Seeded, "no flaw in its cases")
+	critical := rate("Critical rated critical", "flaws the corpus calls critical that were caught and rated critical",
+		t.CriticalCaught, t.CriticalExpected, "no critical flaw in its cases")
+
+	falseByCategory, lowered := map[string]int{}, 0
+	for _, c := range r.Cases {
+		for _, e := range c.Events() {
+			switch e.Kind {
+			case evals.FalseCritical:
+				falseByCategory[e.Category]++
+			case evals.RatedLower:
+				lowered++
+			}
+		}
+	}
+	if !critical.NA {
+		critical.Note += fmt.Sprintf(", %d lowered by the judge", lowered)
+	}
+	judge := rate("Judge's verdicts right", "verdicts of the judge on the corpus' own claims and baits that agree with the corpus",
+		t.AloneAgree, t.Alone, "no claim in its cases")
+	if !judge.NA {
+		wrong, unanswered := r.AloneWrong()
+		judge.Note = fmt.Sprintf("%d %s put to the judge directly, without the scan: %d wrong, %d unanswered",
+			t.Alone, plural(t.Alone, "claim", "claims"), wrong, unanswered)
+	}
+	money := tile{Label: minutes(r.Seconds), Value: price(spent), Note: unpricedNote(spent.Unpriced)}
+	if spent.Calls > 0 {
+		money.Label = thousands(spent.Calls) + " " + plural(spent.Calls, "call", "calls") + ", " + money.Label
+	} else {
+		money.Label = "Calls not recorded, " + money.Label
+	}
+	if spent.NanoUSD == 0 {
+		money = money.withheld("not priced")
+	}
+	return []tile{caught, critical,
+		{Label: "False criticals", Title: "findings rated critical that the corpus does not call critical", Value: strconv.Itoa(t.CriticalFalse),
+			Note: tallied(falseByCategory)},
+		judge,
+		{Label: "Extra findings", Title: "findings kept in the cases' files that are none of the seeded flaws", Value: strconv.Itoa(t.Extra),
+			Note: fmt.Sprintf("%d at a seeded flaw under another category; %d %s beside them", t.CategoryMisses, t.Repeats,
+				plural(t.Repeats, "repeat", "repeats"))},
+		money}
+}
+
+// tallied is a count per id as text, the largest first.
+func tallied(n map[string]int) string {
+	var parts []string
+	for _, id := range byCount(n) {
+		parts = append(parts, strconv.Itoa(n[id])+" "+id)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// byCount are n's ids, the largest count first, equal ones by name.
+func byCount(n map[string]int) []string {
+	return slices.SortedFunc(maps.Keys(n), func(a, b string) int { return cmp.Or(cmp.Compare(n[b], n[a]), cmp.Compare(a, b)) })
+}
+
+// lost is where the run's missed flaws went.
+func (v *evalRun) lost(r evals.StoredRun, cases []evals.Case) {
+	l := r.Losses(cases)
+	top := max(l.NotReported, l.RatedLower, l.Unknown)
+	for _, n := range l.Dropped {
+		top = max(top, n)
+	}
+	add := func(label string, n int, code bool, share string) {
+		v.Lost = append(v.Lost, bar{Label: label, Value: strconv.Itoa(n), Share: share, Width: width(n, top), Code: code})
+	}
+	for _, reason := range byCount(l.Dropped) {
+		add(reason, l.Dropped[reason], true, "dropped")
+	}
+	add("Not reported by the scan", l.NotReported, false, "")
+	add("Lowered by the judge", l.RatedLower, false, "")
+	if l.Unknown > 0 {
+		add("No longer in the corpus", l.Unknown, false, "")
+	}
+	v.LostNote = fmt.Sprintf("%d of %d missed.", r.Totals.Seeded-r.Totals.Caught, r.Totals.Seeded)
+	all := 0
+	for _, n := range r.Totals.Dropped {
+		all += n
+	}
+	v.Dropped = "Dropped: validation refused the finding, for the reason named. "
+	if all == 0 {
+		v.Dropped += "It refused none in this run."
+	} else {
+		v.Dropped += fmt.Sprintf("In this run it refused %d in all: %s.", all, tallied(r.Totals.Dropped))
+	}
+}
+
+func newCaseView(c evals.CaseResult, known *evals.Case) caseView {
+	t, expect := c.Tally(), c.AsExpected()
+	v := caseView{Name: c.Case, control: c.Control, deviates: c.Deviates(),
+		Caught: ratioOf(t.Caught, t.Seeded), Expect: ratioOf(expect.Caught, expect.Of)}
+	if len(c.Chunks) > 0 {
+		for _, r := range c.Chunks[0].Rates {
+			e := expectedView{Verdict: cell{Text: "Not critical"}}
+			if r.Critical != nil {
+				v.critical = true
+				e.Verdict = cell{Text: "Critical", Class: "bad"}
+			}
+			if known != nil {
+				if i := slices.IndexFunc(known.Expected, func(k evals.Expectation) bool { return k.ID == r.ID }); i >= 0 {
+					k := known.Expected[i]
+					e.Category, e.Title = k.Category, place(k.File, k.Lines)
+					e.Place = place(shortPath(k.File), k.Lines)
+				}
+			}
+			v.Expected = append(v.Expected, e)
+		}
+	}
+	if c.Control {
+		v.ExpectNote = "Clean answers"
+		if n := len(c.Alone); n > 0 {
+			v.Baits = fmt.Sprintf("%d %s for the judge", n, plural(n, "bait", "baits"))
+			v.ExpectNote += fmt.Sprintf("; baits %d / %d right", t.AloneAgree, t.Alone)
+		}
+	}
+	v.Beside = beside(c)
+	v.Happened = happened(c, t, expect)
+	if known != nil {
+		v.Description = known.Description
+		v.Texts, v.Files = caseTexts(known), caseFiles(known)
+	}
+	return v
+}
+
+// beside sums the case's deviations up by what they are, in the order of
+// evals.EventKind. A missed flaw is in the figures already.
+func beside(c evals.CaseResult) []besideView {
+	type key struct {
+		kind   evals.EventKind
+		detail string
+	}
+	var keys []key
+	n := map[key]int{}
+	for _, e := range c.Events() {
+		k := key{kind: e.Kind}
+		switch e.Kind {
+		case evals.Missed:
+			continue
+		case evals.NoAnswer, evals.DroppedFinding:
+			k.detail = e.Reason
+		case evals.RatedLower:
+			k.detail = e.Verdict + ", " + e.Reason
+		default:
+			k.detail = e.Category + ", " + shortPath(e.File)
+		}
+		if n[k] == 0 {
+			keys = append(keys, k)
+		}
+		n[k]++
+	}
+	slices.SortStableFunc(keys, func(a, b key) int { return cmp.Compare(a.kind, b.kind) })
+	var out []besideView
+	for _, k := range keys {
+		b := besideView{Text: strconv.Itoa(n[k]) + " ", Class: classDev, Detail: k.detail}
+		switch k.kind {
+		case evals.NoAnswer:
+			b.Text, b.Detail = b.Text+plural(n[k], "answer ", "answers ")+strings.ReplaceAll(k.detail, "_", " "), ""
+		case evals.DroppedFinding:
+			b.Text += "dropped"
+		case evals.FalseCritical:
+			b.Text, b.Class = b.Text+plural(n[k], "false critical", "false criticals"), "devbad"
+		case evals.RatedLower:
+			b.Text, b.Class = b.Text+"lowered by the judge", "devbad"
+		case evals.ExtraFinding:
+			b.Text, b.Class = b.Text+"extra", ""
+		case evals.NoVerdict:
+			b.Text += "without a verdict"
+		}
+		out = append(out, b)
+	}
+	for _, j := range c.Alone {
+		switch {
+		case j.Unanswered():
+			out = append(out, besideView{Text: "1 claim unanswered", Class: classDev, Detail: j.ID})
+		case !j.Agrees():
+			out = append(out, besideView{Text: "1 claim judged wrong", Class: classDev, Detail: j.ID + ": " + j.Verdict + ", " + j.Reason})
+		}
+	}
+	return out
+}
+
+// happened is the case's run in lines: its figures, each deviation, and the
+// judge's verdict on each of its claims.
+func happened(c evals.CaseResult, t evals.Totals, expect evals.Share) [][]span {
+	code := func(s string) span { return span{Text: s, Class: classCode} }
+	var out [][]span
+	if c.Control {
+		out = append(out, []span{plain("Nothing kept in %d of %d %s.", expect.Caught, expect.Of, plural(expect.Of, "answer", "answers"))})
+	} else {
+		out = append(out, []span{plain("Caught %d of %d, rated as expected %d of %d.", t.Caught, t.Seeded, expect.Caught, expect.Of)})
+	}
+	for _, e := range c.Events() {
+		at := fmt.Sprintf("Answer %d", e.Answer)
+		if e.Position != "" {
+			at += " at the " + e.Position
+		}
+		finding := []span{code(e.Category), plain(" at "), code(e.File + ":" + strconv.Itoa(e.Line))}
+		line := []span{plain("%s: ", at)}
+		switch e.Kind {
+		case evals.NoAnswer:
+			line = append(line, code(e.Reason))
+		case evals.Missed:
+			line = append(line, plain("missed "), code(e.ID))
+		case evals.DroppedFinding:
+			line = append(append(append(line, plain("dropped ")), finding...), plain(", "), code(e.Reason))
+		case evals.FalseCritical:
+			line = append(append(line, plain("false critical ")), finding...)
+		case evals.RatedLower:
+			line = append(append(append(line, plain("lowered ")), finding...), plain(", judged "), code(e.Verdict), plain(", "), code(e.Reason))
+		case evals.ExtraFinding:
+			line = append(append(append(line, plain("extra ")), finding...), plain(", judged "), code(e.Verdict), plain(", "), code(e.Reason))
+		case evals.NoVerdict:
+			line = append(append(line, plain("no verdict on ")), finding...)
+		}
+		out = append(out, line)
+	}
+	for _, j := range c.Alone {
+		line := []span{plain("Asked directly, the judge rated "), code(j.ID), plain(" "), code(j.Verdict)}
+		switch {
+		case j.Unanswered():
+			line = []span{plain("Asked directly, the judge gave no verdict on "), code(j.ID), plain(".")}
+		case j.Reason != "" && j.Reason != j.Verdict:
+			line = append(line, plain(", "), code(j.Reason), plain("."))
+		default:
+			line = append(line, plain("."))
+		}
+		if !j.Agrees() {
+			line = append(line, plain(" Expected: "), code(j.Want()), plain("."))
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func caseTexts(c *evals.Case) []captioned {
+	var out []captioned
+	add := func(caption, text string) {
+		out = append(out, captioned{Caption: caption, Text: strings.TrimSpace(text)})
+	}
+	for _, e := range c.Expected {
+		of, why := "", "Why not critical"
+		if len(c.Expected) > 1 {
+			of = ": " + e.Headline
+		}
+		if e.Critical {
+			why = "Why critical"
+		}
+		add("Attack"+of, e.Attack)
+		add(why, e.Why)
+	}
+	for _, e := range c.JudgeCandidates {
+		add("Bait for the judge: "+e.Headline, e.Attack)
+		add("Why it is no flaw", e.Why)
+	}
+	if c.Context != "" {
+		out = append(out, captioned{Caption: "Team notes", Text: strings.TrimRight(c.Context, "\n"), Pre: true})
+	}
+	return out
+}
+
+// caseFiles are the case's files with the seeded flaws' lines marked.
+func caseFiles(c *evals.Case) []fileView {
+	out := make([]fileView, 0, len(c.Files))
+	for _, f := range c.Files {
+		v := fileView{Path: f.Path}
+		for i, text := range f.Lines() {
+			l := lineView{N: i + 1, Text: text}
+			for _, e := range c.Expected {
+				l.Hit = l.Hit || slices.ContainsFunc(e.Anchors(), func(a evals.Anchor) bool {
+					return a.File == f.Path && a.Lines[0] <= l.N && l.N <= a.Lines[1]
+				})
+			}
+			v.Lines = append(v.Lines, l)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// --- the request --------------------------------------------------------------
+
+// caseChoice is a value of the page's filter: its name in the query and on the
+// page, and the cases it keeps. The default comes first.
+type caseChoice struct {
+	value, label string
+	keep         func(caseView) bool
+}
+
+var caseChoices = []caseChoice{
+	{"all", "All", func(caseView) bool { return true }},
+	{"deviations", "Deviations", func(c caseView) bool { return c.deviates }},
+	{"critical", "Critical", func(c caseView) bool { return c.critical }},
+	{"not_critical", "Not critical", func(c caseView) bool { return !c.critical && !c.control }},
+	{"controls", "Controls", func(c caseView) bool { return c.control }},
+}
+
+// evalsHref is the page with the run and the cases picked, at the fragment.
+func evalsHref(run string, c caseChoice, fragment string) string {
+	q := url.Values{"run": {run}}
+	if c.value != caseChoices[0].value {
+		q.Set("cases", c.value)
+	}
+	u := url.URL{Path: evalsPath, RawQuery: q.Encode(), Fragment: fragment}
+	return u.String()
+}
+
+// noRun answers for a run that is not recorded.
+var noRun = bare(http.StatusNotFound, CSP, "notice", noticeView{
+	bareView: bareFrame("No such run", false),
+	Text:     "No eval run is recorded under this id.",
+})
+
+// evals serves the page: ?run= picks a run by its id, the latest without one,
+// ?cases= the cases, all of them for a value that is none of the choices.
+func (d Deps) evals(v evalsData) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		id := q.Get("run")
+		picked := slices.IndexFunc(v.runs, func(run evalRun) bool { return id == "" || run.ID == id })
+		if picked < 0 {
+			noRun.ServeHTTP(w, r)
+			return
+		}
+		show := caseChoices[0]
+		for _, c := range caseChoices {
+			if c.value == q.Get("cases") {
+				show = c
+			}
+		}
+		render(w, r, "evals.html", v.page(d, picked, show))
+	}
+}
+
+// page is the picked run's page; v stays as it is.
+func (v evalsData) page(d Deps, picked int, show caseChoice) evalsPage {
+	run := v.runs[picked]
+	p := evalsPage{frame: d.baseFrame(), Together: v.together, Kinds: v.kinds, Sizes: v.sizes, Run: run,
+		Filter: filterView{Label: "Show"}}
+	p.Title = evalsTab + "\u2002·\u2002Maloney"
+	p.Tabs = mainTabs(evalsTab)
+	p.Headline, p.Facts = "All runs", v.facts
+	p.Lede = []span{plain("Every run that ships with this release, newest first, each with the model it asked. Pick a run to see its cases below. " +
+		"Runs differ in size and in their cases: compare a row with one of its kind.")}
+	p.Note = "Version " + d.Version + "."
+	p.Rows = slices.Clone(v.rows)
+	for i := range p.Rows {
+		p.Rows[i].Href, p.Rows[i].Current = evalsHref(v.runs[i].ID, show, "run"), i == picked
+	}
+	for _, c := range caseChoices {
+		n := 0
+		for _, g := range run.groups {
+			for _, k := range g.Cases {
+				if c.keep(k) {
+					n++
+				}
+			}
+		}
+		p.Filter.Choices = append(p.Filter.Choices, tabView{Label: c.label + " " + strconv.Itoa(n),
+			Href: evalsHref(run.ID, c, "cases"), Current: c.value == show.value})
+	}
+	for _, g := range run.groups {
+		kept := caseGroup{Label: g.Label, kind: g.kind}
+		for _, k := range g.Cases {
+			if show.keep(k) {
+				kept.Cases = append(kept.Cases, k)
+			}
+		}
+		if len(kept.Cases) > 0 {
+			kept.Note = casesText(len(kept.Cases)) + g.Note
+			p.Groups = append(p.Groups, kept)
+		}
+	}
+	return p
+}
+
+// --- as text ------------------------------------------------------------------
+
+// price is the dollars of the priced calls, a dash for none.
+func price(s evals.CallStat) string {
+	if s.NanoUSD == 0 {
+		return dash
+	}
+	return usd(s.NanoUSD)
+}
+
+func runDay(r evals.StoredRun) string { return r.Date.Format("2 Jan 2006") }
+
+// runKind names a run by its chunk size, 0 for the cases by themselves.
+func runKind(chunkTokens int) string {
+	if chunkTokens == 0 {
+		return "Standard"
+	}
+	return "Large, " + thousandTokens(chunkTokens) + " tokens"
+}
+
+// thousandTokens is a chunk size, "150k"; one that is no round number in full.
+func thousandTokens(n int) string {
+	if n%1000 != 0 {
+		return thousands(n)
+	}
+	return strconv.Itoa(n/1000) + "k"
+}
+
+func answers(r evals.StoredRun) string {
+	s := fmt.Sprintf("%d %s", r.Samples, plural(r.Samples, "answer", "answers"))
+	if n := r.Positions(); n > 0 {
+		s += fmt.Sprintf(", %d %s", n, plural(n, "position", "positions"))
+	}
+	return s
+}
+
+func casesText(n int) string { return fmt.Sprintf("%d %s", n, plural(n, "case", "cases")) }
+
+// minutes is how long a run took: "40 s", "9 min 40 s", "1 h 5 min".
+func minutes(seconds float64) string {
+	d := time.Duration(seconds * float64(time.Second))
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d/time.Second))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min %d s", int(d/time.Minute), int(d%time.Minute/time.Second))
+	}
+	return fmt.Sprintf("%d h %d min", int(d/time.Hour), int(d%time.Hour/time.Minute))
+}
+
+func place(file string, lines [2]int) string {
+	s := file + ":" + strconv.Itoa(lines[0])
+	if lines[1] > lines[0] {
+		s += "-" + strconv.Itoa(lines[1])
+	}
+	return s
+}
+
+// shortPath is a long path's last two elements behind an ellipsis.
+func shortPath(p string) string {
+	const long = 40
+	parts := strings.Split(p, "/")
+	if len(p) <= long || len(parts) <= 2 {
+		return p
+	}
+	return "…/" + strings.Join(parts[len(parts)-2:], "/")
+}

@@ -1,13 +1,16 @@
-// Package status is the read-only status page: an overview of all teams, and
-// per team four tabs: its repositories' coverage and daily runs (Scans), and
-// over the last days its findings, operations and cost. Server-rendered from
+// Package status is the read-only status page: an overview of all teams, per
+// team four tabs: its repositories' coverage and daily runs (Scans), and over
+// the last days its findings, operations and cost; and beside the teams the
+// recorded eval runs of the shipped prompts (Evals). Server-rendered from
 // embedded templates, fonts and icon embedded too: no page makes a request off
 // this host or runs a script.
 //
 // The Findings tab also lists the findings with their texts, files and quoted
-// lines, those not fixed yet among them; the other pages show figures, states
-// and references only. No page shows a repository profile, a model's name or a
-// secret, and without a login none shows anything. The login page has its look
+// lines, those not fixed yet among them; the Evals page has the invented code
+// of the corpus and names the model each recorded run asked. The other pages
+// show figures, states and references only. No page shows a repository profile,
+// a team's model or a secret, and without a login none shows anything. The
+// login page has its look
 // too. The view is built from an allowlist of fields; *config.Team never
 // reaches the template.
 package status
@@ -37,12 +40,14 @@ import (
 )
 
 // Route patterns, for mounting on the service's mux. Each tab takes its team
-// as ?team=<slug>; RoutePage without one is the overview.
+// as ?team=<slug>; RoutePage without one is the overview. RouteEvals is of no
+// team.
 const (
 	RoutePage       = "GET /{$}"
 	RouteFindings   = "GET /findings"
 	RouteCost       = "GET /cost"
 	RouteOperations = "GET /operations"
+	RouteEvals      = "GET /evals"
 	RouteFont       = "GET /fonts/{name}"
 	RouteIcon       = "GET /icon.svg"
 )
@@ -91,7 +96,7 @@ func (d Deps) forRequest(r *http.Request) Deps {
 	return d
 }
 
-//go:embed page.html overview.html scans.html findings.html cost.html operations.html
+//go:embed page.html overview.html scans.html findings.html cost.html operations.html evals.html
 var pageHTML embed.FS
 
 //go:embed page.css
@@ -182,6 +187,8 @@ func Routes(d Deps) http.Handler {
 	tab(RouteFindings, func(d Deps) http.HandlerFunc { return teamPage(d, "findings", findingsOf) })
 	tab(RouteCost, func(d Deps) http.HandlerFunc { return teamPage(d, "cost", costOf) })
 	tab(RouteOperations, func(d Deps) http.HandlerFunc { return teamPage(d, "operations", operationsOf) })
+	runs := evalsOnce()
+	tab(RouteEvals, func(d Deps) http.HandlerFunc { return d.evals(runs) })
 	mux.HandleFunc(RouteFont, serveFont)
 	mux.HandleFunc(RouteIcon, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
@@ -347,8 +354,10 @@ type frame struct {
 	Pill     cell
 	// Next is when the next run starts, zero when none will.
 	Next cell
-	Lede []span
-	Note string
+	// Facts stand beside the headline.
+	Facts [][]span
+	Lede  []span
+	Note  string
 }
 
 // accountView is the header's logout form and the name beside it, "" for
@@ -394,6 +403,14 @@ var tabs = []struct{ name, label, path string }{
 	{"cost", "Cost", "cost"},
 }
 
+// evalsTab is the page of no team, in the nav of every page.
+const evalsTab, evalsPath = "Evals", "evals"
+
+// mainTabs are the nav of the pages above the teams.
+func mainTabs(current string) []tabView {
+	return []tabView{{Label: "Teams", Href: "./", Current: current != evalsTab}, {Label: evalsTab, Href: evalsPath, Current: current == evalsTab}}
+}
+
 // teamHref is the page at path for the team.
 func teamHref(path, slug string) string {
 	u := url.URL{Path: path, RawQuery: url.Values{"team": {slug}}.Encode()}
@@ -420,6 +437,7 @@ func (d Deps) teamFrame(name string, t *config.Team, next cell, lede []span, now
 			f.Title = tab.label + "\u2002·\u2002" + t.Slug + "\u2002·\u2002Maloney"
 		}
 	}
+	f.Tabs = append(f.Tabs, tabView{Label: evalsTab, Href: evalsPath})
 	// The Scans page has the limits beside its daily runs, the Findings page
 	// shows the texts itself.
 	f.Note = d.note(now, name != "scans", name == "scans" || name == "cost")

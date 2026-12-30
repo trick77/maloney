@@ -36,9 +36,10 @@ func TestOverview(t *testing.T) {
 		`<span class="name">gamma</span><span class="fault">model: &lt;script&gt;alert(1)&lt;/script&gt;</span>`,
 		`<span class="pill bad">Disabled</span>`, "ZETA_TOKEN is not set",
 		"Per team and day: 3 budget calls, 1 repository, $2.50. Rendered Dec 14, 10:00, times in UTC. Counts only")
-	if strings.Contains(body, "<script") || strings.Contains(body, "<nav") || strings.Contains(body, "team=gamma") {
-		t.Error("a script, a team's nav or a link to a disabled team")
+	if strings.Contains(body, "<script") || strings.Contains(body, "team=gamma") {
+		t.Error("a script or a link to a disabled team")
 	}
+	wantAll(t, body, `<nav class="nav" aria-label="Views"><a href="./" aria-current="page">Teams</a><a href="evals">Evals</a></nav>`)
 	order := []string{">alpha<", ">beta<", ">gamma<", ">zeta<"}
 	for i := 1; i < len(order); i++ {
 		if strings.Index(body, order[i-1]) > strings.Index(body, order[i]) {
@@ -123,7 +124,7 @@ func TestOneTeamPerPage(t *testing.T) {
 			t.Errorf("%s: not alpha alone", path)
 		}
 		for _, m := range regexp.MustCompile(`href="([^"]*)"`).FindAllStringSubmatch(main, -1) {
-			if !strings.Contains(m[1], "team=alpha") && m[1] != "./" && !strings.HasPrefix(m[1], "https://") {
+			if !strings.Contains(m[1], "team=alpha") && m[1] != "./" && m[1] != "evals" && !strings.HasPrefix(m[1], "https://") {
 				t.Errorf("%s: %q loses the team", path, m[1])
 			}
 		}

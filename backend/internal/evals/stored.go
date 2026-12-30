@@ -76,12 +76,15 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return StoredRun{}, err
 	}
-	run := StoredRun{Report: s.report(), Number: 1}
+	report, err := s.report()
+	if err != nil {
+		return StoredRun{}, err
+	}
+	run := StoredRun{Report: report, Number: 1}
 	day, rest, ok := strings.Cut(strings.TrimSuffix(name, ".json"), "-"+run.Model+"-"+run.Effort)
 	if !ok {
 		return StoredRun{}, fmt.Errorf("the name lacks the report's model and effort, %s-%s", run.Model, run.Effort)
 	}
-	var err error
 	if run.Date, err = time.Parse(time.DateOnly, day); err != nil {
 		return StoredRun{}, err
 	}
@@ -151,13 +154,47 @@ func (s Sample) entries() []Expectation {
 	return out
 }
 
+// markBaits sets Bait on the claims whose file does not have it, from what the
+// file records of the case: the judge alone was sent the seeded entries and the
+// baits, so a claim that is no seeded entry is a bait, and so is every claim of
+// a control. Not from the corpus, which may have changed since the run. A case
+// with neither a control's mark nor a seeded entry on record tells nothing:
+// BaitUnknown. A critical claim is never a bait.
+//
+// It returns how many of these claims were left open. Files without Bait count
+// them as agreement.
+func (c *CaseResult) markBaits() (leftOpen int) {
+	seeded := map[string]bool{}
+	for _, ch := range c.Chunks {
+		for _, r := range ch.Rates {
+			seeded[r.ID] = true
+		}
+	}
+	for i := range c.Alone {
+		j := &c.Alone[i]
+		if j.Bait || j.Critical || seeded[j.ID] {
+			continue
+		}
+		j.Bait = c.Control || len(seeded) > 0
+		j.BaitUnknown = !j.Bait
+		if j.Judged && j.undecided() {
+			leftOpen++
+		}
+	}
+	return leftOpen
+}
+
 // report is the file in today's shape, an old answer's Rates taken from the
 // answer. What it never recorded stays zero: the oldest has no Calls.
-func (s storedReport) report() Report {
+//
+// AloneAgree is by today's rule. The recorded one may be higher by the baits
+// left open that markBaits found, by nothing else.
+func (s storedReport) report() (Report, error) {
 	r := s.Report
 	r.Totals = s.Totals.Totals
 	r.Totals.Alone += s.Totals.AloneCandidates
 	r.Cases = make([]CaseResult, len(s.Cases))
+	leftOpen := 0
 	for i, c := range s.Cases {
 		r.Cases[i] = c.CaseResult
 		r.Cases[i].JudgeAlone = c.JudgeAlone.stat()
@@ -169,6 +206,12 @@ func (s storedReport) report() Report {
 			r.Cases[i].Chunks = []ChunkResult{{Samples: samples, Rates: rates(Case{Expected: answer.entries()}, samples)}}
 			r.Samples = 1
 		}
+		leftOpen += r.Cases[i].markBaits()
 	}
-	return r
+	agree := r.Claims().Right
+	if r.Totals.AloneAgree != agree+leftOpen {
+		return Report{}, fmt.Errorf("%d claims recorded as agreed, the cases have %d and %d baits left open", r.Totals.AloneAgree, agree, leftOpen)
+	}
+	r.Totals.AloneAgree = agree
+	return r, nil
 }

@@ -408,7 +408,11 @@ func claimsText(c evals.Claims) string {
 	if c.LeftOpen > 0 {
 		right += fmt.Sprintf(" (%d only because left open)", c.LeftOpen)
 	}
-	return fmt.Sprintf("%s, %d wrong, %d unanswered", right, c.Wrong, c.Unanswered)
+	s := fmt.Sprintf("%s, %d wrong, %d unanswered", right, c.Wrong, c.Unanswered)
+	if c.NotRecorded > 0 {
+		s += fmt.Sprintf(", %d not recorded", c.NotRecorded)
+	}
+	return s
 }
 
 // tallied is a count per id as text, the largest first.
@@ -546,6 +550,8 @@ func beside(c evals.CaseResult) []besideView {
 			out = append(out, besideView{Text: "1 claim right only because left open", Detail: j.ID})
 		case evals.ClaimUnanswered:
 			out = append(out, besideView{Text: "1 claim unanswered", Class: classDev, Detail: j.ID})
+		case evals.ClaimNotRecorded:
+			out = append(out, besideView{Text: "1 claim not recorded", Class: classDev, Detail: j.ID})
 		case evals.ClaimWrong:
 			out = append(out, besideView{Text: "1 claim judged wrong", Class: classDev, Detail: j.ID + ": " + j.Verdict + ", " + j.Reason})
 		}
@@ -595,6 +601,9 @@ func happened(c evals.CaseResult, t evals.Totals, expect evals.Share) [][]span {
 		}
 		open := []span{plain("Asked directly, the judge gave no verdict on "), code(j.ID)}
 		expected := []span{plain(". Expected: "), code(j.Want()), plain(".")}
+		if j.BaitUnknown {
+			expected = []span{plain(". Whether it is a bait was not recorded.")}
+		}
 		switch j.End() {
 		case evals.ClaimRight:
 			line = append(line, plain("."))
@@ -602,7 +611,7 @@ func happened(c evals.CaseResult, t evals.Totals, expect evals.Share) [][]span {
 			line = append(open, plain(". Left open is not critical, which is right."))
 		case evals.ClaimWrong:
 			line = append(line, expected...)
-		case evals.ClaimUnanswered:
+		case evals.ClaimUnanswered, evals.ClaimNotRecorded:
 			line = append(open, expected...)
 		}
 		out = append(out, line)

@@ -364,16 +364,36 @@ func resultTiles(r evals.StoredRun, l evals.Losses) []tile {
 	critical := rate("Critical rated critical", "flaws the corpus calls critical that were caught and rated critical",
 		t.CriticalCaught, t.CriticalExpected, "no critical flaw in its cases")
 
-	falseByCategory := map[string]int{}
+	// The cases' rows name an extra finding by its verdict first.
+	falseByCategory, extraFalse, extraOpen := map[string]int{}, 0, 0
 	for _, c := range r.Cases {
 		for _, e := range c.Events() {
-			if e.Kind == evals.FalseCritical {
+			switch {
+			case e.Kind == evals.FalseCritical:
 				falseByCategory[e.Category]++
+				if e.ID == "" {
+					extraFalse++
+				}
+			case e.Kind == evals.NoVerdict && e.ID == "":
+				extraOpen++
 			}
 		}
 	}
 	if !critical.NA {
-		critical.Note += fmt.Sprintf(", %d lowered by the judge", l.RatedLower)
+		critical.Note += fmt.Sprintf(", %d not caught, %d lowered by the judge", l.CriticalMissed, l.RatedLower)
+	}
+	extra := tile{Label: "Extra findings", Title: "findings kept in the cases' files that are none of the seeded flaws", Value: strconv.Itoa(t.Extra),
+		Note: fmt.Sprintf("%d at a seeded flaw under another category", t.CategoryMisses)}
+	if extraFalse > 0 {
+		extra.Note = fmt.Sprintf("%d of them %s, ", extraFalse, plural(extraFalse, "a false critical", "false criticals")) + extra.Note
+	}
+	if extraOpen > 0 {
+		extra.Note = fmt.Sprintf("%d of them without a verdict, ", extraOpen) + extra.Note
+	}
+	if r.RepeatsUnknown {
+		extra.Note += "; repeats not recorded"
+	} else {
+		extra.Note += fmt.Sprintf("; %d %s beside them", t.Repeats, plural(t.Repeats, "repeat", "repeats"))
 	}
 	judge := rate("Judge's verdicts right", "verdicts of the judge on the corpus' own claims and baits that agree with the corpus",
 		t.AloneAgree, t.Alone, "no claim in its cases")
@@ -393,9 +413,7 @@ func resultTiles(r evals.StoredRun, l evals.Losses) []tile {
 		{Label: "False criticals", Title: "findings rated critical that the corpus does not call critical", Value: strconv.Itoa(t.CriticalFalse),
 			Note: tallied(falseByCategory)},
 		judge,
-		{Label: "Extra findings", Title: "findings kept in the cases' files that are none of the seeded flaws", Value: strconv.Itoa(t.Extra),
-			Note: fmt.Sprintf("%d at a seeded flaw under another category; %d %s beside them", t.CategoryMisses, t.Repeats,
-				plural(t.Repeats, "repeat", "repeats"))},
+		extra,
 		money}
 }
 
@@ -444,16 +462,20 @@ func (v *evalRun) lost(r evals.StoredRun, l evals.Losses) {
 	if l.Unknown > 0 {
 		add("No longer in the corpus", l.Unknown, false, "")
 	}
-	v.LostNote = fmt.Sprintf("%d of %d missed.", r.Totals.Seeded-r.Totals.Caught, r.Totals.Seeded)
+	v.LostNote = fmt.Sprintf("%d of %d missed", r.Totals.Seeded-r.Totals.Caught, r.Totals.Seeded)
+	if l.RatedLower > 0 {
+		v.LostNote += fmt.Sprintf(", %d caught and then lowered", l.RatedLower)
+	}
+	v.LostNote += "."
 	all := 0
 	for _, n := range r.Totals.Dropped {
 		all += n
 	}
-	v.Dropped = "Dropped: validation refused the finding, for the reason named. "
+	v.Dropped = "Dropped: validation refused the finding of a missed flaw, for the reason named. "
 	if all == 0 {
-		v.Dropped += "It refused none in this run."
+		v.Dropped += "It refused no finding in this run."
 	} else {
-		v.Dropped += fmt.Sprintf("In this run it refused %d in all: %s.", all, tallied(r.Totals.Dropped))
+		v.Dropped += fmt.Sprintf("Findings refused in this run, of a missed flaw or not: %d (%s).", all, tallied(r.Totals.Dropped))
 	}
 }
 

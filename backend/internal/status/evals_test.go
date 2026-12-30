@@ -93,6 +93,9 @@ func TestEvals_everyRun(t *testing.T) {
 				t.Errorf("the cases have %d of %d caught, the run %d of %d", caught, seeded, tt.Caught, tt.Seeded)
 			}
 			checkClaims(t, textOf(run))
+			checkFindings(t, run)
+			checkRow(t, row, run)
+			checkGaugesAddUp(t, run)
 		})
 	}
 }
@@ -110,6 +113,99 @@ func numbers(t *testing.T, text, re string) []int {
 		out = append(out, n)
 	}
 	return out
+}
+
+// addUp adds up the first groups of all of re's matches.
+func addUp(text, re string) int {
+	sum := 0
+	for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(text, -1) {
+		n, _ := strconv.Atoi(m[1])
+		sum += n
+	}
+	return sum
+}
+
+// checkFindings holds the tiles to their notes, the bars and the cases' rows.
+func checkFindings(t *testing.T, run string) {
+	t.Helper()
+	figures, rows, _ := strings.Cut(run, `id="cases"`)
+	text := textOf(figures)
+	beside := func(what string) int { return addUp(rows, `<span class="[a-z]*">(\d+) `+what+`</span>`) }
+
+	c := numbers(t, text, `Critical rated critical (\d+) / (\d+) [\d.<> ]+%, (\d+) not caught, (\d+) lowered by the judge`)
+	if c[0]+c[2]+c[3] != c[1] || c[3] != beside("lowered by the judge") {
+		t.Errorf("the critical tile does not add up: %v, %d lowered in the cases", c, beside("lowered by the judge"))
+	}
+	falseCritical := numbers(t, text, `False criticals (\d+)`)[0]
+	if n := beside("false criticals?"); n != falseCritical {
+		t.Errorf("%d false criticals in the cases, the tile has %d", n, falseCritical)
+	}
+	if m := regexp.MustCompile(`False criticals \d+ (.*?) Judge's`).FindStringSubmatch(text); m == nil || addUp(m[1], `(\d+)`) != falseCritical {
+		t.Errorf("%d false criticals, by category %q", falseCritical, m)
+	}
+	e := numbers(t, text, `Extra findings (\d+) (?:(\d+) of them without a verdict, )?(?:(\d+) of them (?:a )?false criticals?, )?`)
+	if n := beside("extra"); n+e[1]+e[2] != e[0] {
+		t.Errorf("%d extra in the cases, the tile has %v", n, e)
+	}
+
+	_, lost, _ := strings.Cut(figures, "<h2>Where flaws were lost</h2>")
+	lost, _, _ = strings.Cut(lost, "</section>")
+	n := numbers(t, textOf(lost), `(\d+) of (\d+) missed(?:, (\d+) caught and then lowered)?\.`)
+	bar := func(label string) int { return addUp(lost, `<span class="l">`+label+`</span>.*?<b>(\d+)`) }
+	dropped := addUp(lost, `<b>(\d+)<span class="of">dropped`)
+	if dropped+bar("Not reported by the scan")+bar("No longer in the corpus") != n[0] || bar("Lowered by the judge") != n[2] || n[2] != c[3] {
+		t.Errorf("the lost flaws do not add up: %s", textOf(lost))
+	}
+	refused := addUp(textOf(lost), `of a missed flaw or not: (\d+)`)
+	if refused != beside("dropped") || refused < dropped {
+		t.Errorf("%d findings refused, %d in the cases, %d of missed flaws", refused, beside("dropped"), dropped)
+	}
+	tile := numbers(t, text, `Seeded flaws caught (\d+) / (\d+)`)
+	if tile[1]-tile[0] != n[0] || tile[1] != n[1] {
+		t.Errorf("%v caught, %v missed", tile, n)
+	}
+}
+
+// checkRow holds the run's row in the table to its tiles.
+func checkRow(t *testing.T, row, run string) {
+	t.Helper()
+	text := textOf(run)
+	cell := func(label string) string {
+		m := regexp.MustCompile(`(?s)data-label="` + regexp.QuoteMeta(label) + `">(.*?)</td>`).FindStringSubmatch(row)
+		if m == nil {
+			t.Fatalf("no cell %q", label)
+		}
+		return textOf(m[1])
+	}
+	for label, tile := range map[string]string{"Caught": "Seeded flaws caught ", "Critical": "Critical rated critical ", "False crit.": "False criticals ",
+		"Judge right": "Judge's verdicts right "} {
+		if !strings.Contains(text, tile+cell(label)+" ") {
+			t.Errorf("the row has %s %q, the tile another", label, cell(label))
+		}
+	}
+	calls, dollars := cell("Calls")+" calls, ", cell("$")
+	if cell("Calls") == dash {
+		calls = "Calls not recorded, "
+	}
+	if dollars == "Not priced" {
+		dollars = dash + " " + dollars
+	}
+	if want := calls + cell("Time") + " " + dollars; !strings.Contains(text, want) {
+		t.Errorf("the row has %q, the tile another", want)
+	}
+}
+
+// checkGaugesAddUp holds the bars by kind of case to the cases' rows.
+func checkGaugesAddUp(t *testing.T, run string) {
+	t.Helper()
+	figures, rows, _ := strings.Cut(run, `id="cases"`)
+	_, kinds, _ := strings.Cut(figures, "<h2>By kind of case</h2>")
+	rowsRe, kindsRe := `data-label="As expected"><div[^>]*><span[^>]*>`, `<b>`
+	n, of := addUp(rows, rowsRe+`(\d+) /`), addUp(rows, rowsRe+`\d+ / (\d+)`)
+	kn, kof := addUp(kinds, kindsRe+`(\d+)`), addUp(kinds, kindsRe+`\d+<span class="of">/ (\d+)`)
+	if n != kn || of != kof || of == 0 {
+		t.Errorf("as expected %d of %d in the cases, %d of %d by kind", n, of, kn, kof)
+	}
 }
 
 // checkClaims holds the judge's tile to its own note and to the cases' rows.
@@ -229,7 +325,7 @@ func TestEvals_filters(t *testing.T) {
 	t.Parallel()
 	d := evalsDeps()
 	for _, r := range storedRuns(t) {
-		shown := map[string]int{}
+		shown, marked := map[string]int{}, 0
 		for _, c := range caseChoices {
 			_, run := parts(t, page(t, d, "/"+evalsHref(r.ID, c, "")))
 			_, list, _ := strings.Cut(run, `id="cases"`)
@@ -248,6 +344,18 @@ func TestEvals_filters(t *testing.T) {
 				t.Errorf("%s, %s: a filter loses the run", r.ID, c.label)
 			}
 			shown[c.value] = n
+			if c.value != "all" {
+				continue
+			}
+			// The rows with something marked in them are the deviations.
+			for _, row := range strings.Split(list, `<td class="flaw">`)[1:] {
+				if strings.Contains(row, `<span class="dev`) || regexp.MustCompile(`\d extra</span>`).MatchString(row) {
+					marked++
+				}
+			}
+		}
+		if shown["deviations"] != marked {
+			t.Errorf("%s: %d deviations, %d rows with one", r.ID, shown["deviations"], marked)
 		}
 		if shown["all"] != len(r.Cases) || shown["critical"]+shown["not_critical"]+shown["controls"] != shown["all"] || shown["controls"] != r.Totals.Controls {
 			t.Errorf("%s: %v", r.ID, shown)
@@ -264,7 +372,7 @@ func TestEvals_gaps(t *testing.T) {
 	row := all[strings.Index(all, `<tr class="sel">`):]
 	wantAll(t, row, `<td class="num" data-label="Calls">–</td>`, `data-label="$">Not priced<`, "Corpus not recorded", "Prompts not recorded")
 	wantAll(t, run, "Calls not recorded, 3 min 19 s", `<dd class="v">–</dd><dd class="n">Not priced</dd>`,
-		"the run did not record which it had")
+		"the run did not record which it had", "; repeats not recorded")
 	if strings.Contains(run, "$0") {
 		t.Error("a price for a run without one")
 	}
@@ -321,7 +429,8 @@ func TestEvals_madeUpRun(t *testing.T) {
 		"Judge's verdicts right 1 / 4", "4 claims put to the judge directly, without the scan: 1 right (1 only because left open), 1 wrong, 1 unanswered, 1 not recorded",
 		"1 claim not recorded z", "no verdict on z . Whether it is a bait was not recorded.",
 		"1 claim right only because left open w", "no verdict on w . Left open is not critical, which is right.",
-		"Critical rated critical 0 / 1", "Lowered by the judge 1 ")
+		"Critical rated critical 0 / 1", "0 not caught, 1 lowered by the judge", "Lowered by the judge 1 ", "0 of 2 missed, 1 caught and then lowered.",
+		"Extra findings 3 1 of them without a verdict, 1 of them a false critical, 0 at a seeded flaw under another category; 0 repeats beside them")
 	if n := strings.Count(text, ": lowered xss at"); n != 1 {
 		t.Errorf("the one critical flaw is lowered %d times", n)
 	}

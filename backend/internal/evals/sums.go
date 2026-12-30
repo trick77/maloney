@@ -173,16 +173,20 @@ func (c CaseResult) AsExpected() Share {
 				count(s.Extra == 0)
 			}
 			for _, r := range ch.Rates {
-				count(slices.Contains(s.Caught, r.ID) && s.ratedCritical(r) == (r.Critical != nil))
+				count(slices.Contains(s.Caught, r.ID) && s.ratedAsCase(r))
 			}
 		}
 	}
 	return out
 }
 
-// ratedCritical reports a critical verdict on a finding that caught r's entry.
-func (s Sample) ratedCritical(r Rate) bool {
-	return slices.ContainsFunc(s.Kept, func(k Kept) bool { return k.Matched == r.ID && k.Verdict == scan.VerdictCritical })
+// ratedAsCase reports a critical entry in CriticalCaught, as Rate.Critical
+// counts it, and any other without a false critical on it.
+func (s Sample) ratedAsCase(r Rate) bool {
+	if r.Critical != nil {
+		return slices.Contains(s.CriticalCaught, r.ID)
+	}
+	return !slices.ContainsFunc(s.Kept, func(k Kept) bool { return k.Matched == r.ID && k.Verdict == scan.VerdictCritical })
 }
 
 // EventKind is a way an answer can differ from its case.

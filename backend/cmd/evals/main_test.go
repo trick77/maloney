@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trick77/ship/kit/version"
+
 	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/llm"
@@ -124,7 +126,7 @@ func TestDispatch_writesReport(t *testing.T) {
 		t.Fatal(errC, errP)
 	}
 	var r evals.Report
-	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || r.Corpus != corpus || r.Prompts != prompts || len(r.Cases) != 1 {
+	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || r.Version != version.String() || r.Version == "" || r.Corpus != corpus || r.Prompts != prompts || len(r.Cases) != 1 {
 		t.Errorf("report %+v, %v; want corpus %s, prompts %s", r, err, corpus, prompts)
 	}
 }

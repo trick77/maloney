@@ -350,9 +350,13 @@ type Totals struct {
 	AloneUndecided int `json:",omitempty"`
 }
 
-// Report is a run's result, as cmd/evals writes it.
+// Report is a run's result, as cmd/evals and `maloney evals` write it.
 type Report struct {
 	Model, Effort string
+	// Version is the release the run was made with, for people: Corpus and
+	// Prompts alone say whether two runs compare. "" in a file from before it was
+	// recorded.
+	Version string `json:",omitempty"`
 	// Corpus is the CorpusVersion the cases were taken from, "" in a file from
 	// before it was recorded.
 	Corpus string `json:",omitempty"`

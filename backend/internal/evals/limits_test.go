@@ -7,8 +7,10 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/trick77/ship/kit/waittest"
 	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/llm"
@@ -129,6 +131,113 @@ func TestRun_limitsCancelled(t *testing.T) {
 	_, err := Run(ctx, opt, []Case{toy()})
 	var stopped *StoppedError
 	if !errors.As(err, &stopped) || !errors.Is(err, why) || stopped.Calls != 0 {
+		t.Errorf("Run() = %v", err)
+	}
+}
+
+// endsAt is Asker until call at, which ends the run's ctx once it has its
+// answer: outcome, or Asker's when that is OK.
+type endsAt struct {
+	scan.Asker
+	at      int64
+	outcome llm.Outcome
+	end     func()
+	calls   atomic.Int64
+}
+
+func (e *endsAt) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	content, cost, outcome, err := e.Asker.Ask(ctx, system, user, schema)
+	if e.calls.Add(1) == e.at {
+		e.end()
+		if e.outcome != llm.OutcomeOK {
+			return "", llm.CallCost{}, e.outcome, errors.New("no answer")
+		}
+	}
+	return content, cost, outcome, err
+}
+
+// A ctx that ends cuts a run short only when something is still to be asked.
+func TestRun_ctxEnds(t *testing.T) {
+	t.Parallel()
+	// One call at a time: a scan, its judge, the judge alone.
+	control := toy()
+	control.Expected = nil // its scan is its only call
+	for _, tc := range []struct {
+		name    string
+		of      Case
+		samples int
+		at      int64
+		outcome llm.Outcome
+		kept    bool
+	}{
+		{"after the last answer", toy(), 1, 3, llm.OutcomeOK, true},
+		{"after a last call no redraw would change", toy(), 1, 3, llm.OutcomeTooLarge, true},
+		{"before the last call's redraw", toy(), 1, 3, llm.OutcomeRateLimited, false},
+		{"before the last call", toy(), 1, 2, llm.OutcomeOK, false},
+		{"before a scan's judge", toy(), 1, 1, llm.OutcomeOK, false},
+		{"before the last scan", control, 2, 1, llm.OutcomeOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			why := errors.New("time is up")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			asker := &endsAt{Asker: fakeAsker{cases: []Case{tc.of}}, at: tc.at, outcome: tc.outcome, end: func() { cancel(why) }}
+			opt := options(asker)
+			opt.Samples, opt.Parallel, opt.Limits = tc.samples, 1, &Limits{Calls: 100}
+			r, err := Record(ctx, opt, []Case{tc.of}, "m", "high")
+			if asker.calls.Load() != tc.at {
+				t.Errorf("%d calls, want %d", asker.calls.Load(), tc.at)
+			}
+			if !tc.kept {
+				var stopped *StoppedError
+				if !errors.As(err, &stopped) || !errors.Is(err, why) || stopped.Calls != int(tc.at) {
+					t.Errorf("Record() = %v", err)
+				}
+				return
+			}
+			if err != nil || !r.Complete() || r.Totals.Caught != r.Totals.Seeded {
+				t.Fatalf("Record() = %+v, %v", r.Totals, err)
+			}
+			d := NewDir(t.TempDir())
+			if _, err := d.Write(r, day(t, "2027-01-02")); err != nil {
+				t.Fatal(err)
+			}
+			if local, unreadable, _ := recorded(t, d); len(local) != 1 || len(unreadable) != 0 {
+				t.Errorf("stored %v, unreadable %v", local, unreadable)
+			}
+		})
+	}
+}
+
+// inFlight says on asked that a call is made, and answers none before ctx ends.
+type inFlight struct{ asked chan struct{} }
+
+func (f inFlight) Ask(ctx context.Context, _, _ string, _ llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	f.asked <- struct{}{}
+	<-ctx.Done()
+	return "", llm.CallCost{}, llm.OutcomeTimedOut, ctx.Err()
+}
+
+func TestRun_ctxEndsInFlight(t *testing.T) {
+	t.Parallel()
+	why := errors.New("time is up")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	control := toy()
+	control.Expected = nil
+	asker := inFlight{make(chan struct{}, 1)}
+	opt := options(asker)
+	opt.Limits = &Limits{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, opt, []Case{control})
+		done <- err
+	}()
+	waittest.Recv(t, "the only call", asker.asked)
+	cancel(why)
+	var stopped *StoppedError
+	if err := waittest.Recv(t, "the run's end", done); !errors.As(err, &stopped) || !errors.Is(err, why) || stopped.Calls != 1 || stopped.Answers != 0 {
 		t.Errorf("Run() = %v", err)
 	}
 }

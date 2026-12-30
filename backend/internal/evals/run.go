@@ -62,10 +62,12 @@ func (s *CallStat) end(o llm.Outcome, err error) {
 }
 
 // drawer makes a call again while it gives no answer and making it again can
-// change that, and books every try on stat.
+// change that, and books every try on stat. A call that ctx's end leaves without
+// its answer it reports to guard, if any.
 type drawer struct {
 	asker scan.Asker
 	stat  *CallStat
+	guard *guard
 }
 
 func (d drawer) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
@@ -81,12 +83,20 @@ func (d drawer) Ask(ctx context.Context, system, user string, schema llm.Schema)
 		if cost.Answered && !cost.Priced() {
 			d.stat.Unpriced++
 		}
-		if !redrawable(outcome, err) || n == maxRedraws || ctx.Err() != nil {
+		if !redrawable(outcome, err) {
+			return content, cost, outcome, err
+		}
+		if ctx.Err() != nil {
+			d.guard.cutShort()
+			return content, cost, outcome, err
+		}
+		if n == maxRedraws {
 			return content, cost, outcome, err
 		}
 		if outcome == llm.OutcomeRateLimited {
 			select {
 			case <-ctx.Done():
+				d.guard.cutShort()
 				return content, cost, outcome, err
 			case <-time.After(rateLimitWait << n):
 			}
@@ -135,8 +145,16 @@ type Options struct {
 	// Progress gets a line per finished answer; nil for none.
 	Progress io.Writer
 	// Limits, when not nil, make a run that is cut short an error, by them or by
-	// its ctx's end: *StoppedError. Without, it reports what it has.
+	// its ctx's end: *StoppedError. One that has all its answers by then is not
+	// cut short. Without, it reports what it has.
 	Limits *Limits
+
+	guard *guard // Run's, with Limits
+}
+
+// drawer asks for one step, booked on stat.
+func (o Options) drawer(stat *CallStat) drawer {
+	return drawer{asker: o.Asker, stat: stat, guard: o.guard}
 }
 
 // Run scores every case: per chunk and answer the scan and the judge on what
@@ -162,15 +180,13 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		return Report{}, err
 	}
 
-	var limits *guard
 	if opt.Limits != nil {
 		var stop context.CancelCauseFunc
 		ctx, stop = context.WithCancelCause(ctx)
 		defer stop(nil)
-		limits = &guard{asker: opt.Asker, limits: *opt.Limits, stop: stop}
-		opt.Asker = limits
+		opt.guard = &guard{asker: opt.Asker, limits: *opt.Limits, stop: stop}
+		opt.Asker = opt.guard
 	}
-	cut := func() bool { return limits != nil && ctx.Err() != nil }
 
 	out := Report{Pad: opt.Pad, Samples: max(1, opt.Samples), Cases: make([]CaseResult, len(cases))}
 	var answered atomic.Int64
@@ -193,7 +209,8 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 				// One after the other: the provider's prompt cache then holds
 				// the chunk from the second answer on.
 				for n := range out.Samples {
-					if cut() {
+					if opt.guard != nil && ctx.Err() != nil {
+						opt.guard.cutShort()
 						return
 					}
 					s := runSample(ctx, opt, c, ch)
@@ -201,7 +218,7 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 					if s.answered() {
 						answered.Add(1)
 					}
-					if opt.Progress == nil || cut() {
+					if opt.Progress == nil || opt.guard.isCut() {
 						continue
 					}
 					progress.Lock()
@@ -219,12 +236,12 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		}
 	}
 	wg.Wait()
-	if cut() {
+	if opt.guard.isCut() {
 		of := 0
 		for _, ch := range chunks {
 			of += len(ch) * out.Samples
 		}
-		return Report{}, limits.stopped(context.Cause(ctx), int(answered.Load()), of)
+		return Report{}, opt.guard.stopped(context.Cause(ctx), int(answered.Load()), of)
 	}
 	out.Seconds = time.Since(start).Seconds()
 	out.Totals = out.tally()
@@ -254,7 +271,7 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 		paths[i] = f.Path
 	}
 	var stat CallStat
-	res := scan.Scan(ctx, drawer{opt.Asker, &stat}, scan.Request{
+	res := scan.Scan(ctx, opt.drawer(&stat), scan.Request{
 		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.NewNotes(c.Context), ch.files.ecosystems(paths), shown)})
 	stat.end(res.Outcome, res.Err)
 	ans := scan.Settle(res.Findings, scan.IndexFiles(shown))
@@ -295,7 +312,7 @@ func judge(ctx context.Context, opt Options, c Case, ch shownChunk, cands []scan
 		budget = opt.Pad.ChunkTokens
 	}
 	stat := &CallStat{}
-	deps := scan.JudgeDeps{Asker: drawer{opt.Asker, stat}, Plan: ch.plan, Read: chunk.SourceReader(ch.files), Count: opt.Count}
+	deps := scan.JudgeDeps{Asker: opt.drawer(stat), Plan: ch.plan, Read: chunk.SourceReader(ch.files), Count: opt.Count}
 	out := make([]scan.JudgedCandidate, len(cands))
 	for i, cd := range cands {
 		out[i] = scan.JudgedCandidate{Candidate: cd}

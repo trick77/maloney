@@ -20,6 +20,23 @@ type Limits struct {
 	NanoUSD int64
 }
 
+// EstimateCalls is what an unpadded run of cases normally makes: every scan, a
+// judge call on each scan of a case with seeded flaws, and the judge alone once
+// per case with claims. A floor: redraws, a judge's further rounds and findings
+// on a control come on top.
+func EstimateCalls(cases []Case, samples int) int {
+	n := len(cases) * samples
+	for _, c := range cases {
+		if !c.Control() {
+			n += samples
+		}
+		if c.judgedAlone() {
+			n++
+		}
+	}
+	return n
+}
+
 // ErrNoPrice ends a run with a limit on its dollars at the first answer that
 // came without a price.
 var ErrNoPrice = errors.New("a call was answered without a price, so its dollars cannot be limited")

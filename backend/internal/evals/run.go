@@ -214,7 +214,7 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 				r.Chunks[k] = res
 			})
 		}
-		if len(c.Expected)+len(c.JudgeCandidates) > 0 {
+		if c.judgedAlone() {
 			inSlot(func() { r.Alone, r.JudgeAlone = judgeAlone(ctx, opt, c, alone[i]) })
 		}
 	}

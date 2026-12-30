@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,42 @@ import (
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 )
+
+func TestEstimateCalls(t *testing.T) {
+	t.Parallel()
+	bait := Case{JudgeCandidates: toy().Expected[:1]}
+	// 3 cases, one seeded, two with claims.
+	if got := EstimateCalls([]Case{toy(), bait, {}}, 4); got != 3*4+4+2 {
+		t.Errorf("%d calls, want 18", got)
+	}
+
+	// A run whose model finds what is seeded and nothing else, asking once.
+	cases := corpus(t)
+	asked := &recorder{Asker: fakeAsker{cases: cases}}
+	opt := options(asked)
+	opt.Samples = 2
+	if _, err := Run(t.Context(), opt, cases); err != nil || len(asked.prompts) != EstimateCalls(cases, 2) {
+		t.Errorf("%d calls, estimated %d; %v", len(asked.prompts), EstimateCalls(cases, 2), err)
+	}
+}
+
+// The estimate is no more than what the newest unpadded stored run made on its
+// cases.
+func TestEstimateCalls_storedRun(t *testing.T) {
+	t.Parallel()
+	runs := storedRuns(t)
+	r := runs[slices.IndexFunc(runs, func(r StoredRun) bool { return r.Pad == nil })]
+	var cases []Case
+	for _, c := range corpus(t) {
+		if slices.ContainsFunc(r.Cases, func(of CaseResult) bool { return of.Case == c.Name }) {
+			cases = append(cases, c)
+		}
+	}
+	scans := len(cases) * r.Samples
+	if got, made := EstimateCalls(cases, r.Samples), r.Spent().Calls; got <= scans || got > made {
+		t.Errorf("%d calls estimated for %d scans, run %s made %d", got, scans, r.ID, made)
+	}
+}
 
 // priced answers as asker, each call for nano; nil is no price.
 type priced struct {

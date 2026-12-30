@@ -66,8 +66,8 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err != nil {
 		return fail(err)
 	}
-	if scans := len(cases) * *samples; scans > *maxCalls {
-		return fail(fmt.Errorf("the scans alone are %d calls, over -max-calls %d: raise it or lower -samples", scans, *maxCalls))
+	if calls := evals.EstimateCalls(cases, *samples); calls > *maxCalls {
+		return fail(fmt.Errorf("the run needs about %d calls, more when some are made again, over the limit of %d: raise -max-calls or lower -samples", calls, *maxCalls))
 	}
 	key, err := evalsKey(*keyStdin, stdin, lookup)
 	if err != nil {

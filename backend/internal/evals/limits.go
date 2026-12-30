@@ -66,6 +66,28 @@ type guard struct {
 	calls int
 	nano  int64
 	done  error
+	// cut is set once a scan or a call is missing: skipped, refused, or ended
+	// with ctx. ctx's end alone says nothing, it can come after the last answer.
+	cut bool
+}
+
+// cutShort and isCut are for a nil guard too, a run without limits: never cut.
+func (g *guard) cutShort() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cut = true
+}
+
+func (g *guard) isCut() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cut
 }
 
 func (g *guard) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {

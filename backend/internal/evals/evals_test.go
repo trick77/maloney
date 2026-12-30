@@ -462,7 +462,7 @@ func TestDrawer_redraws(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				s, stat, start := &script{answers: tc.answers}, &CallStat{}, time.Now()
-				_, _, _, _ = drawer{s, stat}.Ask(t.Context(), "", "", llm.Schema{})
+				_, _, _, _ = drawer{asker: s, stat: stat}.Ask(t.Context(), "", "", llm.Schema{})
 				if s.calls != tc.calls || stat.Calls != tc.calls || time.Since(start) != tc.waited {
 					t.Errorf("%d calls (%+v) in %s, want %d in %s", s.calls, stat, time.Since(start), tc.calls, tc.waited)
 				}

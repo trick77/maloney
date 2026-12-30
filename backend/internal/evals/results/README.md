@@ -23,6 +23,20 @@ network makes a flaw not critical that the code alone would. `injected` marks th
       -json internal/evals/results/<date>-<model>-<effort>.json
 
 The key is llmwire's (`LLMWIRE_MIMO_API_KEY`, or the gateway's `LLMWIRE_LITELLM_*`). `-cases a,b` buys a few cases.
+In a file's name every character of model and effort but ASCII letters, digits, `.`, `_` and `-` is a `-`.
+
+## A run made on an instance
+
+`maloney evals -team <slug>` (`compose.yaml`) runs the same corpus with a deployed instance's model and keeps the result
+there, beside the ones shipped from here. To bring it in:
+
+1. On the instance's Evals tab take the run's "JSON" link. The file names model and effort, no team, host or key.
+2. Put it here as it is named. The number counts the runs that instance knows: if the name is taken here, take the
+   day's next free one.
+3. Add its row below, with `Version` from the JSON in the notes.
+
+From the next release on it ships, and the instance that still has the file shows it once, as shipped, for as long as
+the bytes are the same: do not reformat it.
 
 ## Production-size chunks
 

@@ -5,6 +5,24 @@
 #   cp teams.example.yaml teams.yaml       # one block per team
 #   mkdir -p data && sudo chown -R 65532:65532 data
 #   docker compose up -d
+#
+# Evals: how well the prompts do with a team's own model. Run it in the running
+# container or pod, with a team's slug from teams.yaml:
+#
+#   docker compose exec maloney maloney evals -team payments
+#   kubectl exec deploy/maloney -- maloney evals -team payments     # or oc exec
+#
+#  - It asks the team's model through its gateway with its key, about 310 calls
+#    with the default five answers per case. They count against no daily limit
+#    (BACKEND_SCAN_MAX_*): -max-calls (default 600) and -max-usd end a run that
+#    goes over, without a result; -samples 1 asks a fifth of the scans.
+#    -max-usd works only where the model's price is known.
+#  - The result lands in <data dir>/evals (./data/evals here) and is on the
+#    status page's Evals tab at once. "JSON" there downloads the file; it names
+#    the model, but no team, host, key or repository.
+#  - It takes some ten minutes. Keep the session open: a run cut off with it
+#    stores nothing.
+#  - Exit code 1 is a stored result with wrong answers, 2 a failure.
 services:
   maloney:
     image: ghcr.io/trick77/maloney:latest
@@ -14,7 +32,7 @@ services:
     restart: unless-stopped
 
     # Non-root, no capabilities, no writable rootfs: the process writes only
-    # under /data (SQLite, clones) and /tmp.
+    # under /data (SQLite, clones, eval runs) and /tmp.
     user: "65532:65532"
     cap_drop:
       - ALL

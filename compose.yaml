@@ -7,16 +7,24 @@
 #   docker compose up -d
 #
 # Evals: how well the prompts do with a team's own model. Run it in the running
-# container or pod, with a team's slug from teams.yaml:
+# container or pod, with a team's slug from teams.yaml and a gateway key of your
+# own, the first line of key.txt:
 #
-#   docker compose exec maloney maloney evals -team payments
-#   kubectl exec deploy/maloney -- maloney evals -team payments     # or oc exec
+#   docker compose exec -T maloney maloney evals -team payments -key-stdin < key.txt
+#   kubectl exec -i deploy/maloney -- maloney evals -team payments -key-stdin < key.txt
+#   oc exec -i deploy/maloney -- maloney evals -team payments -key-stdin < key.txt
 #
-#  - It asks the team's model through its gateway with its key, about 310 calls
-#    with the default five answers per case. They count against no daily limit
-#    (BACKEND_SCAN_MAX_*): -max-calls (default 600) and -max-usd end a run that
-#    goes over, without a result; -samples 1 asks a fifth of the scans.
-#    -max-usd works only where the model's price is known.
+# As a Job: the image with args [evals, -team, payments], the service's
+# environment, teams.yaml and data volume, and the key in BACKEND_EVALS_LLM_KEY
+# from a Secret (env.valueFrom.secretKeyRef). Set that variable on the Job, not
+# on the service. One of the two ways, never both.
+#
+#  - -team picks what is measured: the team's model, effort and gateway. The
+#    team's key is not used: the calls land on the given key's budget.
+#  - It makes about 310 calls with the default five answers per case. They count
+#    against no daily limit (BACKEND_SCAN_MAX_*): -max-calls (default 600) and
+#    -max-usd end a run that goes over, without a result; -samples 1 asks a
+#    fifth of the scans. -max-usd works only where the model's price is known.
 #  - The result lands in <data dir>/evals (./data/evals here) and is on the
 #    status page's Evals tab at once. "JSON" there downloads the file; it names
 #    the model, but no team, host, key or repository.

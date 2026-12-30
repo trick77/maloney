@@ -11,7 +11,8 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
 - Evals (`backend/cmd/evals`) cost model calls, are no gate; every run is committed with its row in
   `backend/internal/evals/results/README.md`. `maloney evals` on an instance stores in its data dir; that JSON gets
   published by hand: no team, host, key, path, raw gateway or configuration error may enter it or the output, nor
-  what was typed, the slug included.
+  what was typed, the slug included. Its LLM key comes with the call, never a team's: a run is a deliberate act on the
+  caller's budget.
 - Release: `gh workflow run Release`, GitHub-hosted runners only.
 
 ## Rules

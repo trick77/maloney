@@ -60,6 +60,10 @@ const (
 	DefaultCloneMaxBytes   = 2 << 30 // 2 GiB
 )
 
+// EnvEvalsLLMKey holds the gateway key `maloney evals` asks with when its
+// stdin does not. The service never reads it.
+const EnvEvalsLLMKey = "BACKEND_EVALS_LLM_KEY" //nolint:gosec // G101: a variable name, not a credential
+
 // DBFile is the SQLite file's name inside the data dir.
 const DBFile = "maloney.db"
 
@@ -352,12 +356,20 @@ func publicURL(fqdn string) (string, bool) {
 }
 
 // Load is the instance env plus every team from BACKEND_TEAMS_CONFIG.
-func Load(lookup func(string) (string, bool)) (*Config, error) {
+func Load(lookup func(string) (string, bool)) (*Config, error) { return load(lookup, true) }
+
+// LoadWithoutModelKeys is Load for `maloney evals`, which asks with a key of
+// its own: no team's is read, and one that is missing disables no team.
+func LoadWithoutModelKeys(lookup func(string) (string, bool)) (*Config, error) {
+	return load(lookup, false)
+}
+
+func load(lookup func(string) (string, bool), modelKeys bool) (*Config, error) {
 	c, err := LoadEnv(lookup)
 	if err != nil {
 		return nil, err
 	}
-	teams, disabled, held, err := loadTeams(c.TeamsPath, lookup)
+	teams, disabled, held, err := loadTeams(c.TeamsPath, lookup, modelKeys)
 	if err != nil {
 		return nil, err
 	}

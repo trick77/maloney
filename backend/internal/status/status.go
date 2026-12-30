@@ -1,17 +1,18 @@
 // Package status is the read-only status page: an overview of all teams, per
 // team four tabs: its repositories' coverage and daily runs (Scans), and over
 // the last days its findings, operations and cost; and beside the teams the
-// recorded eval runs of the shipped prompts (Evals). Server-rendered from
+// recorded eval runs of the prompts (Evals), those shipped and those made on
+// this instance, whose result files it also hands out. Server-rendered from
 // embedded templates, fonts and icon embedded too: no page makes a request off
 // this host or runs a script.
 //
 // The Findings tab also lists the findings with their texts, files and quoted
 // lines, those not fixed yet among them; the Evals page has the invented code
-// of the corpus and names the model each recorded run asked. The other pages
-// show figures, states and references only. No page shows a repository profile,
-// a team's model or a secret, and without a login none shows anything. The
-// login page has its look
-// too. The view is built from an allowlist of fields; *config.Team never
+// of the corpus and names the model each recorded run asked, which for a run
+// made on this instance is a team's, though not whose. The other pages show
+// figures, states and references only, no team's model. No page shows a
+// repository profile or a secret, and without a login none shows anything. The
+// login page has its look too. The view is built from an allowlist of fields; *config.Team never
 // reaches the template.
 package status
 
@@ -38,18 +39,20 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/store"
 )
 
 // Route patterns, for mounting on the service's mux. Each tab takes its team
 // as ?team=<slug>; RoutePage without one is the overview. RouteEvals is of no
-// team.
+// team, RouteEvalsRun the result file of one of its runs.
 const (
 	RoutePage       = "GET /{$}"
 	RouteFindings   = "GET /findings"
 	RouteCost       = "GET /cost"
 	RouteOperations = "GET /operations"
 	RouteEvals      = "GET /evals"
+	RouteEvalsRun   = "GET /evals/run.json"
 	RouteFont       = "GET /fonts/{name}"
 	RouteIcon       = "GET /icon.svg"
 )
@@ -73,6 +76,9 @@ type Deps struct {
 	// forge failed and no earlier listing could stand in (run.Runner.Unlisted):
 	// their scanned repos count as the team's still. Nil is none.
 	Unlisted func(team string) []string
+	// Evals are the eval runs made on this instance; nil shows the shipped
+	// ones only.
+	Evals *evals.Dir
 	// User is the logged-in user's name for the request, shown beside the
 	// logout button. Nil: the tabs were mounted without a login, and each
 	// answers with a notice in place of the teams.
@@ -189,8 +195,9 @@ func Routes(d Deps) http.Handler {
 	tab(RouteFindings, func(d Deps) http.HandlerFunc { return teamPage(d, "findings", findingsOf) })
 	tab(RouteCost, func(d Deps) http.HandlerFunc { return teamPage(d, "cost", costOf) })
 	tab(RouteOperations, func(d Deps) http.HandlerFunc { return teamPage(d, "operations", operationsOf) })
-	runs := evalsOnce()
-	tab(RouteEvals, func(d Deps) http.HandlerFunc { return d.evals(runs) })
+	ref := shippedRef()
+	tab(RouteEvals, func(d Deps) http.HandlerFunc { return d.evals(ref, d.Evals.Recorded) })
+	tab(RouteEvalsRun, func(d Deps) http.HandlerFunc { return d.evalsFile })
 	mux.HandleFunc(RouteFont, serveFont)
 	mux.HandleFunc(RouteIcon, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")

@@ -33,6 +33,7 @@ import (
 	"github.com/trick77/maloney/internal/auth"
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo"
@@ -217,12 +218,14 @@ func build(ctx context.Context, cfg *config.Config, db *sql.DB, opt Options, log
 			}
 			return client.BrowseURL(project, repo, path, commit, line)
 		},
-		User: auth.Username, LogoutPath: auth.PathLogout,
+		Evals: evals.NewDir(cfg.EvalsPath()),
+		User:  auth.Username, LogoutPath: auth.PathLogout,
 	}
 	page := status.Routes(pageDeps)
 	tabs := login.Require(page)
 	login.Mount(mux)
-	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations, status.RouteEvals} {
+	for _, route := range []string{status.RoutePage, status.RouteFindings, status.RouteCost, status.RouteOperations, status.RouteEvals,
+		status.RouteEvalsRun} {
 		mux.Handle(route, tabs)
 	}
 	// Never behind the login: its page shows them to the logged-out.

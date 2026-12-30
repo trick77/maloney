@@ -25,6 +25,7 @@ import (
 
 	"github.com/trick77/maloney/internal/auth"
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/forge"
 	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
@@ -212,6 +213,9 @@ func wantSession(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
 
 var tabPaths = []string{"/", "/?team=good", "/findings?team=good", "/cost?team=good", "/operations?team=good", "/evals"}
 
+// evalsFile is a shipped run's result file, behind the login like the tabs.
+const evalsFile = "/evals/run.json?run=2026-12-29-3"
+
 func call(h http.Handler, method, path string) int {
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 	r.RemoteAddr = "127.0.0.1:1234"
@@ -254,17 +258,18 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 func TestRoutes(t *testing.T) {
 	a := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{})
 	for path, want := range map[string]int{
-		"/":           http.StatusSeeOther,
-		"/findings":   http.StatusSeeOther,
-		"/cost":       http.StatusSeeOther,
-		"/operations": http.StatusSeeOther,
-		"/evals":      http.StatusSeeOther,
-		"/login":      http.StatusOK,
-		"/logout":     http.StatusMethodNotAllowed,
-		"/icon.svg":   http.StatusOK,
-		"/healthz":    http.StatusOK,
-		"/readyz":     http.StatusOK,
-		"/nope":       http.StatusNotFound,
+		"/":               http.StatusSeeOther,
+		"/findings":       http.StatusSeeOther,
+		"/cost":           http.StatusSeeOther,
+		"/operations":     http.StatusSeeOther,
+		"/evals":          http.StatusSeeOther,
+		"/evals/run.json": http.StatusSeeOther,
+		"/login":          http.StatusOK,
+		"/logout":         http.StatusMethodNotAllowed,
+		"/icon.svg":       http.StatusOK,
+		"/healthz":        http.StatusOK,
+		"/readyz":         http.StatusOK,
+		"/nope":           http.StatusNotFound,
 		// No provider configured.
 		"/auth/login":    http.StatusNotFound,
 		"/auth/callback": http.StatusNotFound,
@@ -300,7 +305,7 @@ func TestTabsNeedASession(t *testing.T) {
 	}
 	tampered.Value = first + tampered.Value[1:]
 	for name, cookies := range map[string][]*http.Cookie{"no cookie": nil, "tampered": {&tampered}} {
-		for _, path := range tabPaths {
+		for _, path := range append([]string{evalsFile}, tabPaths...) {
 			w := callWith(a.Handler, http.MethodGet, path, cookies...)
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != auth.PathLogin {
 				t.Errorf("%s: GET %s = %d to %q, want 303 to the login", name, path, w.Code, w.Header().Get("Location"))
@@ -358,6 +363,41 @@ func TestLoginOpensTheTabs(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A run stored in the data dir while the service is up is on the page at the
+// next request, its file behind the login.
+func TestEvalsOfTheInstance(t *testing.T) {
+	a := newOIDCApp(t, &logBuf{})
+	session := tokenLogin(t, a.Handler)
+	if w := callWith(a.Handler, http.MethodGet, evalsFile, session); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("a shipped run's file = %d, %v", w.Code, w.Header())
+	}
+	runs, err := evals.StoredRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := evals.NewDir(a.Config.EvalsPath())
+	if err := dir.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	made := runs[0].Report
+	made.Version = "1.2.3" // else its bytes are the shipped file's
+	name, err := dir.Write(made, time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(a.Config.DataDir, "evals", name)) //nolint:gosec // G304: the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := "evals/run.json?run=instance-" + strings.TrimSuffix(name, ".json")
+	if w := callWith(a.Handler, http.MethodGet, "/evals", session); !strings.Contains(w.Body.String(), `href="`+link+`"`) {
+		t.Error("the run is not on the page")
+	}
+	if w := callWith(a.Handler, http.MethodGet, "/"+link, session); w.Code != http.StatusOK || w.Body.String() != string(raw) {
+		t.Errorf("its file = %d, %d bytes of %d", w.Code, w.Body.Len(), len(raw))
 	}
 }
 

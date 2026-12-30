@@ -422,17 +422,19 @@ type RunsSum struct {
 	Runs        int
 	Sum         CallStat
 	// Unpriced and Uncounted are the runs that recorded no price and no number
-	// of calls: Sum lacks them.
+	// of calls: Sum lacks them. Sum.Unpriced are the priced runs' calls alone,
+	// as a run without a price is counted here already.
 	Unpriced, Uncounted int
 }
 
 func (s *RunsSum) add(r Report) {
 	spent := r.Spent()
 	s.Runs++
-	s.Sum.add(&spent)
 	if spent.NanoUSD == 0 {
 		s.Unpriced++
+		spent.Unpriced = 0
 	}
+	s.Sum.add(&spent)
 	if spent.Calls == 0 {
 		s.Uncounted++
 	}

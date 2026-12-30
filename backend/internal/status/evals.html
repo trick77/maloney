@@ -2,9 +2,10 @@
 
 {{- define "gauge"}}{{if .N}}<div class="shr {{.Tone}}"><span{{if ne .Width "100.00%"}} class="dev"{{end}}>{{.N}} {{.Of}}</span>{{template "meter" .Width}}</div>{{else}}<span class="na">–</span>{{end}}{{end}}
 
-{{- define "version"}}<span class="l2"{{with .Title}} title="{{cap .}}"{{end}}>{{.Label}}{{with .Value}} <span class="code">{{.}}</span>{{end}}</span>{{end}}
+{{- define "tested"}}<div{{with .Title}} title="{{cap .}}"{{end}}><span class="l2">{{.Version}}</span>{{range .State}}<span class="l2">{{.}}</span>{{end}}</div>{{end}}
 {{- template "head" .}}
-<div class="two blocks">
+{{with .Origin}}<p class="panel origin">{{template "spans" .}}</p>
+{{end}}<div class="two blocks">
   <section>
     <div class="h2"><h2>Together</h2><p>As recorded with each run.</p></div>
     <div class="panel">
@@ -17,16 +18,33 @@
   </section>
 </div>
 
+<div class="h2"><h2>By origin</h2><p>Shipped with the release, or made here with <span class="code">maloney evals</span>.</p></div>
+<div class="panel">
+  <table class="t cards origins">
+    <thead><tr><th scope="col">Origin</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Input tokens</th><th scope="col" class="num">Output tokens</th><th scope="col" class="num">$</th></tr></thead>
+    <tbody>
+{{range .Origins}}    <tr{{if .All}} class="all"{{end}}>
+      <th scope="row">{{.Label}}</th>
+      <td class="num" data-label="Runs">{{.Runs}}</td>
+      <td class="num" data-label="Calls">{{.Calls}}{{with .CallNote}}<span class="un">{{.}}</span>{{end}}</td>
+      <td class="num" data-label="Input tokens">{{.Input}}</td>
+      <td class="num" data-label="Output tokens">{{.Output}}</td>
+      <td class="num" data-label="$">{{.Price}}{{with .PriceNote}}<span class="un">{{.}}</span>{{end}}</td>
+    </tr>
+{{end}}    </tbody>
+  </table>
+</div>
+
 <div class="h2"><h2>Run by run</h2><p>A run's date opens its details below.</p></div>
 <div class="panel scroll">
   <table class="t cards runs">
-    <thead><tr><th scope="col">Run</th><th scope="col">Model</th><th scope="col" title="How the cases were shown to the model, and answers per case">Size</th><th scope="col" title="The cases the run had, and the versions of corpus and prompts where they were recorded">Tested</th><th scope="col" class="num" title="Seeded flaws the scan reported">Caught</th><th scope="col" class="num" title="Critical flaws caught and rated critical">Critical</th><th scope="col" class="num" title="Rated critical, not critical in the corpus">False crit.</th><th scope="col" class="num" title="Claims put to the judge directly, without the scan: verdicts that agree with the corpus">Judge right</th><th scope="col" class="num">Calls</th><th scope="col" class="num" title="Input tokens, of them from cache; output tokens">Tokens</th><th scope="col" class="num">$</th><th scope="col" class="num">Time</th></tr></thead>
+    <thead><tr><th scope="col">Run</th><th scope="col">Model</th><th scope="col" title="How the cases were shown to the model, and answers per case">Size</th><th scope="col" title="The cases the run had, the release it was made with, and whether that one's corpus and prompts are this one's">Tested</th><th scope="col" class="num" title="Seeded flaws the scan reported">Caught</th><th scope="col" class="num" title="Critical flaws caught and rated critical">Critical</th><th scope="col" class="num" title="Rated critical, not critical in the corpus">False crit.</th><th scope="col" class="num" title="Claims put to the judge directly, without the scan: verdicts that agree with the corpus">Judge right</th><th scope="col" class="num">Calls</th><th scope="col" class="num" title="Input tokens, of them from cache; output tokens">Tokens</th><th scope="col" class="num">$</th><th scope="col" class="num">Time</th></tr></thead>
     <tbody>
 {{range .Rows}}    <tr{{if .Current}} class="sel"{{end}}>
-      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}</span>{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
+      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}, <a class="file" href="{{.JSON}}" title="Result file {{.File}}">JSON</a></span><span class="l2">{{.Origin}}</span>{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
       <td data-label="Model"><span class="code">{{.Model}}</span><span class="l2">{{.Effort}}</span></td>
       <td data-label="Size">{{.Kind}}<span class="l2">{{.Answers}}</span></td>
-      <td data-label="Tested">{{.Cases}}{{template "version" .Corpus}}{{template "version" .Prompts}}</td>
+      <td data-label="Tested">{{.Cases}}{{template "tested" .Tested}}</td>
       <td class="num" data-label="Caught">{{template "ratio" .Caught}}</td>
       <td class="num" data-label="Critical">{{template "ratio" .Critical}}</td>
       <td class="num" data-label="False crit."><span class="{{.False.Class}}">{{.False.Text}}</span></td>
@@ -40,7 +58,14 @@
   </table>
 </div>
 <p class="thin cut">{{.Sizes}}</p>
-
+{{with .Unreadable}}
+<div class="h2"><h2>Unreadable</h2><p>Files on this instance that are no run, and why.</p></div>
+<div class="panel pad">
+  <ul class="did">
+{{range .}}    <li><span class="code">{{.Name}}</span>: {{.Reason}}</li>
+{{end}}  </ul>
+</div>
+{{end}}
 {{with .Run}}<section class="now sect" id="run">
   <div class="hd"><h1>{{.Headline}}</h1><div class="facts">{{range .Pills}}{{template "pill" .}}{{end}}{{range .Facts}}<span>{{template "spans" .}}</span>{{end}}</div></div>
   <p>The run picked in the table above: how well the prompts found the flaws planted on purpose, case by case. Pick another row there to see that run instead.</p>

@@ -2,6 +2,7 @@ package status
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -12,44 +13,57 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trick77/ship/kit/httpx"
+
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/evals"
 )
 
-// The Evals page: the recorded runs of the eval corpus, embedded with it. It
-// starts none. Everything but the pick of run and cases is worked out once, by
-// package evals from the files alone, so the same binary always answers with
-// the same bytes: no clock, no database.
+// The Evals page: the recorded runs of the eval corpus, those embedded with it
+// and those in the instance's evals directory. It starts none. The figures are
+// package evals' from the files alone, so the same release with the same files
+// always answers with the same bytes: no clock, no database.
 
 // evalsPage is one request's page.
 type evalsPage struct {
 	frame
-	Together []tile
-	Kinds    []bar
-	Rows     []runRow
-	Sizes    string
-	Run      evalRun
-	Filter   filterView
-	Groups   []caseGroup
+	Origin     []span
+	Together   []tile
+	Kinds      []bar
+	Origins    []originRow
+	Rows       []runRow
+	Sizes      string
+	Unreadable []evals.Unreadable
+	Run        evalRun
+	Filter     filterView
+	Groups     []caseGroup
 }
 
-// evalsData is all pages' data, runs and rows newest first.
-type evalsData struct {
-	facts    [][]span
-	together []tile
-	kinds    []bar
-	sizes    string
-	rows     []runRow
-	runs     []evalRun
+// evalsRef is what this release ships: its cases, and the fingerprints a run is
+// held against.
+type evalsRef struct {
+	cases           []evals.Case
+	corpus, prompts string
+}
+
+// originRow sums up the runs of one origin, or all.
+type originRow struct {
+	Label               string
+	All                 bool
+	Runs, Calls         string
+	Input, Output       string
+	Price               string
+	PriceNote, CallNote string
 }
 
 // runRow is a run in the table of all.
 type runRow struct {
 	Href, Date, Number      string
+	Origin, JSON, File      string
 	Current                 bool
 	Model, Effort           string
 	Kind, Answers, Cases    string
-	Corpus, Prompts         versionView
+	Tested                  testedView
 	Caught, Critical, Judge ratio
 	False                   cell
 	Calls, Time             string
@@ -57,10 +71,12 @@ type runRow struct {
 	Price, PriceNote        string
 }
 
-// versionView is a recorded fingerprint: Label says of what, or that there is
-// none.
-type versionView struct {
-	Label, Value, Title string
+// testedView is what a run had before it: Version the release by name, State
+// how its corpus and prompts compare to this one's, Title their fingerprints.
+type testedView struct {
+	Version string
+	State   []string
+	Title   string
 }
 
 // ratio is n of a whole, with the bar for it; N is "" without a whole.
@@ -154,59 +170,157 @@ func ratioOf(n, of int) ratio {
 	return r
 }
 
-// evalsOnce is the page's data. Embedded and held to it by the tests, like the
+// shippedRef is this release's. Embedded and held to it by the tests, like the
 // templates: what does not load is a broken build.
-var evalsOnce = sync.OnceValue(func() evalsData {
-	v, err := loadEvals()
-	if err != nil {
+var shippedRef = sync.OnceValue(func() evalsRef {
+	cases, err := evals.LoadCorpus()
+	corpus, errC := evals.CorpusVersion()
+	prompts, errP := evals.PromptsVersion()
+	var none *evals.Dir
+	_, errR := none.Recorded()
+	if err := errors.Join(err, errC, errP, errR); err != nil {
 		panic("status: evals: " + err.Error())
 	}
-	return v
+	return evalsRef{cases, corpus, prompts}
 })
 
-func loadEvals() (evalsData, error) {
-	cases, err := evals.LoadCorpus()
-	if err != nil {
-		return evalsData{}, err
-	}
-	corpus, err := evals.CorpusVersion()
-	if err != nil {
-		return evalsData{}, err
-	}
-	prompts, err := evals.PromptsVersion()
-	if err != nil {
-		return evalsData{}, err
-	}
-	runs, err := evals.StoredRuns()
-	if err != nil {
-		return evalsData{}, err
-	}
-	return newEvals(runs, cases, corpus, prompts), nil
-}
-
-// newEvals lays the runs out against the shipped cases, corpus and prompts
-// their versions.
-func newEvals(runs []evals.StoredRun, cases []evals.Case, corpus, prompts string) evalsData {
-	v := evalsData{sizes: fmt.Sprintf("Standard: the model reads each case's files by themselves. Large: the files of each case with a flaw sit "+
-		"among real code up to the size named, once at the start, once in the middle and once at the end. "+
-		"Production reads %s tokens at once by default.", thousandTokens(config.DefaultChunkTokens))}
-	models := map[string]bool{}
+// evalsView lays out what is recorded, runs[picked] with its cases.
+func evalsView(rec evals.Recorded, ref evalsRef, picked int, show caseChoice) evalsPage {
+	runs := rec.Runs
+	p := evalsPage{Origin: originNote(rec, runs[picked], ref), Unreadable: rec.Unreadable,
+		Sizes: fmt.Sprintf("Standard: the model reads each case's files by themselves. Large: the files of each case with a flaw sit "+
+			"among real code up to the size named, once at the start, once in the middle and once at the end. "+
+			"Production reads %s tokens at once by default.", thousandTokens(config.DefaultChunkTokens))}
 	prices := runPrices(runs)
 	for i, r := range runs {
-		models[r.Model] = true
-		v.rows = append(v.rows, newRunRow(r, prices[i], corpus, prompts))
-		v.runs = append(v.runs, newEvalRun(r, prices[i], cases, corpus, i == 0))
+		row := newRunRow(r, prices[i], ref)
+		row.Href, row.Current = evalsHref(r.ID, show, "run"), i == picked
+		p.Rows = append(p.Rows, row)
 	}
-	all := evals.Together(runs)
+	p.Run = newEvalRun(runs[picked], prices[picked], ref, picked == 0)
+	all, models := evals.Together(runs), len(modelsOf(runs))
 	sum := []span{strong("%s", price(total(prices))), plain(" in all")}
 	if n := all.Unpriced; n > 0 {
 		sum = append(sum, plain(", %d %s not priced", n, plural(n, "run", "runs")))
 	}
-	v.facts = [][]span{{strong("%d", all.Runs), plain(" recorded")},
-		{strong("%d", len(models)), plain(" %s", plural(len(models), "model", "models"))}, sum}
-	v.together = togetherTiles(runs, prices, all)
-	v.kinds = runKinds(runs, prices)
-	return v
+	p.Facts = [][]span{{strong("%d", all.Runs), plain(" recorded")}, {strong("%d", models), plain(" %s", plural(models, "model", "models"))}, sum}
+	p.Together = togetherTiles(runs, prices, all)
+	p.Kinds = runKinds(runs, prices)
+	p.Origins = originRows(runs, prices)
+	return p
+}
+
+// modelsOf are the runs' models, in the runs' order.
+func modelsOf(runs []evals.StoredRun) []string {
+	var out []string
+	for _, r := range runs {
+		if !slices.Contains(out, r.Model) {
+			out = append(out, r.Model)
+		}
+	}
+	return out
+}
+
+// originNote says that the figures are not this instance's, or that the shown
+// run's are not this release's; nil when they are both.
+func originNote(rec evals.Recorded, shown evals.StoredRun, ref evalsRef) []span {
+	shipped, local := evals.ByOrigin(rec.Runs)
+	other := !shown.SameState(ref.corpus, ref.prompts)
+	if len(local) > 0 {
+		if !other {
+			return nil
+		}
+		return []span{plain("The run shown below %s: its figures are not those of this release.", otherState(shown, ref))}
+	}
+	out := []span{plain("No run on this instance yet")}
+	switch {
+	case len(rec.Unreadable) > 0:
+		out[0] = plain("No readable run on this instance")
+	case rec.Copies > 0:
+		out[0] = plain("Every run on this instance ships with the release too")
+	}
+	out[0].Text += ": the figures below come from runs shipped with the release, made with "
+	models := modelsOf(shipped)
+	for i, m := range models {
+		switch {
+		case i == 0:
+		case i == len(models)-1:
+			out = append(out, plain(" and "))
+		default:
+			out = append(out, plain(", "))
+		}
+		out = append(out, span{Text: m, Class: classCode})
+	}
+	if other {
+		return append(out, plain("; the run shown %s, so its figures are not those of this release.", otherState(shown, ref)))
+	}
+	return append(out, plain("."))
+}
+
+// otherState is why a run is not of the shipped state, as what it did.
+func otherState(r evals.StoredRun, ref evalsRef) string {
+	var had, lacks []string
+	for _, f := range []struct{ recorded, shipped, older, name string }{
+		{r.Corpus, ref.corpus, "an older corpus", "corpus"}, {r.Prompts, ref.prompts, "older prompts", "prompts"}} {
+		switch f.recorded {
+		case "":
+			lacks = append(lacks, f.name)
+		case f.shipped:
+		default:
+			had = append(had, f.older)
+		}
+	}
+	var parts []string
+	if len(had) > 0 {
+		parts = append(parts, "had "+strings.Join(had, " and "))
+	}
+	if len(lacks) > 0 {
+		parts = append(parts, "did not record its "+strings.Join(lacks, " and "))
+	}
+	return strings.Join(parts, " and ")
+}
+
+// The origins' names.
+const (
+	originShipped = "Shipped"
+	originLocal   = "This instance"
+)
+
+func originOf(r evals.StoredRun) string {
+	if r.Local {
+		return originLocal
+	}
+	return originShipped
+}
+
+// originRows are the sums per origin and of all, the numbers in full: rounded
+// ones would not add up.
+func originRows(runs []evals.StoredRun, prices []money) []originRow {
+	shipped, local := evals.ByOrigin(runs)
+	var here, there []money
+	for i, r := range runs {
+		if r.Local {
+			here = append(here, prices[i])
+		} else {
+			there = append(there, prices[i])
+		}
+	}
+	row := func(label string, of []evals.StoredRun, spent []money) originRow {
+		s := evals.Together(of)
+		out := originRow{Label: label, Runs: strconv.Itoa(s.Runs), Calls: thousands(s.Sum.Calls), Input: thousands(int(s.Sum.InputTokens)),
+			Output: thousands(int(s.Sum.OutputTokens)), Price: price(total(spent))}
+		if s.Unpriced > 0 {
+			out.PriceNote = fmt.Sprintf("%d not priced", s.Unpriced)
+		}
+		out.PriceNote = notes(out.PriceNote, unpricedNote(s.Sum.Unpriced))
+		if s.Uncounted > 0 {
+			out.CallNote = fmt.Sprintf("%d %s not recorded", s.Uncounted, plural(s.Uncounted, "run", "runs"))
+		}
+		return out
+	}
+	all := row("All", runs, prices)
+	all.All = true
+	return []originRow{row(originShipped, shipped, there), row(originLocal, local, here), all}
 }
 
 // runPrices are the runs' dollars as shown, adding up to those of all. A group
@@ -279,14 +393,14 @@ func runKinds(runs []evals.StoredRun, prices []money) []bar {
 	return out
 }
 
-func newRunRow(r evals.StoredRun, shown money, corpus, prompts string) runRow {
+func newRunRow(r evals.StoredRun, shown money, ref evalsRef) runRow {
 	t, spent := r.Totals, r.Spent()
 	row := runRow{Date: runDay(r), Number: "Run " + strconv.Itoa(r.Number), Model: r.Model, Effort: r.Effort,
-		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases),
-		Corpus: version("corpus", r.Corpus, corpus), Prompts: version("prompts", r.Prompts, prompts),
+		Origin: originOf(r), JSON: runFileHref(r.ID), File: r.File,
+		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases), Tested: tested(r, ref),
 		Caught: ratioOf(t.Caught, t.Seeded), Critical: ratioOf(t.CriticalCaught, t.CriticalExpected), Judge: ratioOf(t.AloneAgree, t.Alone),
 		False: cell{Text: strconv.Itoa(t.CriticalFalse)}, Calls: dash, Tokens: dash, Time: minutes(r.Seconds),
-		Price: "Not priced", PriceNote: unpricedNote(spent.Unpriced)}
+		Price: "Not priced"}
 	if !within(t.CriticalFalse, t.CriticalExpected) {
 		row.False.Class = classBad
 	}
@@ -298,30 +412,49 @@ func newRunRow(r evals.StoredRun, shown money, corpus, prompts string) runRow {
 		row.TokensNote = percent(spent.CachedTokens, spent.InputTokens) + " cached, " + count(spent.OutputTokens) + " out"
 	}
 	if shown.nano > 0 {
-		row.Price = price(shown)
+		row.Price, row.PriceNote = price(shown), unpricedNote(spent.Unpriced)
 	}
 	return row
 }
 
-// version is what a run recorded as its own, beside the shipped one. Without a
-// record nothing is known, not even that it is another.
-func version(what, recorded, shipped string) versionView {
-	switch recorded {
-	case "":
-		return versionView{Label: capital(what) + " not recorded"}
-	case shipped:
-		return versionView{Label: capital(what), Value: recorded, Title: "the one this release ships"}
+// tested compares by the fingerprints alone: a version is a name, and two
+// releases can share a corpus. Without a record nothing is known, not even that
+// it is another.
+func tested(r evals.StoredRun, ref evalsRef) testedView {
+	v := testedView{Version: "Version not recorded"}
+	if r.Version != "" {
+		v.Version = "Maloney " + r.Version
 	}
-	return versionView{Label: "Older " + what, Value: recorded, Title: "not the one this release ships"}
+	var prints []string
+	for _, f := range []struct{ what, recorded, shipped string }{{"corpus", r.Corpus, ref.corpus}, {"prompts", r.Prompts, ref.prompts}} {
+		switch f.recorded {
+		case "":
+			v.State = append(v.State, capital(f.what)+" not recorded")
+			continue
+		case f.shipped:
+		default:
+			v.State = append(v.State, "Older "+f.what)
+		}
+		prints = append(prints, f.what+" "+f.recorded)
+	}
+	switch {
+	case r.Corpus == "" && r.Prompts == "":
+		v.State = []string{"Corpus and prompts not recorded"}
+	case len(v.State) == 0:
+		v.State = []string{"Same corpus and prompts as this release"}
+	}
+	v.Title = strings.Join(prints, ", ")
+	return v
 }
 
-func newEvalRun(r evals.StoredRun, shown money, cases []evals.Case, corpus string, latest bool) evalRun {
+func newEvalRun(r evals.StoredRun, shown money, ref evalsRef, latest bool) evalRun {
+	cases, corpus := ref.cases, ref.corpus
 	losses := r.Losses(cases)
 	v := evalRun{ID: r.ID, Headline: "Run of " + runDay(r) + ", run " + strconv.Itoa(r.Number), Result: resultTiles(r, shown, losses)}
 	if latest {
 		v.Pills = append(v.Pills, cell{Text: "Latest", Class: "run"})
 	}
-	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"})
+	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"}, cell{Text: originOf(r), Class: "own"})
 
 	kind := []span{plain("Standard run, ")}
 	per := " per case"
@@ -339,12 +472,9 @@ func newEvalRun(r evals.StoredRun, shown money, cases []evals.Case, corpus strin
 		}
 		v.Facts = append(v.Facts, filler)
 	}
-	of := version("corpus", r.Corpus, corpus)
-	tested := []span{plain("%s", of.Label)}
-	if of.Value != "" {
-		tested = append(tested, plain(" "), span{Text: of.Value, Class: classCode})
-	}
-	v.Facts = append(v.Facts, append(tested, plain(", "), strong("%d", r.Totals.Cases), plain(" %s", plural(r.Totals.Cases, "case", "cases"))))
+	had := tested(r, ref)
+	v.Facts = append(v.Facts, []span{strong("%d", r.Totals.Cases), plain(" %s", plural(r.Totals.Cases, "case", "cases"))},
+		[]span{plain("%s", had.Version)}, []span{plain("%s", strings.Join(had.State, ", "))})
 
 	v.CasesNote = "A case opens to its code."
 	switch r.Corpus {
@@ -743,21 +873,42 @@ func evalsHref(run string, c caseChoice, fragment string) string {
 	return u.String()
 }
 
-// noRun answers for a run that is not recorded.
-var noRun = bare(http.StatusNotFound, CSP, "notice", noticeView{
-	bareView: bareFrame("No such run", false),
-	Text:     "No eval run is recorded under this id.",
-})
+// runFileHref is the run's result file.
+func runFileHref(run string) string {
+	return evalsPath + "/run.json?" + url.Values{"run": {run}}.Encode()
+}
 
-// evals serves the page: ?run= picks a run by its id, the latest without one,
+// noRun answers for a run that is not recorded; nested on the file's path, one
+// level down.
+func noRun(nested bool) http.Handler {
+	style := css
+	if nested {
+		style = nestedCSS
+	}
+	return bare(http.StatusNotFound, csp(style, "'none'"), "notice", noticeView{
+		bareView: bareFrame("No such run", nested),
+		Text:     "No eval run is recorded under this id.",
+	})
+}
+
+var noRunPage, noRunFile = noRun(false), noRun(true)
+
+// evals serves the page: ?run= picks a run by its id, evals.Newest without one,
 // ?cases= the cases, all of them for a value that is none of the choices.
-func (d Deps) evals(v evalsData) http.HandlerFunc {
+func (d Deps) evals(ref evalsRef, read func() (evals.Recorded, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		rec, err := read()
+		if err != nil {
+			httpx.ServerError(w, r, err, "status unavailable")
+			return
+		}
 		q := r.URL.Query()
-		id := q.Get("run")
-		picked := slices.IndexFunc(v.runs, func(run evalRun) bool { return id == "" || run.ID == id })
+		picked := evals.Newest(rec.Runs, ref.corpus, ref.prompts)
+		if id := q.Get("run"); id != "" {
+			picked = indexOfRun(rec.Runs, id)
+		}
 		if picked < 0 {
-			noRun.ServeHTTP(w, r)
+			noRunPage.ServeHTTP(w, r)
 			return
 		}
 		show := caseChoices[0]
@@ -766,25 +917,46 @@ func (d Deps) evals(v evalsData) http.HandlerFunc {
 				show = c
 			}
 		}
-		render(w, r, "evals.html", v.page(d, picked, show))
+		render(w, r, "evals.html", d.evalsPage(rec, ref, picked, show))
 	}
 }
 
-// page is the picked run's page; v stays as it is.
-func (v evalsData) page(d Deps, picked int, show caseChoice) evalsPage {
-	run := v.runs[picked]
-	p := evalsPage{frame: d.baseFrame(), Together: v.together, Kinds: v.kinds, Sizes: v.sizes, Run: run,
-		Filter: filterView{Label: "Show"}}
+func indexOfRun(runs []evals.StoredRun, id string) int {
+	return slices.IndexFunc(runs, func(r evals.StoredRun) bool { return r.ID == id })
+}
+
+// evalsFile hands out a run's result file as it is stored.
+func (d Deps) evalsFile(w http.ResponseWriter, r *http.Request) {
+	rec, err := d.Evals.Recorded()
+	if err != nil {
+		httpx.ServerError(w, r, err, "status unavailable")
+		return
+	}
+	i := indexOfRun(rec.Runs, r.URL.Query().Get("run"))
+	if i < 0 {
+		noRunFile.ServeHTTP(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	// A loaded run's name has no character to escape: it is made of a date, a
+	// number and what fileSafe leaves.
+	w.Header().Set("Content-Disposition", `attachment; filename="`+rec.Runs[i].File+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(rec.Runs[i].Raw)
+}
+
+// evalsPage is the page with runs[picked] shown.
+func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseChoice) evalsPage {
+	p := evalsView(rec, ref, picked, show)
+	run, facts := p.Run, p.Facts
+	p.frame = d.baseFrame()
 	p.Title = evalsTab + "\u2002·\u2002Maloney"
 	p.Tabs = mainTabs(evalsTab)
-	p.Headline, p.Facts = "All runs", v.facts
-	p.Lede = []span{plain("Every run that ships with this release, newest first, each with the model it asked. Pick a run to see its cases below. " +
-		"Runs differ in size and in their cases: compare a row with one of its kind.")}
+	p.Headline, p.Facts = "All runs", facts
+	p.Lede = []span{plain("Every run that ships with this release or was made on this instance, newest first, each with the model it asked. " +
+		"Pick a run to see its cases below. Runs differ in size and in their cases: compare a row with one of its kind.")}
 	p.Note = "Version " + d.Version + "."
-	p.Rows = slices.Clone(v.rows)
-	for i := range p.Rows {
-		p.Rows[i].Href, p.Rows[i].Current = evalsHref(v.runs[i].ID, show, "run"), i == picked
-	}
+	p.Filter = filterView{Label: "Show"}
 	for _, c := range caseChoices {
 		n := 0
 		for _, g := range run.groups {

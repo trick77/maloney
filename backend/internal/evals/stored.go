@@ -90,6 +90,19 @@ func Newest(runs []StoredRun, corpus, prompts string) int {
 	return 0
 }
 
+// ByOrigin splits runs into the shipped ones and those made on this instance,
+// their order kept.
+func ByOrigin(runs []StoredRun) (shipped, local []StoredRun) {
+	for _, r := range runs {
+		if r.Local {
+			local = append(local, r)
+		} else {
+			shipped = append(shipped, r)
+		}
+	}
+	return shipped, local
+}
+
 // arrange sorts the runs, newest first, and gives them their IDs.
 func arrange(runs []StoredRun) {
 	slices.SortFunc(runs, newestFirst)
@@ -165,6 +178,14 @@ func (r StoredRun) consistent() error {
 		got.Repeats != want.Repeats || !maps.Equal(got.Dropped, want.Dropped),
 		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree:
 		return errors.New("the cases do not add up to the totals")
+	}
+	// Far above any run, far below what a sum over many would overflow at.
+	const most = 1e15
+	s := r.Spent()
+	for _, n := range []int64{int64(s.Calls), s.InputTokens, s.CachedTokens, s.OutputTokens, s.NanoUSD, int64(s.Unpriced)} {
+		if n < 0 || n > most {
+			return errors.New("calls, tokens or dollars out of range")
+		}
 	}
 	for _, c := range r.Cases {
 		for _, ch := range c.Chunks {

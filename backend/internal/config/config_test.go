@@ -165,9 +165,9 @@ func TestParseNanoUSD(t *testing.T) {
 		"007":          7_000_000_000,
 		"9223372035":   9_223_372_035_000_000_000,
 	} {
-		got, ok := parseNanoUSD(in)
+		got, ok := ParseNanoUSD(in)
 		if !ok || got != want {
-			t.Errorf("parseNanoUSD(%q) = %d, %v; want %d", in, got, ok, want)
+			t.Errorf("ParseNanoUSD(%q) = %d, %v; want %d", in, got, ok, want)
 		}
 	}
 }

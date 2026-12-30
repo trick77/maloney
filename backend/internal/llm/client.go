@@ -22,6 +22,7 @@ type Client struct {
 	model   string
 	effort  string
 	timeout time.Duration
+	noPrice bool
 }
 
 // Options is what a team's client is built from.
@@ -126,7 +127,8 @@ func New(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("llm: model %q is not routed through the gateway, so the team key cannot be used: add it to %s",
 			opt.Model, llmwire.GatewayModelsEnv)
 	}
-	return &Client{wire: wire, model: opt.Model, effort: opt.ReasoningEffort, timeout: timeout}, nil
+	return &Client{wire: wire, model: opt.Model, effort: opt.ReasoningEffort, timeout: timeout,
+		noPrice: p.Gateway == "" && p.Cost == nil}, nil
 }
 
 // teamLookup answers the gateway's key variable with the team's key and
@@ -175,6 +177,10 @@ func CheckProfile(reg *llmwire.Registry, model, effort string) (*llmwire.Profile
 
 // Model is the llmwire profile id this client was built for.
 func (c *Client) Model() string { return c.model }
+
+// NoPrice reports that no call will carry a cost: the model is asked at its
+// vendor, and its profile has no rate. Behind a gateway only an answer tells.
+func (c *Client) NoPrice() bool { return c.noPrice }
 
 // CallTimeout is the wall-clock cap armed on every call.
 func (c *Client) CallTimeout() time.Duration { return c.timeout }

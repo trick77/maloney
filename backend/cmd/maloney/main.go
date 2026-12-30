@@ -2,6 +2,7 @@
 // on a daily schedule.
 //
 //	maloney serve         run the service (default)
+//	maloney evals         score the prompts with a team's model (paid calls)
 //	maloney version       print the version and exit
 //	maloney -healthcheck  probe /readyz, exit 0 on a 2xx (the container healthcheck)
 //
@@ -16,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"time"
 	_ "time/tzdata" // TZ loads whatever zoneinfo the image ships, or none
 
 	"github.com/trick77/ship/kit/env"
@@ -28,7 +30,7 @@ import (
 	"github.com/trick77/maloney/internal/config"
 )
 
-const usage = "usage: maloney [serve|version|-healthcheck]"
+const usage = "usage: maloney [serve|evals -team <slug>|version|-healthcheck]"
 
 func main() {
 	os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))
@@ -50,6 +52,10 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		}
 		slog.Info("stopped")
 		return 0
+	case "evals":
+		ctx, stop := run.Context(context.Background())
+		defer stop()
+		return runEvals(ctx, args[1:], stdout, stderr, config.OSLookup, time.Now)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
 		return 0

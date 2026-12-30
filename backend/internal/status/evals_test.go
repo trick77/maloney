@@ -145,7 +145,7 @@ func checkFindings(t *testing.T, run string) {
 	if n := beside("false criticals?"); n != falseCritical {
 		t.Errorf("%d false criticals in the cases, the tile has %d", n, falseCritical)
 	}
-	if m := regexp.MustCompile(`False criticals \d+ (.*?) Judge's`).FindStringSubmatch(text); m == nil || addUp(m[1], `(\d+)`) != falseCritical {
+	if m := regexp.MustCompile(`False criticals \d+ (.*?)Judge's`).FindStringSubmatch(text); m == nil || addUp(m[1], `(\d+)`) != falseCritical {
 		t.Errorf("%d false criticals, by category %q", falseCritical, m)
 	}
 	e := numbers(t, text, `Extra findings (\d+) (?:(\d+) of them without a verdict, )?(?:(\d+) of them (?:a )?false criticals?, )?`)
@@ -323,9 +323,9 @@ func TestEvals_origin(t *testing.T) {
 	h := Routes(d)
 	shipped := storedRuns(t)
 	sentence := regexp.MustCompile(`<p class="panel origin">(.*?)</p>`)
-	check := func(when, id, want string) string {
+	check := func(when, query, id, want string) string {
 		t.Helper()
-		_, body := get(t, h, "/evals")
+		_, body := get(t, h, "/evals"+query)
 		all, _ := parts(t, body)
 		if got := shownRun(t, all); got != id {
 			t.Errorf("%s: %s is shown, want %s", when, got, id)
@@ -339,10 +339,12 @@ func TestEvals_origin(t *testing.T) {
 		}
 		return all
 	}
-	model := shipped[0].Model
-	const unrecorded = "the run shown did not record its corpus and prompts, so its figures are not those of this release."
-	from := ": the figures below come from runs shipped with the release, made with " + model + " ; " + unrecorded
-	check("no directory", shipped[0].ID, "No run on this instance yet"+from)
+	model, oldest := shipped[0].Model, shipped[len(shipped)-1].ID
+	made := ": the figures below come from runs shipped with the release, made with " + model
+	from := made + " ."
+	check("no directory", "", shipped[0].ID, "No run on this instance yet"+from)
+	check("no directory, the oldest picked", "?run="+oldest, oldest, "No run on this instance yet"+made+
+		" ; the run shown did not record its corpus and prompts, so its figures are not those of this release.")
 
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatal(err)
@@ -354,21 +356,22 @@ func TestEvals_origin(t *testing.T) {
 		}
 	}
 	put(shipped[0].File, shipped[0].Raw)
-	all := check("a copy of a shipped run", shipped[0].ID, "Every run on this instance ships with the release too"+from)
+	all := check("a copy of a shipped run", "", shipped[0].ID, "Every run on this instance ships with the release too"+from)
 	if n := strings.Count(all, `data-label="Tested"`); n != len(shipped) {
 		t.Errorf("%d rows for %d runs", n, len(shipped))
 	}
 	put("2027-01-01-<b>.json", []byte("{"))
-	all = check("a broken file", shipped[0].ID, "No readable run on this instance"+from)
+	all = check("a broken file", "", shipped[0].ID, "No readable run on this instance"+from)
 	wantAll(t, all, `<h2>Unreadable</h2>`, `<span class="code">2027-01-01-&lt;b&gt;.json</span>: unexpected end of JSON input`)
 
 	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
 	const old = "instance-2027-01-03-mimo-v2.6-pro-high"
-	all = check("a run with other prompts", old, "The run shown below had older prompts: its figures are not those of this release.")
+	check("a run with other prompts", "", shipped[0].ID, "")
+	all = check("a run with other prompts picked", "?run="+old, old, "The run shown below had older prompts: its figures are not those of this release.")
 	wantAll(t, all, `title="Corpus `+shippedRef().corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
 
 	instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
-	all = check("an older run of this state", "instance-2027-01-02-mimo-v2.6-pro-high", "")
+	all = check("an older run of this state", "", "instance-2027-01-02-mimo-v2.6-pro-high", "")
 	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
 		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
 	if a, b := strings.Count(all, `<span class="l2">This instance</span>`), strings.Count(all, `<span class="l2">Shipped</span>`); a != 2 || b != len(shipped) {
@@ -378,7 +381,7 @@ func TestEvals_origin(t *testing.T) {
 	if err := os.RemoveAll(path); err != nil {
 		t.Fatal(err)
 	}
-	check("all removed", shipped[0].ID, "No run on this instance yet"+from)
+	check("all removed", "", shipped[0].ID, "No run on this instance yet"+from)
 }
 
 // What the sentence says when shipped runs are of this state, and of several
@@ -510,7 +513,8 @@ func TestEvals_incompleteRun(t *testing.T) {
 	h := Routes(d)
 	name, raw := answeredRun(t, path, "2027-01-04", 134)
 	id := "instance-" + strings.TrimSuffix(name, ".json")
-	shipped := storedRuns(t)[0].ID
+	runs := storedRuns(t)
+	shipped, oldest := runs[0].ID, runs[len(runs)-1].ID
 	open := func(query string) string {
 		t.Helper()
 		_, body := get(t, h, "/evals"+query)
@@ -524,8 +528,9 @@ func TestEvals_incompleteRun(t *testing.T) {
 	if got := shownRun(t, all); got != shipped {
 		t.Errorf("%s is shown, want the shipped %s", got, shipped)
 	}
-	wantAll(t, all, "No complete run on this instance yet: the run shown below ships with the release and did not record its corpus and prompts, "+
-		"so its figures are not those of this release.", `>134 of 150 scans answered<`)
+	wantAll(t, all, "No complete run on this instance yet: the run shown below ships with the release.", `>134 of 150 scans answered<`)
+	wantAll(t, open("?run="+oldest), "No complete run on this instance yet: the run shown below ships with the release and did not record its corpus and prompts, "+
+		"so its figures are not those of this release.")
 	all = open("?run=" + id)
 	if got := shownRun(t, all); got != id || strings.Contains(all, `class="panel origin"`) {
 		t.Errorf("%s is shown, want %s and nothing said of its origin", got, id)

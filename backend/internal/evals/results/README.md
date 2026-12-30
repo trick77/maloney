@@ -27,8 +27,15 @@ In a file's name every character of model and effort but ASCII letters, digits, 
 
 ## A run made on an instance
 
-`maloney evals -team <slug>` (`compose.yaml`) runs the same corpus with a deployed instance's model and keeps the result
-there, beside the ones shipped from here. It keeps a run only when at least 90% of its scans answered
+`maloney evals` runs the same corpus with the model, effort and gateway of a deployed instance's team and keeps the result
+there, beside the ones shipped from here:
+
+    docker compose exec -T maloney maloney evals -team payments -key-stdin < key.txt
+    kubectl exec -i deploy/maloney -- maloney evals -team payments -key-stdin < key.txt
+    oc exec -i deploy/maloney -- maloney evals -team payments -key-stdin < key.txt
+
+`key.txt` holds a gateway key of your own; a Job takes it from a Secret in `BACKEND_EVALS_LLM_KEY` instead, without
+`-key-stdin` (`compose.yaml`). The team's key is not used: the calls land on the given key's budget. It keeps a run only when at least 90% of its scans answered
 (`MinAnsweredShare`), 135 of 150. To bring it in:
 
 1. On the instance's Evals tab take the run's "JSON" link. The file names model and effort, no team, host or key.

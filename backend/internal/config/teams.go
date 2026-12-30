@@ -286,13 +286,13 @@ func rawScalar(block *yaml.Node, key string) string {
 // order, and the disabled ones by slug with the reason. Every disabled team
 // is logged as team_disabled with its team and reason.
 func LoadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, error) {
-	teams, disabled, _, err := loadTeams(path, lookup)
+	teams, disabled, _, err := loadTeams(path, lookup, true)
 	return teams, disabled, err
 }
 
 // loadTeams is LoadTeams plus what each disabled block still holds
-// (HeldBy), in file order.
-func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[string]string, []*Team, error) {
+// (HeldBy), in file order; without modelKeys as ResolveTeam.
+func loadTeams(path string, lookup func(string) (string, bool), modelKeys bool) ([]*Team, map[string]string, []*Team, error) {
 	blocks, err := readTeamsFile(path)
 	if err != nil {
 		return nil, nil, nil, err
@@ -324,7 +324,7 @@ func loadTeams(path string, lookup func(string) (string, bool)) ([]*Team, map[st
 		if !TeamSlugRE.MatchString(slug) {
 			slug = fmt.Sprintf("teams[%d]", i)
 		}
-		team, err := ResolveTeam(b, lookup)
+		team, err := ResolveTeam(b, lookup, modelKeys)
 		if err != nil {
 			disabled[slug] = err.Error()
 			disabledOrder = append(disabledOrder, slug)
@@ -754,8 +754,9 @@ func secretFromEnv(field, variable string, lookup func(string) (string, bool)) (
 }
 
 // ResolveTeam turns one raw block into a Team with its secrets read. Any
-// fault is a TeamError; the caller disables the team and goes on.
-func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, error) {
+// fault is a TeamError; the caller disables the team and goes on. Without
+// modelKeys the variable of api_key_env is not looked up and APIKey stays "".
+func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool), modelKeys bool) (*Team, error) {
 	tb, err := parseBlock(block)
 	if err != nil {
 		return nil, err
@@ -781,7 +782,7 @@ func ResolveTeam(block *yaml.Node, lookup func(string) (string, bool)) (*Team, e
 		return nil, teamErrorf("model: %v", err)
 	}
 	var apiKey string
-	if tb.apiKeyEnv != "" {
+	if modelKeys && tb.apiKeyEnv != "" {
 		if apiKey, err = secretFromEnv("api_key_env", tb.apiKeyEnv, lookup); err != nil {
 			return nil, err
 		}

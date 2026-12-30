@@ -2,7 +2,7 @@
 // on a daily schedule.
 //
 //	maloney serve         run the service (default)
-//	maloney evals         score the prompts with a team's model (paid calls)
+//	maloney evals         score the prompts with a team's model and a key of your own (paid calls)
 //	maloney version       print the version and exit
 //	maloney -healthcheck  probe /readyz, exit 0 on a 2xx (the container healthcheck)
 //
@@ -30,7 +30,7 @@ import (
 	"github.com/trick77/maloney/internal/config"
 )
 
-const usage = "usage: maloney [serve|evals -team <slug>|version|-healthcheck]"
+const usage = "usage: maloney [serve|evals -team <slug> -key-stdin|version|-healthcheck]"
 
 func main() {
 	os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))
@@ -55,7 +55,7 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 	case "evals":
 		ctx, stop := run.Context(context.Background())
 		defer stop()
-		return runEvals(ctx, args[1:], stdout, stderr, config.OSLookup, time.Now)
+		return runEvals(ctx, args[1:], os.Stdin, stdout, stderr, config.OSLookup, time.Now)
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version.String())
 		return 0

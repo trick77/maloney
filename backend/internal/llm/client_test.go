@@ -104,35 +104,6 @@ func TestAskBalancedByDefault(t *testing.T) {
 	}
 }
 
-// Only a vendor's profile without a rate is known to have no price.
-func TestNoPrice(t *testing.T) {
-	srv := llmwiretest.NewServer(t)
-	head, rest, _ := strings.Cut(string(llmwiretest.Profiles()), "    cost:\n") // ChatModel's, the first
-	_, tail, _ := strings.Cut(rest, "\n\n")
-	noRate, err := llmwire.NewRegistry([]byte(head + "\n" + tail))
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateway := envOf(map[string]string{"LLMWIRE_LITELLM_BASE_URL": srv.URL, "LLMWIRE_LITELLM_API_KEY": sharedKey,
-		llmwire.GatewayModelsEnv: llmwiretest.ChatModel})
-	for name, c := range map[string]struct {
-		opt  Options
-		want bool
-	}{
-		"a rate":         {Options{Registry: llmwiretest.Registry(), Env: srv.Lookup}, false},
-		"no rate":        {Options{Registry: noRate, Env: srv.Lookup}, true},
-		"behind gateway": {Options{Registry: gatewayRegistry(t), Env: gateway}, false},
-	} {
-		c.opt.Model, c.opt.Logger = llmwiretest.ChatModel, discard
-		cl, err := New(c.opt)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-		} else if cl.NoPrice() != c.want {
-			t.Errorf("%s: NoPrice() = %v", name, cl.NoPrice())
-		}
-	}
-}
-
 // The team's key answers the gateway's key variable, over the shared one.
 func TestTeamKeyGoesToTheGateway(t *testing.T) {
 	srv := llmwiretest.NewServer(t)

@@ -44,16 +44,25 @@ const evalsTeams = `teams:
     model: ` + evalsModel + `
 `
 
+// givenKey is the key every run is given.
+const givenKey = "given-key-leak"
+
 // instance is a data dir, a team and a gateway to run the evals against.
 type instance struct {
 	env  map[string]string
 	data string
 }
 
-// newInstance has gateway answer at a path of its own.
+// newInstance has gateway answer at a path of its own, and holds every call to
+// the given key.
 func newInstance(t *testing.T, gateway http.Handler) instance {
 	t.Helper()
-	srv := httptest.NewServer(http.StripPrefix("/gateway-leak", gateway))
+	srv := httptest.NewServer(http.StripPrefix("/gateway-leak", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+givenKey {
+			t.Errorf("a call with %q", got)
+		}
+		gateway.ServeHTTP(w, r)
+	})))
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	teams := filepath.Join(dir, "teams-leak.yaml")
@@ -84,11 +93,27 @@ func fakeGateway(t *testing.T) *fakes.Server {
 	return f
 }
 
-// run is the command at at, its two outputs together.
+// run is the command at at with the key on stdin, its two outputs together.
 func (i instance) run(t *testing.T, at time.Time, args ...string) (code int, out string) {
 	t.Helper()
-	var b strings.Builder
-	code = runEvals(t.Context(), append([]string{"-team", "slug-leak"}, args...), &b, &b, lookup(i.env), func() time.Time { return at })
+	return i.runWith(t, givenKey+"\r\nmore-leak\n", at, append([]string{"-key-stdin"}, args...)...)
+}
+
+// runWith holds the command to never looking up a key of the instance's, the
+// team's or the shared one, and to logging nothing of it.
+func (i instance) runWith(t *testing.T, stdin string, at time.Time, args ...string) (code int, out string) {
+	t.Helper()
+	var b, log strings.Builder
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(logger)
+	code = runEvals(t.Context(), append([]string{"-team", "slug-leak"}, args...), strings.NewReader(stdin), &b, &b, func(name string) (string, bool) {
+		if name == "KEY_LEAK" || name == "LLMWIRE_LITELLM_API_KEY" {
+			t.Errorf("%s is looked up", name)
+		}
+		return lookup(i.env)(name)
+	}, func() time.Time { return at })
+	i.noLeak(t, "the log", log.String())
 	return code, b.String()
 }
 
@@ -172,8 +197,97 @@ func failAfter(t *testing.T, n int64) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"error": {"message": "key team-key-leak of account-leak refused", "code": "code-leak"}}`)
+		_, _ = io.WriteString(w, `{"error": {"message": "key `+givenKey+` of account-leak refused", "code": "code-leak"}}`)
 	})
+}
+
+// The team's key can be missing, wrong or no variable at all: the given one is
+// asked with, whichever way it comes.
+func TestRunEvals_givenKey(t *testing.T) {
+	at := time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC)
+	args := []string{"-cases", "control-clean-go", "-samples", "1"}
+	for name, change := range map[string]func(t *testing.T, i instance){
+		"unset": func(_ *testing.T, i instance) { delete(i.env, "KEY_LEAK") },
+		"wrong": func(_ *testing.T, i instance) { i.env["KEY_LEAK"] = "wrong-leak" },
+		"no variable's name": func(t *testing.T, i instance) {
+			teams := strings.Replace(evalsTeams, "api_key_env: KEY_LEAK", "api_key_env: sk-pasted-leak", 1)
+			if err := os.WriteFile(i.env[config.EnvTeamsConfig], []byte(teams), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := newInstance(t, fakeGateway(t).Handler())
+			change(t, i)
+			check := func(way string, code int, out string) {
+				t.Helper()
+				if code != 0 || !strings.Contains(out, "result: evals/") {
+					t.Errorf("%s: exit %d, %s", way, code, out)
+				}
+				i.noLeak(t, "the output", out)
+			}
+			code, out := i.run(t, at, args...)
+			check("stdin", code, out)
+			i.env[config.EnvEvalsLLMKey] = givenKey + "\n"
+			code, out = i.runWith(t, "", at, args...)
+			check("environment", code, out)
+			files := i.files(t)
+			if len(files) != 2 {
+				t.Errorf("files %v", files)
+			}
+			for _, f := range files {
+				blob, err := os.ReadFile(filepath.Join(i.data, "evals", f))
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.noLeak(t, "the result", string(blob))
+			}
+		})
+	}
+	t.Run("refused by the gateway", func(t *testing.T) {
+		i := newInstance(t, failAfter(t, 0))
+		i.env[config.EnvEvalsLLMKey] = givenKey
+		code, out := i.runWith(t, "", at, args...)
+		if code != 2 || !strings.Contains(out, "status 401, authentication failed") {
+			t.Errorf("exit %d, %s", code, out)
+		}
+		i.noLeak(t, "the output", out)
+	})
+}
+
+// Exactly one key, or no call: the team's and the shared one are there.
+func TestRunEvals_noKey(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		env   string // "-" is unset
+		stdin string
+		args  []string
+		want  string
+	}{
+		{"none", "-", givenKey, nil, "no key given:"},
+		{"both", givenKey, givenKey, []string{"-key-stdin"}, "two keys given:"},
+		{"empty stdin", "-", "", []string{"-key-stdin"}, "the key on stdin is empty;"},
+		{"empty first line", "-", " \n" + givenKey, []string{"-key-stdin"}, "the key on stdin is empty;"},
+		{"empty variable", " ", givenKey, nil, "the key in " + config.EnvEvalsLLMKey + " is empty"},
+		{"as the flag's value", "-", "", []string{"-key-stdin=" + givenKey}, "an unknown flag, or a flag without a value it takes"},
+		{"as an argument", "-", givenKey, []string{"-key-stdin", givenKey}, "nothing but flags"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := noCalls(t)
+			// Blank it stays out of env, whose values noLeak looks for.
+			run := i
+			run.env = maps.Clone(i.env)
+			if tc.env != "-" {
+				run.env[config.EnvEvalsLLMKey] = tc.env
+			}
+			var b strings.Builder
+			code := runEvals(t.Context(), append([]string{"-team", "slug-leak"}, tc.args...), strings.NewReader(tc.stdin), &b, &b, lookup(run.env), time.Now)
+			if code != 2 || !strings.Contains(b.String(), tc.want) {
+				t.Errorf("exit %d, %s; want %q", code, b.String(), tc.want)
+			}
+			i.noLeak(t, "the output", b.String())
+		})
+	}
 }
 
 // A run that is cut short, or that too few scans answered, exits 2 without a
@@ -276,7 +390,7 @@ func TestRunEvals_badConfig(t *testing.T) {
 		{"not YAML", "teams: [slug-leak", nil, file},
 		{"duplicate slug", evalsTeams + strings.TrimPrefix(evalsTeams, "teams:\n"), nil, file},
 		{"two teams claiming one repo", evalsTeams + strings.ReplaceAll(strings.TrimPrefix(evalsTeams, "teams:\n"), "slug: ", "slug: other-"), nil, file},
-		{"model not on the gateway", "", map[string]string{"LLMWIRE_LITELLM_MODELS": ""}, "-team: the team is disabled;"},
+		{"model not on the gateway", "", map[string]string{"LLMWIRE_LITELLM_MODELS": ""}, "the gateway's settings (LLMWIRE_LITELLM_*) are not valid or lack the team's model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := noCalls(t)

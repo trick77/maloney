@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/trick77/maloney/internal/app"
@@ -16,18 +18,20 @@ import (
 )
 
 // runEvals scores the shipped prompts on the shipped corpus with a team's
-// model, effort, gateway and key, as the team's scans use them, and stores the
-// result for the Evals page. Exit codes as cmd/evals. It opens no database, so
+// model, effort and gateway, as the team's scans use them, and stores the
+// result for the Evals page. The key is the caller's, never the team's: whoever
+// starts a run pays for it. Exit codes as cmd/evals. It opens no database, so
 // no daily budget counts its calls: -max-calls and -max-usd bound them.
 //
 // Nothing it prints or stores names the team, the gateway or a path of the
 // host: the result is made to be published, the output to be pasted. So a
 // refusal repeats neither a configuration error nor what was typed, the slug
 // included.
-func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time) int {
+func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time) int {
 	fl := flag.NewFlagSet("maloney evals", flag.ContinueOnError)
 	fl.SetOutput(io.Discard) // its errors quote the arguments
-	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked (required)")
+	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked, at its effort and gateway (required); its key is not used")
+	keyStdin := fl.Bool("key-stdin", false, "read the gateway key to ask with from stdin, its first line; else "+config.EnvEvalsLLMKey+" holds it")
 	samples := fl.Int("samples", 5, "answers per case; rates are over them")
 	only := fl.String("cases", "", "comma-separated case names; empty is all")
 	parallel := fl.Int("parallel", 3, "cases in flight")
@@ -65,13 +69,17 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	if scans := len(cases) * *samples; scans > *maxCalls {
 		return fail(fmt.Errorf("the scans alone are %d calls, over -max-calls %d: raise it or lower -samples", scans, *maxCalls))
 	}
+	key, err := evalsKey(*keyStdin, stdin, lookup)
+	if err != nil {
+		return fail(err)
+	}
 
 	// The configuration logs its other teams' faults, llmwire every call: the
 	// service's log has the one, the summary the other.
 	logger := slog.Default()
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	defer slog.SetDefault(logger)
-	cfg, err := config.Load(lookup)
+	cfg, err := config.LoadWithoutModelKeys(lookup)
 	if err != nil {
 		if _, envErr := config.LoadEnv(lookup); envErr != nil {
 			return fail(errEnv)
@@ -82,13 +90,9 @@ func runEvals(ctx context.Context, args []string, stdout, stderr io.Writer, look
 	if err != nil {
 		return fail(err)
 	}
-	client, err := app.ModelClient(team, lookup, slog.Default())
+	client, err := app.ModelClient(team, key, lookup, slog.Default())
 	if err != nil {
-		// The service disables such a team when it starts.
-		return fail(errDisabled)
-	}
-	if limits.NanoUSD > 0 && client.NoPrice() {
-		return fail(fmt.Errorf("-max-usd: model %s has no price, so its dollars cannot be limited; use -max-calls", team.Model))
+		return fail(errGateway)
 	}
 	counter, err := tokens.New()
 	if err != nil {
@@ -131,8 +135,36 @@ var (
 	errEnv       = errors.New("an environment variable of the instance is not valid; the service's log says which, at its start")
 	errTeamsFile = errors.New("the teams file is missing or not valid; the service's log says why, at its start")
 	errDisabled  = errors.New("-team: the team is disabled; the service's log says why, at its start (team_disabled)")
+	errGateway   = errors.New("the gateway's settings (LLMWIRE_LITELLM_*) are not valid or lack the team's model, and the given key is good only there")
 	errNoTeam    = errors.New("-team: no such team; the service's log names those it has, at its start (team_ready, team_disabled)")
 )
+
+// evalsKey is the key given with the call, never "": without one llmwire would
+// fall back to the gateway key the teams share. A blank variable counts as none
+// beside -key-stdin.
+func evalsKey(fromStdin bool, stdin io.Reader, lookup func(string) (string, bool)) (string, error) {
+	key, set := lookup(config.EnvEvalsLLMKey)
+	key = strings.TrimSpace(key)
+	switch {
+	case fromStdin && key != "":
+		return "", errors.New("two keys given: use either -key-stdin or " + config.EnvEvalsLLMKey)
+	case !fromStdin && !set:
+		return "", errors.New("no key given: a run needs its own gateway key, on stdin with -key-stdin or in " + config.EnvEvalsLLMKey + "; a team's is never used")
+	case !fromStdin && key == "":
+		return "", errors.New("the key in " + config.EnvEvalsLLMKey + " is empty")
+	case !fromStdin:
+		return key, nil
+	}
+	const longest = 64 << 10
+	line, err := bufio.NewReader(io.LimitReader(stdin, longest)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", errors.New("the key could not be read from stdin")
+	}
+	if key = strings.TrimSpace(line); key == "" {
+		return "", errors.New("the key on stdin is empty; kubectl exec and docker exec pass stdin on only with -i")
+	}
+	return key, nil
+}
 
 // teamOf is the enabled team slug names.
 func teamOf(cfg *config.Config, slug string) (*config.Team, error) {

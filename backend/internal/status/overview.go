@@ -69,10 +69,10 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 		v.Teams = append(v.Teams, teamRow{Slug: slug, Reason: d.Disabled[slug],
 			Scanning: cell{Text: "Disabled", Class: "bad"}, Today: cell{Text: "None", Class: classNone}})
 	}
-	v.Tabs = mainTabs("Teams")
+	v.Tabs = d.nav(nil, "")
 	v.Headline = overviewHeadline(scanning, len(v.Teams))
 	if len(d.Teams) > 0 {
-		v.Lede = criticalLede(open)
+		v.Lede = criticalLede(open, d.wording(), true)
 	}
 	if n := len(d.Disabled); n > 0 {
 		v.Lede = append(v.Lede, plain(" %s %s disabled, the reason is in the table.", capital(words(n)), plural(n, "team is", "teams are")))
@@ -96,7 +96,7 @@ func overviewHeadline(scanning, teams int) string {
 
 func (d Deps) teamRow(r *http.Request, t *config.Team, now time.Time) (teamRow, store.OpenCriticalFigures, error) {
 	ctx := r.Context()
-	v := teamRow{Slug: t.Slug, Href: teamHref("./", t.Slug), Scanning: scanningPill(t), Max: d.Scan.MaxCallsPerDay}
+	v := teamRow{Slug: t.Slug, Href: d.href(t, "./", nil, ""), Scanning: scanningPill(t), Max: d.Scan.MaxCallsPerDay}
 	list := d.repoList(t)
 	open, err := store.OpenCritical(ctx, d.DB, t.Slug, list.holds)
 	if err != nil {

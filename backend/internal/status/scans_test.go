@@ -416,12 +416,12 @@ func TestRepoState(t *testing.T) {
 			next: "Over the clone size limit; tried again after a new commit"},
 	} {
 		r := teamRepo{Status: &store.RepoStatus{LastScan: c.scan, LivePR: c.pr}, Held: !c.gone}
-		state, next := repoState(r, !c.off, c.live)
+		state, next := repoState(r, withTeams, !c.off, c.live)
 		if state.Text != c.text || state.Class != c.class || next != c.next {
 			t.Errorf("%+v: %q %q %q, want %q %q %q", c.scan, state.Text, state.Class, next, c.text, c.class, c.next)
 		}
 	}
-	if state, next := repoState(teamRepo{Held: true}, false, false); state.Text != "Not scanned yet" || next != "Waits until scanning is on" {
+	if state, next := repoState(teamRepo{Held: true}, withTeams, false, false); state.Text != "Not scanned yet" || next != "Waits until scanning is on" {
 		t.Errorf("not scanned, scanning off: %q %q", state.Text, next)
 	}
 }

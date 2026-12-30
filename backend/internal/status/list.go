@@ -29,12 +29,14 @@ type choice struct {
 	keep         []string
 }
 
-// The filters' values, the default first.
+// The filters' values, the default first. A scan-only team has no stateMuted: a
+// mute is a reply in a report PR.
 var (
+	stateMuted   = choice{"muted", "Muted", []string{store.StateMuted}}
 	stateChoices = []choice{
 		{"open", "Open", []string{store.StateOpen}},
 		{"resolved", "Resolved", []string{store.StateResolved}},
-		{"muted", "Muted", []string{store.StateMuted}},
+		stateMuted,
 		{"all", "All", nil},
 	}
 	verdictChoices = []choice{
@@ -63,18 +65,17 @@ func filterOf(q url.Values) listFilter {
 	return listFilter{state: pick(stateChoices, q.Get("state")), verdict: pick(verdictChoices, q.Get("verdict"))}
 }
 
-// href is the team's Findings tab under f, relative as the tabs' links are,
-// at the list. Defaults are left out.
-func (f listFilter) href(team string) string {
-	q := url.Values{"team": {team}}
+// listHref is the team's Findings tab under f, relative as the tabs' links
+// are, at the list. Defaults are left out.
+func (d Deps) listHref(t *config.Team, f listFilter) string {
+	q := url.Values{}
 	if f.state.value != stateChoices[0].value {
 		q.Set("state", f.state.value)
 	}
 	if f.verdict.value != verdictChoices[0].value {
 		q.Set("verdict", f.verdict.value)
 	}
-	u := url.URL{Path: "findings", RawQuery: q.Encode(), Fragment: "judged"}
-	return u.String()
+	return d.href(t, "findings", q, "judged")
 }
 
 // filterView is one filter as a row of links.
@@ -83,15 +84,20 @@ type filterView struct {
 	Choices []tabView
 }
 
-func (f listFilter) view(team string) []filterView {
+// filters are the list's two filters with the request's choice marked.
+func (d Deps) filters(t *config.Team) []filterView {
+	f := d.filter
 	state, verdict := filterView{Label: "State"}, filterView{Label: "Verdict"}
 	for _, c := range stateChoices {
+		if t.ScanOnly && c.value == stateMuted.value {
+			continue
+		}
 		to := listFilter{state: c, verdict: f.verdict}
-		state.Choices = append(state.Choices, tabView{Label: c.label, Href: to.href(team), Current: c.value == f.state.value})
+		state.Choices = append(state.Choices, tabView{Label: c.label, Href: d.listHref(t, to), Current: c.value == f.state.value})
 	}
 	for _, c := range verdictChoices {
 		to := listFilter{state: f.state, verdict: c}
-		verdict.Choices = append(verdict.Choices, tabView{Label: c.label, Href: to.href(team), Current: c.value == f.verdict.value})
+		verdict.Choices = append(verdict.Choices, tabView{Label: c.label, Href: d.listHref(t, to), Current: c.value == f.verdict.value})
 	}
 	return []filterView{state, verdict}
 }
@@ -123,12 +129,15 @@ type findingView struct {
 // listOf is the team's list. A finding of a repository the team gave up stays
 // in it and says so: the figures above leave it out.
 func listOf(ctx context.Context, d Deps, t *config.Team, repos repoList, now time.Time) (listView, error) {
+	if t.ScanOnly && d.filter.state.value == stateMuted.value {
+		d.filter.state = stateChoices[0]
+	}
 	fs, err := store.ListFindings(ctx, d.DB, store.FindingFilter{Team: t.Slug, States: d.filter.state.keep,
 		Verdicts: d.filter.verdict.keep, Limit: ListLimit + 1})
 	if err != nil {
 		return listView{}, err
 	}
-	v := listView{Filters: d.filter.view(t.Slug)}
+	v := listView{Filters: d.filters(t)}
 	if len(fs) > ListLimit {
 		fs = fs[:ListLimit]
 		v.Cut = fmt.Sprintf("Only the newest %d are shown.", ListLimit)
@@ -136,7 +145,7 @@ func listOf(ctx context.Context, d Deps, t *config.Team, repos repoList, now tim
 	for _, f := range fs {
 		row := d.findingRow(t, f, now)
 		if !repos.holds(row.Project, row.Repo) {
-			row.Notes = append(row.Notes, "Repository not in the team's latest list")
+			row.Notes = append(row.Notes, d.wording().noteNotListed)
 		}
 		v.Rows = append(v.Rows, row)
 	}
@@ -161,8 +170,12 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 		v.Verdict = cell{Text: "Critical", Class: "bad"}
 	}
 	// A critical verdict's reason is always "critical".
-	if f.JudgeReason != nil && *f.JudgeReason != scan.VerdictCritical {
-		v.Reason = capital(strings.ReplaceAll(oneLine(*f.JudgeReason), "_", " "))
+	switch r := f.JudgeReason; {
+	case r == nil || *r == scan.VerdictCritical:
+	case *r == scan.ReasonTeamNotes:
+		v.Reason = d.wording().notes
+	default:
+		v.Reason = capital(strings.ReplaceAll(oneLine(*r), "_", " "))
 	}
 
 	v.Place = oneLine(f.File) + ":" + strconv.Itoa(l.Seen.Line)
@@ -193,6 +206,8 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 			v.State.Title += ", " + at(*f.ResolvedAt)
 		}
 		v.Notes = append(v.Notes, how)
+	case t.ScanOnly:
+		v.State = cell{Text: "Open"}
 	case l.Report != nil:
 		v.State = cell{Text: "Reported", Class: "run"}
 	default:

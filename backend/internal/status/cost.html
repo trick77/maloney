@@ -50,7 +50,7 @@
 <div class="h2"><h2>By repository</h2>{{with .Project}}<p>All in {{$.Tab.Noun}} <span class="code">{{.}}</span>.</p>{{end}}</div>
 <div class="panel scroll">
 {{if .Repos}}  <table class="t cards costs">
-    <thead><tr><th scope="col">Repository</th><th scope="col" class="num" title="Model calls made in the period">Cost</th><th scope="col" class="num" title="All calls of the repository's newest scan, before the period too">Last scan</th><th scope="col" title="Of the team's cost in the period">Share</th></tr></thead>
+    <thead><tr><th scope="col">Repository</th><th scope="col" class="num" title="Model calls made in the period">Cost</th><th scope="col" class="num" title="All calls of the repository's newest scan, before the period too">Last scan</th><th scope="col" title="Of the {{if not $.Teamless}}team's {{end}}cost in the period">Share</th></tr></thead>
     <tbody>
 {{range .Repos}}    <tr>
       <th scope="row"><span class="name">{{.Repo}}</span>{{if not $.Tab.Project}}<span class="l2 code">{{.Project}}</span>{{end}}</th>

@@ -32,6 +32,8 @@ type scansView struct {
 	// RepoHint says how the repositories are listed.
 	RepoHint []span
 	Repos    []repoGroup
+	// Reports: the rows have a report PR column; not for a scan-only team.
+	Reports  bool
 	DaysHint string
 	Days     []dayView
 	Older    []dayView
@@ -197,18 +199,18 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	if err != nil {
 		return scansView{}, nil, err
 	}
-	live := live(t, days)
+	live, w := live(t, days), d.wording()
 
-	var v scansView
+	v := scansView{Reports: !t.ScanOnly}
 	held := heldOf(repos)
 	reads := make([]reading, len(held))
 	for i, r := range held {
 		reads[i] = readingOf(r)
 	}
 	v.Cover, v.CoverSum = coverage(held, reads, live)
-	v.Repos, v.RepoHint = groups(repos, t, live, now)
+	v.Repos, v.RepoHint = groups(repos, t, w, live, now)
 	if !list.loaded {
-		v.RepoHint = append(v.RepoHint, plain(" A run lists the team's repositories first, so ones never scanned may be missing here."))
+		v.RepoHint = append(v.RepoHint, plain("%s", w.unlisted))
 	}
 	for i, day := range days {
 		row := dayRow(day, live && i == 0, now)
@@ -220,11 +222,11 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 		}
 	}
 	l := d.limits()
-	v.DaysHint = fmt.Sprintf("Maloney scans once a day for this team and stops at the first limit it reaches: %s, %s or %s.", l[0], l[1], l[2])
+	v.DaysHint = w.daily + fmt.Sprintf("%s, %s or %s.", l[0], l[1], l[2])
 	if !t.SecurityScan {
-		v.DaysHint = "Scanning is off for this team, so no new run starts."
+		v.DaysHint = w.off
 	}
-	return v, append(coverLede(reads), criticalLede(open)...), nil
+	return v, append(coverLede(reads), criticalLede(open, w, !t.ScanOnly)...), nil
 }
 
 // --- coverage -----------------------------------------------------------------
@@ -377,7 +379,7 @@ func coverLede(reads []reading) []span {
 // groups are the repositories' rows by project, and the hint above them; one
 // project needs no row of its own, the hint names it. A project's sums are over
 // the repositories the team holds (heldOf).
-func groups(repos []teamRepo, t *config.Team, live bool, now time.Time) ([]repoGroup, []span) {
+func groups(repos []teamRepo, t *config.Team, w wording, live bool, now time.Time) ([]repoGroup, []span) {
 	if len(repos) == 0 {
 		return nil, nil
 	}
@@ -391,7 +393,7 @@ func groups(repos []teamRepo, t *config.Team, live bool, now time.Time) ([]repoG
 		}
 		g := len(out) - 1
 		read := readingOf(r)
-		out[g].Repos = append(out[g].Repos, repoRow(r, read, t, live, now))
+		out[g].Repos = append(out[g].Repos, repoRow(r, read, t, w, live, now))
 		if !r.Held {
 			continue
 		}
@@ -436,9 +438,9 @@ func sumOf(reads []reading) string {
 	return sum.files()
 }
 
-func repoRow(r teamRepo, read reading, t *config.Team, live bool, now time.Time) repoView {
+func repoRow(r teamRepo, read reading, t *config.Team, w wording, live bool, now time.Time) repoView {
 	v := repoView{Project: r.Project, Repo: r.Repo, Bar: read.bar(), Read: read.files()}
-	v.State, v.Next = repoState(r, t.SecurityScan, live)
+	v.State, v.Next = repoState(r, w, t.SecurityScan, live)
 	if r.Status == nil {
 		return v
 	}
@@ -463,7 +465,7 @@ func repoRow(r teamRepo, read reading, t *config.Team, live bool, now time.Time)
 // repoState is the state of a repository's newest scan and what happens next,
 // as run.dayWork decides it. scanning: the team's daily scan is on; live: its
 // run is going on.
-func repoState(r teamRepo, scanning, live bool) (state cell, next string) {
+func repoState(r teamRepo, w wording, scanning, live bool) (state cell, next string) {
 	if r.Status == nil {
 		if !scanning {
 			return cell{Text: "Not scanned yet", Class: "off"}, "Waits until scanning is on"
@@ -515,7 +517,7 @@ func repoState(r teamRepo, scanning, live bool) (state cell, next string) {
 		case store.EndTooManyFailures:
 			why, then = "too many failures in a row", "starts over when its turn comes"
 		case store.EndRepoGone:
-			return state, "Repository gone, archived or no longer the team's"
+			return state, w.noLonger
 		case store.EndBranchGone:
 			why, then = "the scanned branch is gone", "starts over on the default branch"
 		default:
@@ -531,7 +533,7 @@ func repoState(r teamRepo, scanning, live bool) (state cell, next string) {
 	case !scanning:
 		then = ""
 	case !r.Held:
-		then = "not in the team's latest repository list"
+		then = w.notListed
 	}
 	return state, capital(strings.Join(slices.DeleteFunc([]string{why, then}, func(s string) bool { return s == "" }), "; "))
 }

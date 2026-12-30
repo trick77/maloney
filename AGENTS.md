@@ -10,7 +10,8 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Evals (`backend/cmd/evals`) cost model calls, are no gate; every run is committed with its row in
   `backend/internal/evals/results/README.md`. `maloney evals` on an instance stores in its data dir; that JSON gets
-  published by hand: no team, host, key or raw gateway error may enter it or the output.
+  published by hand: no team, host, key, path, raw gateway or configuration error may enter it or the output, nor
+  what was typed, the slug included.
 - Release: `gh workflow run Release`, GitHub-hosted runners only.
 
 ## Rules

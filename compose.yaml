@@ -22,6 +22,9 @@
 #    the model, but no team, host, key or repository.
 #  - It takes some ten minutes. Keep the session open: a run cut off with it
 #    stores nothing.
+#  - The output can be pasted anywhere: it names no team, host, key or path. A
+#    configuration fault or a disabled team is told by its kind alone, the
+#    service's log has the detail.
 #  - Exit code 1 is a stored result with wrong answers, 2 a failure.
 services:
   maloney:

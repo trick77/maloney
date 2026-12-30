@@ -336,6 +336,17 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 	return nil
 }
 
+// claims are the team's on its current server: one proved on another says
+// nothing about a project of the same key here. A scan-only team has none: it
+// cannot be onboarded, and a row under its slug, left by a team that could,
+// would have a repo nobody lists read by the model.
+func (w *dayWork) claims(ctx context.Context) ([]config.ProjectScope, error) {
+	if w.team.ScanOnly {
+		return nil, nil
+	}
+	return store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
+}
+
 // listRepos is the team's repos today: its teams.yaml projects united with
 // its claims (onboarding.Union, as onboarding.Effective unites them), a
 // whole project listed on the forge without archived repos and without
@@ -346,9 +357,7 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 // logged and left out for the day (unlisted); only when every project of the
 // team failed so is the day failed.
 func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
-	// On the team's current server only: a claim proved on another server
-	// says nothing about a project of the same key here.
-	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
+	claims, err := w.claims(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +435,7 @@ func (w *dayWork) listRepos(ctx context.Context) ([]candidate, error) {
 // not united (onboarding.Effective): the union folds an explicit name into
 // its whole project and loses it.
 func (w *dayWork) stillHeld(ctx context.Context, project, repo string) (bool, error) {
-	claims, err := store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
+	claims, err := w.claims(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -570,20 +579,9 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 			return nil
 		}
 	}
-	if pr, err := store.LivePR(ctx, db, w.team.Slug, project, slug); err != nil {
+	if live, err := w.livePR(ctx, project, slug); err != nil {
 		return err
-	} else if pr != nil {
-		live, err := w.settlePR(ctx, project, slug)
-		if err != nil {
-			return err
-		}
-		if live {
-			w.skip(ctx, project, slug, "live_pr")
-			return nil
-		}
-	} else if reopened, err := w.reopened(ctx, project, slug); err != nil {
-		return err
-	} else if reopened {
+	} else if live {
 		w.skip(ctx, project, slug, "live_pr")
 		return nil
 	}
@@ -632,6 +630,23 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		"files", len(sr.list), "unchanged", sr.scan.FilesUnchanged)
 	w.logResolved(ctx, sr.scan, fixed, store.ResolvedGone)
 	return w.work(ctx, sr)
+}
+
+// livePR reports whether the repo has a live report PR, a declined one
+// reopened on the forge included. Never for a scan-only team, without asking
+// the forge: nothing holds its rotation back.
+func (w *dayWork) livePR(ctx context.Context, project, slug string) (bool, error) {
+	if w.team.ScanOnly {
+		return false, nil
+	}
+	pr, err := store.LivePR(ctx, w.r.d.DB, w.team.Slug, project, slug)
+	if err != nil {
+		return false, err
+	}
+	if pr != nil {
+		return w.settlePR(ctx, project, slug)
+	}
+	return w.reopened(ctx, project, slug)
 }
 
 // settlePR asks the Reporter whether the repo's live report PR is still

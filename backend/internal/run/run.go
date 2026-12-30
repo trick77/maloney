@@ -92,7 +92,8 @@ type Deps struct {
 	Git   *gitrepo.Client
 	Forge ForgeFactory
 	Model ModelFactory
-	// Reporter is told of every completed scan; nil reports nothing.
+	// Reporter is told of every completed scan but a scan-only team's
+	// (config.Team.ScanOnly); nil reports nothing.
 	Reporter Reporter
 	// Log is written with a ctx carrying team= (logging.With); nil discards.
 	Log *slog.Logger

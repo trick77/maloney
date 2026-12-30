@@ -615,10 +615,11 @@ func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason st
 // it never fails the day. A report that opened a PR counts as one of the
 // day's repos (Scan.MaxReposPerDay): the team got a PR to work on. One the
 // comment cap stopped is no failure: its rest waits for the next PR, which a
-// retry opens once the team closed this one.
+// retry opens once the team closed this one. A scan-only team's scan is not
+// reported: it is done as it completed, and stays without a reported_at.
 func (w *dayWork) report(ctx context.Context, s *store.Scan, mayOpen report.Gate) error {
 	r := w.r
-	if r.d.Reporter == nil {
+	if r.d.Reporter == nil || w.team.ScanOnly {
 		return nil
 	}
 	ctx = forge.WithScan(ctx, s.ID)
@@ -675,9 +676,10 @@ func (w *dayWork) reportSettled(ctx context.Context, s *store.Scan, res report.R
 // that scan's report posts it, less what the new head fixed; from then on it
 // is the one retried here (store.UnreportedScans). Until it completes this
 // scan stays unreported, as a branch reset to its commit is skipped as
-// unchanged and no other report would post the rest.
+// unchanged and no other report would post the rest. A scan-only team has
+// nothing to retry.
 func (w *dayWork) retryReports(ctx context.Context) error {
-	if w.r.d.Reporter == nil {
+	if w.r.d.Reporter == nil || w.team.ScanOnly {
 		return nil
 	}
 	scans, err := store.UnreportedScans(ctx, w.r.d.DB, w.team.Slug)

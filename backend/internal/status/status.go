@@ -17,6 +17,7 @@ package status
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -27,6 +28,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -527,13 +529,47 @@ func heldLede(f store.OpenCriticalFigures) []span {
 	return []span{what, plain(" are open, %d of them in %d report %s.", f.InPRs, f.PRs, plural(f.PRs, "PR", "PRs"))}
 }
 
+// nanoPerCent is a cent in nano USD.
+const nanoPerCent = 10_000_000
+
 // usd is nano USD as dollars: cents, or "< $0.01" for a priced sliver.
-func usd(nano int64) string {
-	if nano > 0 && nano < 10_000_000 {
+func usd(nano int64) string { return money{nano: nano, cents: toCents(nano)}.String() }
+
+// toCents rounds nano USD, a sliver under a cent to none.
+func toCents(nano int64) int64 {
+	if nano < nanoPerCent {
+		return 0
+	}
+	return (nano + nanoPerCent/2) / nanoPerCent
+}
+
+// money is an amount and the cents it is shown with.
+type money struct{ nano, cents int64 }
+
+func (m money) add(o money) money { return money{m.nano + o.nano, m.cents + o.cents} }
+
+func (m money) String() string {
+	if m.cents == 0 && m.nano > 0 {
 		return "< $0.01"
 	}
-	cents := (nano + 5_000_000) / 10_000_000
-	return "$" + strconv.FormatInt(cents/100, 10) + "." + fmt.Sprintf("%02d", cents%100)
+	return "$" + strconv.FormatInt(m.cents/100, 10) + "." + fmt.Sprintf("%02d", m.cents%100)
+}
+
+// allot gives parts shown beside their sum cents that add up to the sum's:
+// each its whole cents, and those left one by one to the largest remainders,
+// of equal ones to the first.
+func allot(nanos []int64) []money {
+	out, order := make([]money, len(nanos)), make([]int, len(nanos))
+	var sum, given int64
+	for i, n := range nanos {
+		out[i], order[i] = money{n, n / nanoPerCent}, i
+		sum, given = sum+n, given+out[i].cents
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(nanos[b]%nanoPerCent, nanos[a]%nanoPerCent) })
+	for _, i := range order[:toCents(sum)-given] {
+		out[i].cents++
+	}
+	return out
 }
 
 func shortSHA(s string) string {

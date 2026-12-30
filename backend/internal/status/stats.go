@@ -362,8 +362,13 @@ func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costSta
 	}
 	v.tokens(tokens)
 	projects := map[string]bool{}
-	for _, r := range repos {
-		v.Repos = append(v.Repos, repoCostRow(r, c.NanoUSD))
+	spent := make([]int64, len(repos))
+	for i, r := range repos {
+		spent[i] = r.NanoUSD
+	}
+	shown := allot(spent)
+	for i, r := range repos {
+		v.Repos = append(v.Repos, repoCostRow(r, shown[i], c.NanoUSD))
 		projects[repoKey(r.Project, "").Project] = true
 	}
 	if len(projects) == 1 {
@@ -438,12 +443,14 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 	average, highest := dayTiles(c.Days)
 	v.Cost = append(v.Cost, average, highest, per, scans)
 
-	v.Kinds = splitOf("Cost by call kind", func(n int64, _ int) string { return usd(n) }, []part{
-		{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
+	kinds := []part{{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
 		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge], unpriced: c.UnpricedByKind[store.CallJudge]},
 		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
-			unpriced: c.UnpricedByKind[store.CallProfile]},
-	})
+			unpriced: c.UnpricedByKind[store.CallProfile]}}
+	for i, m := range allot([]int64{kinds[0].n, kinds[1].n, kinds[2].n}) {
+		kinds[i].text = m.String()
+	}
+	v.Kinds = splitOf("Cost by call kind", nil, kinds)
 }
 
 // dayTiles are the average and the highest of the scan days, oldest first: of
@@ -500,12 +507,12 @@ func (v *costStats) tokens(t store.TokenFigures) {
 	}
 }
 
-func repoCostRow(r store.RepoCost, total int64) repoCostView {
+func repoCostRow(r store.RepoCost, shown money, total int64) repoCostView {
 	v := repoCostView{Project: r.Project, Repo: r.Repo, Cost: cell{Text: dash, Title: noPriced},
 		Last: cell{Text: dash, Title: "no priced call in its newest scan"}, Share: dash,
 		CostUnpriced: unpricedNote(r.UnpricedCalls), LastUnpriced: unpricedNote(r.LastScanUnpricedCalls)}
 	if r.NanoUSD > 0 {
-		v.Cost = cell{Text: usd(r.NanoUSD)}
+		v.Cost = cell{Text: shown.String()}
 	}
 	if r.LastScanNanoUSD > 0 {
 		v.Last = cell{Text: usd(r.LastScanNanoUSD)}
@@ -791,16 +798,17 @@ func (t tile) withheld(reason string) tile {
 }
 
 // part is a part of a whole before it is laid out; unpriced are the calls a
-// cost lacks.
+// cost lacks. text is n as text, for figures not printed one by one.
 type part struct {
 	label, title string
 	n            int64
+	text         string
 	unpriced     int
 }
 
 // splitOf lays the parts out over their sum, a colour each in their order;
-// text prints a part's figure (strconv.FormatInt's signature, base 10). A
-// part of unpriced calls alone has a dash.
+// text prints a part's figure (strconv.FormatInt's signature, base 10), nil
+// when each has its own. A part of unpriced calls alone has a dash.
 func splitOf(what string, text func(int64, int) string, parts []part) split {
 	var total, before int64
 	for _, p := range parts {
@@ -809,7 +817,10 @@ func splitOf(what string, text func(int64, int) string, parts []part) split {
 	var v split
 	said := make([]string, 0, len(parts))
 	for i, p := range parts {
-		s := segment{Class: "k" + strconv.Itoa(i+1), Label: capital(p.label), Title: p.title, Value: text(p.n, 10),
+		if text != nil {
+			p.text = text(p.n, 10)
+		}
+		s := segment{Class: "k" + strconv.Itoa(i+1), Label: capital(p.label), Title: p.title, Value: p.text,
 			Unpriced: unpricedNote(p.unpriced)}
 		if p.n == 0 && p.unpriced > 0 {
 			s.Value = dash

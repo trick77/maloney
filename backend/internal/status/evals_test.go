@@ -224,28 +224,26 @@ func checkClaims(t *testing.T, text string) {
 	}
 }
 
-// The runs' dollars in the table and per kind are the sum on top, to a cent
-// of rounding each.
+// The runs' dollars in the table and per kind add up to the sum on top.
 func TestEvals_dollarsAddUp(t *testing.T) {
 	t.Parallel()
 	all, _ := parts(t, page(t, evalsDeps(), "/evals"))
-	dollars := func(re string) (cents, n int) {
+	dollars := func(re string) (cents int) {
 		for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(all, -1) {
 			c, err := strconv.Atoi(m[1] + m[2])
 			if err != nil {
 				t.Fatal(err)
 			}
-			cents, n = cents+c, n+1
+			cents += c
 		}
-		return cents, n
+		return cents
 	}
-	sum, _ := dollars(`<dt>All runs together</dt><dd class="v">\$(\d+)\.(\d\d)`)
-	rows, n := dollars(`data-label="\$">\$(\d+)\.(\d\d)`)
-	kinds, k := dollars(`<b>\$(\d+)\.(\d\d)`)
+	sum := dollars(`<dt>All runs together</dt><dd class="v">\$(\d+)\.(\d\d)`)
+	rows := dollars(`data-label="\$">\$(\d+)\.(\d\d)`)
 	// The facts' own sum is bold too.
-	kinds, k = kinds-sum, k-1
-	if sum == 0 || max(sum-rows, rows-sum) > n || max(sum-kinds, kinds-sum) > k {
-		t.Errorf("%d cents in all, %d over %d rows, %d over %d kinds", sum, rows, n, kinds, k)
+	kinds := dollars(`<b>\$(\d+)\.(\d\d)`) - sum
+	if sum == 0 || rows != sum || kinds != sum {
+		t.Errorf("%d cents in all, %d over the rows, %d over the kinds", sum, rows, kinds)
 	}
 }
 

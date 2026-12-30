@@ -34,8 +34,8 @@ so a rerun on the same checkout sends the same prompts.
 - **The checkout goes to the model**, and the findings in it into the JSON. Only files git tracks are filler, an untracked
   or ignored `.env` never is; a directory that is no git checkout is refused. Tracked files go as they are on disk, local
   edits included.
-- Up to you: use a clean clone of a public repository, nothing checks that. Name it and its commit in the row's notes, the
-  JSON holds only the directory's name. Not maloney's own: its tree holds the corpus with the answers.
+- Up to you: use a clean clone of a public repository, nothing checks that. Name it in the row's notes, the JSON holds only
+  the directory's name and its commit. Not maloney's own: its tree holds the corpus with the answers.
 - The whole corpus is 72 scans, about 10.8 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 

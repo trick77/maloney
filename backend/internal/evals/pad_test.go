@@ -136,6 +136,18 @@ func TestLoadPad_onlyTrackedFiles(t *testing.T) {
 	}
 }
 
+func TestLoadPad_commit(t *testing.T) {
+	t.Parallel()
+	dir := checkout(t, 1)
+	if got := loadPad(t, dir, padTokens).Commit; got != "" {
+		t.Errorf("commit %q before the first one", got)
+	}
+	gittest.Git(t, dir, "commit", "-q", "-m", "filler")
+	if got, want := loadPad(t, dir, padTokens).Commit, gittest.Git(t, dir, "rev-parse", "HEAD"); got != want {
+		t.Errorf("commit %q, want %q", got, want)
+	}
+}
+
 func TestLoadPad_noCheckout(t *testing.T) {
 	t.Parallel()
 	gittest.Bin(t)

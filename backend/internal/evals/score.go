@@ -353,6 +353,8 @@ type Report struct {
 	// Corpus is the CorpusVersion the cases were taken from, "" in a file from
 	// before it was recorded.
 	Corpus string `json:",omitempty"`
+	// Prompts is the PromptsVersion the run used, "" as for Corpus.
+	Prompts string `json:",omitempty"`
 	// Pad is what the seeded cases were padded with, nil for not.
 	Pad *Pad `json:",omitempty"`
 	// Samples is how many answers each chunk was given.

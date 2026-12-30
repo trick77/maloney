@@ -9,12 +9,17 @@
 package prompts
 
 import (
-	_ "embed"
+	"embed"
 	"slices"
 	"strings"
 
 	"github.com/trick77/maloney/internal/files"
 )
+
+// Files are the prompt files as they are, for a fingerprint of them all.
+//
+//go:embed *.txt
+var Files embed.FS
 
 // SecurityScan looks for vulnerabilities in a chunk of whole repository
 // files at one commit, no diff. The language notes stand above the untrusted

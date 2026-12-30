@@ -6,7 +6,9 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -42,14 +44,6 @@ func TestStoredRuns(t *testing.T) {
 			t.Errorf("%s run %d: %s %s, %d samples, %.0f s, %d cases", name, r.Number, r.Model, r.Effort, r.Samples, r.Seconds, len(r.Cases))
 		}
 		got, want := r.tally(), r.Totals
-		if r.Cases[0].Chunks[0].Rates == nil {
-			// From before the rates: the answers have it.
-			for _, c := range r.Cases {
-				s := c.Chunks[0].Samples[0]
-				got.Seeded, got.Caught = got.Seeded+s.Seeded, got.Caught+len(s.Caught)
-				got.CriticalExpected, got.CriticalCaught = got.CriticalExpected+s.CriticalExpected, got.CriticalCaught+len(s.CriticalCaught)
-			}
-		}
 		if got.Seeded != want.Seeded || got.Caught != want.Caught || got.CriticalExpected != want.CriticalExpected ||
 			got.CriticalCaught != want.CriticalCaught || got.CriticalFalse != want.CriticalFalse || got.Extra != want.Extra ||
 			got.CategoryMisses != want.CategoryMisses || got.Alone != want.Alone || got.AloneAgree != want.AloneAgree || !maps.Equal(got.Dropped, want.Dropped) {
@@ -75,32 +69,61 @@ func TestStoredRuns_oldest(t *testing.T) {
 	}
 }
 
-func TestCorpusVersion(t *testing.T) {
+func TestVersions(t *testing.T) {
 	t.Parallel()
-	a, errA := CorpusVersion()
-	b, errB := CorpusVersion()
-	if a != b || !regexp.MustCompile(`^[0-9a-f]{10}$`).MatchString(a) || errA != nil || errB != nil {
-		t.Errorf("version %q, then %q; %v, %v", a, b, errA, errB)
+	for name, version := range map[string]func() (string, error){"corpus": CorpusVersion, "prompts": PromptsVersion} {
+		a, errA := version()
+		b, errB := version()
+		if a != b || !regexp.MustCompile(`^[0-9a-f]{10}$`).MatchString(a) || errA != nil || errB != nil {
+			t.Errorf("%s: %q, then %q; %v, %v", name, a, b, errA, errB)
+		}
 	}
 }
 
-func TestOtherCorpus(t *testing.T) {
+// A changed text, a renamed file and a line moved into the next file are each
+// another version.
+func TestFingerprint(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, corpus string
-		cases        int
-		want         bool
-	}{
-		{"same version", "v", 3, false},
-		{"same version, a few cases of it", "v", 1, false},
-		{"other version", "w", 3, true},
-		{"no version, other count", "", 2, true},
-		{"no version, same count", "", 3, false},
+	seen := map[string]int{}
+	for i, files := range []map[string]string{
+		{"a.txt": "x\n", "b.txt": "y\n"}, {"a.txt": "x\n", "b.txt": "z\n"}, {"a.txt": "x\n", "c.txt": "y\n"},
+		{"a.txt": "x\ny\n", "b.txt": ""}, {"a.txt": "", "b.txt": "x\ny\n"},
 	} {
-		r := StoredRun{Report: Report{Corpus: tc.corpus, Cases: make([]CaseResult, tc.cases)}}
-		if got := r.OtherCorpus("v", 3); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		fsys := fstest.MapFS{"ignored.md": {Data: []byte("prose")}}
+		for name, text := range files {
+			fsys[name] = &fstest.MapFile{Data: []byte(text)}
 		}
+		v, err := fingerprint(fsys, "*.txt")
+		if j, dup := seen[v]; dup || err != nil {
+			t.Errorf("files %d and %d share %q, %v", i, j, v, err)
+		}
+		seen[v] = i
+	}
+}
+
+// The day's first run has no number in its file name and still comes after the
+// day's others; two models' first runs of a day keep ids of their own.
+func TestArrange(t *testing.T) {
+	t.Parallel()
+	var runs []StoredRun
+	for _, name := range []string{"2026-12-29-a-high-10.json", "2026-12-29-a-high-2.json", "2026-12-29-a-high.json", "2026-12-29-b-high.json",
+		"2026-12-30-a-high.json"} {
+		model, _, _ := strings.Cut(strings.TrimPrefix(name[len("2026-12-29"):], "-"), "-")
+		r, err := loadRun(name, []byte(`{"Model": "`+model+`", "Effort": "high"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, r)
+	}
+	slices.Reverse(runs[1:])
+	arrange(runs)
+	var got []string
+	for _, r := range runs {
+		got = append(got, r.ID)
+	}
+	want := []string{"2026-12-30-1", "2026-12-29-10", "2026-12-29-2", "2026-12-29-a-high-1", "2026-12-29-b-high-1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("ids %v, want %v", got, want)
 	}
 }
 

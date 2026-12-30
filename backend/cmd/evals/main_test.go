@@ -86,6 +86,7 @@ func TestDispatch_paddedReport(t *testing.T) {
 	}
 	gittest.Git(t, dir, "init", "-q")
 	gittest.Git(t, dir, "add", ".")
+	gittest.Git(t, dir, "commit", "-q", "-m", "filler")
 	out := filepath.Join(t.TempDir(), "r.json")
 	var stderr strings.Builder
 	dispatch(t.Context(), []string{"-model", "m", "-cases", "go-search-sqli", "-pad-dir", dir, "-chunk-tokens", "3000", "-json", out},
@@ -100,7 +101,7 @@ func TestDispatch_paddedReport(t *testing.T) {
 	if err := json.Unmarshal(blob, &r); err != nil {
 		t.Fatal(err)
 	}
-	if r.Pad == nil || r.Pad.Dir != "service" || r.Pad.ChunkTokens != 3000 || len(r.Cases[0].Chunks) != len(evals.Positions) {
+	if r.Pad == nil || r.Pad.Dir != "service" || r.Pad.ChunkTokens != 3000 || r.Pad.Commit != gittest.Git(t, dir, "rev-parse", "HEAD") || len(r.Cases[0].Chunks) != len(evals.Positions) {
 		t.Errorf("report %+v", r)
 	}
 	if strings.Contains(string(blob), filepath.Dir(dir)) {
@@ -117,12 +118,13 @@ func TestDispatch_writesReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version, err := evals.CorpusVersion()
-	if err != nil {
-		t.Fatal(err)
+	corpus, errC := evals.CorpusVersion()
+	prompts, errP := evals.PromptsVersion()
+	if errC != nil || errP != nil {
+		t.Fatal(errC, errP)
 	}
 	var r evals.Report
-	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || r.Corpus != version || len(r.Cases) != 1 {
-		t.Errorf("report %+v, %v; want corpus %s", r, err, version)
+	if err := json.Unmarshal(blob, &r); err != nil || r.Model != "m" || r.Effort != "balanced" || r.Corpus != corpus || r.Prompts != prompts || len(r.Cases) != 1 {
+		t.Errorf("report %+v, %v; want corpus %s, prompts %s", r, err, corpus, prompts)
 	}
 }

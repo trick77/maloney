@@ -80,7 +80,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	if err != nil {
 		return fail(err)
 	}
-	version, err := evals.CorpusVersion()
+	corpusVersion, err := evals.CorpusVersion()
+	if err != nil {
+		return fail(err)
+	}
+	promptsVersion, err := evals.PromptsVersion()
 	if err != nil {
 		return fail(err)
 	}
@@ -105,7 +109,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	if err != nil {
 		return fail(err)
 	}
-	res.Model, res.Effort, res.Corpus = *model, *effort, version
+	res.Model, res.Effort, res.Corpus, res.Prompts = *model, *effort, corpusVersion, promptsVersion
 	if res.Effort == "" {
 		res.Effort = "balanced"
 	}

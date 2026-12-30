@@ -45,7 +45,10 @@ const minFill = 90
 type Pad struct {
 	Dir         string
 	ChunkTokens int
-	filler      []fillerFile
+	// Commit is the checkout's HEAD, "" for one without a commit and in a file
+	// from before it was recorded.
+	Commit string `json:",omitempty"`
+	filler []fillerFile
 }
 
 // fillerFile is a filler file as shown, with its cost in the chunk.
@@ -75,6 +78,10 @@ func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string
 	if err != nil {
 		return nil, err
 	}
+	commit, err := headCommit(ctx, abs)
+	if err != nil {
+		return nil, err
+	}
 	src, err := newDirSource(root, tracked)
 	if err != nil {
 		return nil, err
@@ -86,7 +93,7 @@ func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string
 	paths := plan.Paths()
 	slices.Sort(paths)
 	read, cost := chunk.SourceReader(src), chunk.RenderedCost(count)
-	p := &Pad{Dir: filepath.Base(abs), ChunkTokens: chunkTokens}
+	p := &Pad{Dir: filepath.Base(abs), ChunkTokens: chunkTokens, Commit: commit}
 	for _, name := range paths {
 		text, err := read(ctx, name)
 		if err != nil {
@@ -104,19 +111,39 @@ func LoadPad(ctx context.Context, dir string, chunkTokens int, count func(string
 // trackedFiles are the paths git tracks under dir, relative to it. An error
 // when dir is in no git checkout.
 func trackedFiles(ctx context.Context, dir string) ([]string, error) {
+	out, err := gitOutput(ctx, dir, "ls-files", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("a git checkout is needed: %w", err)
+	}
+	// A path in a merge conflict is listed once per side.
+	return slices.Compact(strings.FieldsFunc(out, func(r rune) bool { return r == 0 })), nil
+}
+
+// headCommit is the checkout's HEAD, "" before its first commit.
+func headCommit(ctx context.Context, dir string) (string, error) {
+	out, err := gitOutput(ctx, dir, "rev-parse", "--quiet", "--verify", "HEAD")
+	// Quiet, it exits 1 for a name that stands for nothing, 128 for a fault.
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return strings.TrimSpace(out), err
+}
+
+// gitOutput runs git in dir, the operator's own checkout: gitrepo's client
+// knows its cache of clones alone.
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
-		return nil, fmt.Errorf("git lists the files to pad with: %w", err)
+		return "", fmt.Errorf("git reads the checkout to pad with: %w", err)
 	}
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, git, "-C", dir, "ls-files", "-z") //nolint:gosec // G204: argv without a shell, dir is the operator's own flag
+	cmd := exec.CommandContext(ctx, git, append([]string{"-C", dir}, args...)...) //nolint:gosec // G204: argv without a shell, dir is the operator's own flag
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("a git checkout is needed: git ls-files: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-	// A path in a merge conflict is listed once per side.
-	return slices.Compact(strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })), nil
+	return string(out), nil
 }
 
 // dirSource is a checkout's tracked files as the tree production reads from.

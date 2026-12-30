@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/maloney/internal/chunk"
 	"github.com/trick77/maloney/internal/files"
 	"github.com/trick77/maloney/internal/gitrepo"
+	"github.com/trick77/maloney/internal/prompts"
 	"github.com/trick77/maloney/internal/scan"
 )
 
@@ -167,16 +168,22 @@ func LoadCorpus() ([]Case, error) {
 	return out, nil
 }
 
-// CorpusVersion is a fingerprint of the embedded case files, names included:
-// any edit of a case is another version.
-func CorpusVersion() (string, error) {
-	names, err := fs.Glob(corpusFS, "corpus/*.json")
+// CorpusVersion is a fingerprint of the embedded case files: any edit of a
+// case is another version.
+func CorpusVersion() (string, error) { return fingerprint(corpusFS, "corpus/*.json") }
+
+// PromptsVersion is a fingerprint of the embedded prompt files.
+func PromptsVersion() (string, error) { return fingerprint(prompts.Files, "*.txt") }
+
+// fingerprint is over the files' names and contents, in name order.
+func fingerprint(fsys fs.FS, pattern string) (string, error) {
+	names, err := fs.Glob(fsys, pattern)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	for _, name := range names { // sorted, as Glob reads a directory
-		raw, err := corpusFS.ReadFile(name)
+		raw, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return "", err
 		}

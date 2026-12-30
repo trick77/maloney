@@ -22,16 +22,9 @@ type StoredRun struct {
 	Report
 	Date   time.Time // midnight UTC
 	Number int       // from 1
-}
-
-// OtherCorpus reports whether the run is known to be of another corpus than
-// the one of version with that many cases. A run without a version is when it
-// had another number of cases; with the same number nothing is known.
-func (r StoredRun) OtherCorpus(version string, cases int) bool {
-	if r.Corpus != "" {
-		return r.Corpus != version
-	}
-	return len(r.Cases) != cases
+	// ID is <date>-<number>, with model and effort between them for runs of
+	// several models that share both.
+	ID string
 }
 
 // StoredRuns are the runs recorded in results, newest first.
@@ -52,11 +45,27 @@ func StoredRuns() ([]StoredRun, error) {
 		}
 		out = append(out, run)
 	}
-	// Not by name: "-2.json" sorts before the day's first, ".json".
-	slices.SortFunc(out, func(a, b StoredRun) int {
+	arrange(out)
+	return out, nil
+}
+
+// arrange sorts the runs, newest first, and gives them their IDs. Not by file
+// name: "-2.json" sorts before the day's first, ".json".
+func arrange(runs []StoredRun) {
+	slices.SortFunc(runs, func(a, b StoredRun) int {
 		return cmp.Or(b.Date.Compare(a.Date), cmp.Compare(b.Number, a.Number), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Effort, b.Effort))
 	})
-	return out, nil
+	same := func(i, j int) bool {
+		return j >= 0 && j < len(runs) && runs[i].Date.Equal(runs[j].Date) && runs[i].Number == runs[j].Number
+	}
+	for i := range runs {
+		r := &runs[i]
+		r.ID = r.Date.Format(time.DateOnly) + "-"
+		if same(i, i-1) || same(i, i+1) {
+			r.ID += r.Model + "-" + r.Effort + "-"
+		}
+		r.ID += strconv.Itoa(r.Number)
+	}
 }
 
 // loadRun reads a result file named <date>-<model>-<effort>[-<number>].json.
@@ -132,8 +141,18 @@ func (s *storedStat) stat() *CallStat {
 	return &out
 }
 
-// report is the file in today's shape. What it never recorded stays zero: an
-// old answer has no Rates, and the oldest no Calls.
+// entries are an old answer's seeded entries as rates takes them. Which are
+// critical it has by count alone: enough, no old case has more than one.
+func (s Sample) entries() []Expectation {
+	out := make([]Expectation, 0, len(s.Caught)+len(s.Missed))
+	for _, id := range slices.Concat(s.Caught, s.Missed) {
+		out = append(out, Expectation{ID: id, Critical: s.CriticalExpected == s.Seeded || slices.Contains(s.CriticalCaught, id)})
+	}
+	return out
+}
+
+// report is the file in today's shape, an old answer's Rates taken from the
+// answer. What it never recorded stays zero: the oldest has no Calls.
 func (s storedReport) report() Report {
 	r := s.Report
 	r.Totals = s.Totals.Totals
@@ -146,7 +165,8 @@ func (s storedReport) report() Report {
 			answer := c.Sample
 			answer.Scan, answer.Judge = *c.Scan.stat(), c.Judge.stat()
 			answer.CategoryMisses = int(c.CategoryMisses)
-			r.Cases[i].Chunks = []ChunkResult{{Samples: []Sample{answer}}}
+			samples := []Sample{answer}
+			r.Cases[i].Chunks = []ChunkResult{{Samples: samples, Rates: rates(Case{Expected: answer.entries()}, samples)}}
 			r.Samples = 1
 		}
 	}

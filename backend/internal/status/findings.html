@@ -1,4 +1,10 @@
-{{template "head" .}}{{with .Tab}}
+{{define "fixed"}}<div class="h2"><h2>Fixed</h2></div>
+<div class="panel">
+  {{template "tiles" .}}
+</div>
+{{end}}
+
+{{- template "head" .}}{{with .Tab}}
 <div class="two blocks">
   <section>
     <div class="h2"><h2>Open now</h2><p>By age, whenever they were found.</p></div>
@@ -23,7 +29,7 @@
     </div>
   </section>
   <section>
-    <div class="h2"><h2>Report PRs</h2></div>
+{{if .PRs}}    <div class="h2"><h2>Report PRs</h2></div>
     <div class="panel">
       {{template "tiles" .PRs}}
       <div class="pad sep">
@@ -31,14 +37,10 @@
         {{template "split" .PRStates}}
       </div>
     </div>
-  </section>
+{{else}}{{template "fixed" .Fixed}}{{end}}  </section>
 </div>
 
-<div class="h2"><h2>Fixed</h2></div>
-<div class="panel">
-  {{template "tiles" .Fixed}}
-</div>
-
+{{if .PRs}}{{template "fixed" .Fixed}}{{end}}
 <div class="h2" id="judged"><h2>Judged findings</h2><p>Whenever they were found, newest first.</p></div>
 <div class="filters">
 {{range .List.Filters}}  <nav class="filter" aria-label="{{.Label}}"><span>{{.Label}}</span>{{range .Choices}}<a href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>

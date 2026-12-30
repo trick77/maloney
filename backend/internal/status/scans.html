@@ -17,17 +17,17 @@
 <div class="h2"><h2>Repositories</h2>{{with .RepoHint}}<p>{{template "spans" .}}</p>{{end}}</div>
 <div class="panel scroll">
 {{if .Repos}}  <table class="t repos">
-    <thead><tr><th scope="col">Repository</th><th scope="col">Code read</th><th scope="col">State</th><th scope="col">Last scan</th><th scope="col">Open findings</th><th scope="col">Report</th></tr></thead>
+    <thead><tr><th scope="col">Repository</th><th scope="col">Code read</th><th scope="col">State</th><th scope="col">Last scan</th><th scope="col">Open findings</th>{{if .Reports}}<th scope="col">Report</th>{{end}}</tr></thead>
 {{range .Repos}}    <tbody>
-{{if .Key}}    <tr class="grp"><th scope="rowgroup"><b>{{.Key}}</b> {{.Count}}</th><td>{{.Read}}</td><td></td><td></td><td>{{template "counts" .Counts}}</td><td></td></tr>
+{{if .Key}}    <tr class="grp"><th scope="rowgroup"><b>{{.Key}}</b> {{.Count}}</th><td>{{.Read}}</td><td></td><td></td><td>{{template "counts" .Counts}}</td>{{if $.Tab.Reports}}<td></td>{{end}}</tr>
 {{end}}{{range .Repos}}    <tr>
-      <th scope="row"><span class="name">{{.Repo}}</span>{{if .TeamNotes}}<span class="l2" title="The newest scan read .maloney/context.md">Team notes</span>{{end}}</th>
+      <th scope="row"><span class="name">{{.Repo}}</span>{{if .TeamNotes}}<span class="l2" title="The newest scan read .maloney/context.md">{{if $.Teamless}}Repository{{else}}Team{{end}} notes</span>{{end}}</th>
       <td class="read">{{template "cov" .Bar}}<span class="l2">{{.Read}}</span></td>
       <td class="state">{{template "pill" .State}}{{with .Next}}<span class="l2">{{.}}</span>{{end}}</td>
       <td class="when">{{if .When.Text}}<span title="{{.When.Title}}">{{.When.Text}}</span><span class="l2 code" title="{{.Branch}}">{{.Commit}}</span>{{else}}<span class="na">None</span>{{end}}</td>
       <td class="found">{{template "counts" .Counts}}</td>
-      <td class="pr">{{if .PR.URL}}<a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a>{{else if .PR.Text}}<span class="opening">{{.PR.Text}}</span>{{else}}<span class="na">None</span>{{end}}</td>
-    </tr>
+{{if $.Tab.Reports}}      <td class="pr">{{if .PR.URL}}<a href="{{.PR.URL}}" rel="noopener noreferrer">{{.PR.Text}}</a>{{else if .PR.Text}}<span class="opening">{{.PR.Text}}</span>{{else}}<span class="na">None</span>{{end}}</td>
+{{end}}    </tr>
 {{end}}    </tbody>
 {{end}}  </table>
 {{else}}  <p class="empty">No repository scanned yet.</p>

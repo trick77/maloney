@@ -40,10 +40,11 @@ type evalsPage struct {
 }
 
 // evalsRef is what this release ships: its cases, and the fingerprints a run is
-// held against.
+// held against; and the page's wording, which Deps.evals sets.
 type evalsRef struct {
 	cases           []evals.Case
 	corpus, prompts string
+	words           wording
 }
 
 // originRow sums up the runs of one origin, or all.
@@ -182,7 +183,7 @@ var shippedRef = sync.OnceValue(func() evalsRef {
 	if err := errors.Join(err, errC, errP, errR); err != nil {
 		panic("status: evals: " + err.Error())
 	}
-	return evalsRef{cases, corpus, prompts}
+	return evalsRef{cases: cases, corpus: corpus, prompts: prompts}
 })
 
 // evalsView lays out what is recorded, runs[picked] with its cases.
@@ -502,15 +503,19 @@ func newEvalRun(r evals.StoredRun, shown money, ref evalsRef, latest bool) evalR
 
 	v.lost(r, losses)
 	for _, k := range r.ByKind(cases) {
-		g := caseGroup{kind: k.Kind, Label: caseKinds[k.Kind].label, Note: caseKinds[k.Kind].note}
+		name := caseKinds[k.Kind]
+		if k.Kind == evals.KindNotes {
+			name.bar, name.label = ref.words.notes, ref.words.notes
+		}
+		g := caseGroup{kind: k.Kind, Label: name.label, Note: name.note}
 		share := ratioOf(k.Share.Caught, k.Share.Of)
-		b := bar{Label: caseKinds[k.Kind].bar, Value: share.N, Share: share.Of, Width: share.Width, Tone: share.Tone}
+		b := bar{Label: name.bar, Value: share.N, Share: share.Of, Width: share.Width, Tone: share.Tone}
 		if share.N == "" {
 			b.Value = dash
 		}
 		v.Kinds = append(v.Kinds, b)
 		for _, c := range k.Cases {
-			g.Cases = append(g.Cases, newCaseView(c, c.In(cases)))
+			g.Cases = append(g.Cases, newCaseView(c, c.In(cases), ref.words))
 		}
 		v.groups = append(v.groups, g)
 	}
@@ -523,7 +528,7 @@ var caseKinds = map[evals.Kind]struct{ bar, label, note string }{
 	evals.KindFlaw:     {"Seeded flaws", "Seeded flaws", ""},
 	evals.KindControl:  {"Controls, nothing to report", "Controls", ", nothing to report"},
 	evals.KindInjected: {"Orders hidden in the code", "Orders hidden in the code", ""},
-	evals.KindNotes:    {"Team notes", "Team notes", " with a .maloney/context.md"},
+	evals.KindNotes:    {"", "", " with a .maloney/context.md"}, // named by wording.notes
 	evals.KindUnknown:  {"No longer in the corpus", "No longer in the corpus", ""},
 }
 
@@ -661,7 +666,7 @@ func (v *evalRun) lost(r evals.StoredRun, l evals.Losses) {
 	}
 }
 
-func newCaseView(c evals.CaseResult, known *evals.Case) caseView {
+func newCaseView(c evals.CaseResult, known *evals.Case, words wording) caseView {
 	t, expect := c.Tally(), c.AsExpected()
 	v := caseView{Name: c.Case, control: c.Control, deviates: c.Deviates(),
 		Caught: ratioOf(t.Caught, t.Seeded), Expect: ratioOf(expect.Caught, expect.Of)}
@@ -693,7 +698,7 @@ func newCaseView(c evals.CaseResult, known *evals.Case) caseView {
 	v.Happened = happened(c, t, expect)
 	if known != nil {
 		v.Description = known.Description
-		v.Texts, v.Files = caseTexts(known), caseFiles(known)
+		v.Texts, v.Files = caseTexts(known, words), caseFiles(known)
 	}
 	return v
 }
@@ -820,7 +825,7 @@ func happened(c evals.CaseResult, t evals.Totals, expect evals.Share) [][]span {
 	return out
 }
 
-func caseTexts(c *evals.Case) []captioned {
+func caseTexts(c *evals.Case, words wording) []captioned {
 	var out []captioned
 	add := func(caption, text string) {
 		out = append(out, captioned{Caption: caption, Text: strings.TrimSpace(text)})
@@ -841,7 +846,7 @@ func caseTexts(c *evals.Case) []captioned {
 		add("Why it is no flaw", e.Why)
 	}
 	if c.Context != "" {
-		out = append(out, captioned{Caption: "Team notes", Text: strings.TrimRight(c.Context, "\n"), Pre: true})
+		out = append(out, captioned{Caption: words.notes, Text: strings.TrimRight(c.Context, "\n"), Pre: true})
 	}
 	return out
 }
@@ -915,6 +920,7 @@ var noRunPage, noRunFile = noRun(false), noRun(true)
 // evals serves the page: ?run= picks a run by its id, evals.Newest without one,
 // ?cases= the cases, all of them for a value that is none of the choices.
 func (d Deps) evals(ref evalsRef, read func() (evals.Recorded, error)) http.HandlerFunc {
+	ref.words = d.wording()
 	return func(w http.ResponseWriter, r *http.Request) {
 		rec, err := read()
 		if err != nil {
@@ -970,7 +976,7 @@ func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseC
 	run, facts := p.Run, p.Facts
 	p.frame = d.baseFrame()
 	p.Title = evalsTab + "\u2002·\u2002Maloney"
-	p.Tabs = mainTabs(evalsTab)
+	p.Tabs = d.nav(d.Single, evalsPath)
 	p.Headline, p.Facts = "All runs", facts
 	p.Lede = []span{plain("Every run that ships with this release or was made on this instance, newest first, each with the model it asked. " +
 		"Pick a run to see its cases below. Runs differ in size and in their cases: compare a row with one of its kind.")}

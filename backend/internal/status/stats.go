@@ -45,6 +45,7 @@ const (
 
 var (
 	fewReported = fmt.Sprintf("fewer than %d reported findings", minReported)
+	fewCritical = fmt.Sprintf("fewer than %d critical findings", minReported)
 	fewCalls    = fmt.Sprintf("fewer than %d calls", minTimed)
 	fewFetches  = fmt.Sprintf("fewer than %d fetches", minFetches)
 	fewScanDays = fmt.Sprintf("fewer than %d daily runs", minChartDays)
@@ -103,12 +104,13 @@ type findingsStats struct {
 	Critical    []tile
 	Categories  []bar
 	CriticalSub string
-	PRs         []tile
-	PRStates    split
-	Open        []tile
-	Ages        []bar
-	Fixed       []tile
-	List        listView
+	// PRs is nil for a scan-only team, and PRStates zero.
+	PRs      []tile
+	PRStates split
+	Open     []tile
+	Ages     []bar
+	Fixed    []tile
+	List     listView
 }
 
 type costStats struct {
@@ -196,10 +198,6 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 	// What is open now is the held repositories' alone; what happened in the
 	// period happened, whoever holds the repository since.
 	repos := d.repoList(t)
-	p, err := store.PRStats(ctx, d.DB, t.Slug, w, now, repos.holds)
-	if err != nil {
-		return findingsStats{}, nil, err
-	}
 	l, err := store.LifecycleStats(ctx, d.DB, t.Slug, w, now, repos.holds)
 	if err != nil {
 		return findingsStats{}, nil, err
@@ -213,15 +211,21 @@ func findingsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (fin
 		return findingsStats{}, nil, err
 	}
 	v := findingsStats{List: list}
-	v.funnel(f)
-	v.critical(f)
-	v.reportPRs(p, now)
-	v.lifecycle(l)
-	return v, append(criticalLede(open), plain(" The figures cover %s.", periodText(now))), nil
+	v.funnel(f, t)
+	v.critical(f, t)
+	if !t.ScanOnly {
+		p, err := store.PRStats(ctx, d.DB, t.Slug, w, now, repos.holds)
+		if err != nil {
+			return findingsStats{}, nil, err
+		}
+		v.reportPRs(p, now)
+	}
+	v.lifecycle(l, t)
+	return v, append(criticalLede(open, d.wording(), !t.ScanOnly), plain(" The figures cover %s.", periodText(now))), nil
 }
 
 // lifecycle is what is open now, by age, and what was fixed in the period.
-func (v *findingsStats) lifecycle(l store.LifecycleFigures) {
+func (v *findingsStats) lifecycle(l store.LifecycleFigures, t *config.Team) {
 	critical, notCritical, most := 0, 0, 0
 	for _, b := range l.Open {
 		critical += b.Critical
@@ -229,7 +233,7 @@ func (v *findingsStats) lifecycle(l store.LifecycleFigures) {
 		most = max(most, b.Critical+b.NotCritical)
 	}
 	v.Open = []tile{{Label: "Critical", Title: "open now, whatever their age", Value: strconv.Itoa(critical)},
-		{Label: "Not critical", Title: "open now, whatever their age; not reported", Value: strconv.Itoa(notCritical)}}
+		{Label: "Not critical", Title: reportingOf(t).notCritical, Value: strconv.Itoa(notCritical)}}
 	for _, b := range l.Open {
 		from, to := int(b.From/(24*time.Hour)), int(b.To/(24*time.Hour))
 		label := fmt.Sprintf("%d to %d days", from, to)
@@ -258,11 +262,22 @@ func (v *findingsStats) lifecycle(l store.LifecycleFigures) {
 	}
 }
 
-func (v *findingsStats) funnel(f store.FindingFigures) {
+func (v *findingsStats) funnel(f store.FindingFigures, t *config.Team) {
 	total, most := 0, 0
 	for _, s := range statusCounts {
 		total += f.ByStatus[s.status]
 		most = max(most, f.ByStatus[s.status])
+	}
+	for _, s := range statusCounts {
+		if t.ScanOnly && s.status == store.FindingMuted {
+			continue
+		}
+		n := f.ByStatus[s.status]
+		v.Statuses = append(v.Statuses, bar{Label: capital(s.label), Title: s.title, Value: strconv.Itoa(n), Width: width(n, most)})
+	}
+	v.Funnel = []tile{{Label: "Findings created", Title: "every finding the model raised", Value: strconv.Itoa(total)}}
+	if t.ScanOnly {
+		return
 	}
 	muted := tile{Label: "Muted", Title: "findings reported in the period and marked a false positive since"}
 	if f.Reported >= minReported {
@@ -271,16 +286,26 @@ func (v *findingsStats) funnel(f store.FindingFigures) {
 	} else {
 		muted = muted.withheld(fewReported)
 	}
-	v.Funnel = []tile{{Label: "Findings created", Title: "every finding the model raised", Value: strconv.Itoa(total)}, muted}
-	for _, s := range statusCounts {
-		n := f.ByStatus[s.status]
-		v.Statuses = append(v.Statuses, bar{Label: capital(s.label), Title: s.title, Value: strconv.Itoa(n), Width: width(n, most)})
-	}
+	v.Funnel = append(v.Funnel, muted)
 }
 
-func (v *findingsStats) critical(f store.FindingFigures) {
-	if f.Reported < minReported {
-		v.Critical = []tile{tile{Label: "Categories"}.withheld(fewReported)}
+// tooFew is why the figures over the critical findings are withheld, "" for
+// enough of them: counted as reported, or for a scan-only team, which reports
+// none, as created.
+func tooFew(f store.FindingFigures, t *config.Team) string {
+	n := f.Reported
+	if t.ScanOnly {
+		n = f.ByStatus[store.FindingCritical]
+	}
+	if n < minReported {
+		return reportingOf(t).few
+	}
+	return ""
+}
+
+func (v *findingsStats) critical(f store.FindingFigures, t *config.Team) {
+	if few := tooFew(f, t); few != "" {
+		v.Critical = []tile{tile{Label: "Categories"}.withheld(few)}
 		return
 	}
 	v.Critical = []tile{{Label: "Critical", Value: strconv.Itoa(f.ByStatus[store.FindingCritical])},
@@ -350,7 +375,7 @@ func costOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (costSta
 		return costStats{}, nil, err
 	}
 	v := costStats{Noun: t.Forge.ProjectNoun()}
-	v.cost(c, f)
+	v.cost(c, f, t)
 	for _, day := range c.Days {
 		text, unpriced := priced(day.NanoUSD, day.Calls, day.UnpricedCalls)
 		v.Days = append(v.Days, dayCostView{Day: shortDay(day.Day), Cost: text, Unpriced: unpriced})
@@ -404,7 +429,7 @@ func (v *costStats) lede(c store.CostFigures, limit int64, now time.Time) []span
 	return out
 }
 
-func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
+func (v *costStats) cost(c store.CostFigures, f store.FindingFigures, t *config.Team) {
 	total := tile{Label: "Total", Title: "model calls made in the period"}
 	switch c.Calls {
 	case 0:
@@ -418,9 +443,10 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 
 	critical := f.ByStatus[store.FindingCritical]
 	per := tile{Label: "Per critical finding", Title: "total / critical findings created in the period"}
+	few := tooFew(f, t)
 	switch {
-	case f.Reported < minReported:
-		per = per.withheld(fewReported)
+	case few != "":
+		per = per.withheld(few)
 	case critical == 0:
 		per = per.withheld("no critical finding")
 	case total.NA:

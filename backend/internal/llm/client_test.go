@@ -172,6 +172,11 @@ func TestNewRefuses(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "team key is a gateway key") {
 		t.Errorf("err = %v", err)
 	}
+	// xAI's own API answers a refused key with a 400, no ErrAuth.
+	_, err = New(Options{Model: "grok-4.7", Env: envOf(map[string]string{"LLMWIRE_XAI_API_KEY": "fake"}), Logger: discard})
+	if err == nil || !strings.Contains(err.Error(), "only through the gateway") {
+		t.Errorf("err = %v", err)
+	}
 }
 
 // The built-in registry knows the profile teams.example.yaml names.
@@ -181,6 +186,9 @@ func TestCheckProfileDefaultRegistry(t *testing.T) {
 	}
 	if _, err := CheckProfile(nil, "text-embedding-3-small", ""); err == nil {
 		t.Error("an embedding model passed")
+	}
+	if _, err := CheckProfile(nil, "claude-opus", ""); err == nil || !strings.Contains(err.Error(), "names no version") {
+		t.Errorf("a name without a version: %v", err)
 	}
 }
 

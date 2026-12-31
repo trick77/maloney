@@ -12,10 +12,10 @@ github.com/ncruces/julianday v1.0.0 h1:fH0OKwa7NWvniGQtxdJRxAgkBMolni2BjDHaWTxqt
 github.com/ncruces/julianday v1.0.0/go.mod h1:Dusn2KvZrrovOMJuOt0TNXL6tB7U2E8kvza5fFc9G7g=
 github.com/tiktoken-go/tokenizer v0.10.0 h1:xcMbdR1D/rTF2/yEj1GQg3/jl5D9n5aQ546mr32di/w=
 github.com/tiktoken-go/tokenizer v0.10.0/go.mod h1:eLA0t6nGvn9mDc7gt90qt7pMat+gE9ViqwQ6l9B+tA4=
-github.com/trick77/ship/kit v0.27.0 h1:dwNBP2ofFYbWAsqaiM5Vy8MenxEgeMQ3ddCIhDNnex0=
-github.com/trick77/ship/kit v0.27.0/go.mod h1:cE+kQhN2nb5j2ML174YKdGrC41M2GxnILzQLqFupsHE=
-github.com/trick77/ship/kit/auth v0.4.9 h1:6iPDga2wlH7Zg7jynV+Ed8uhlkXbNgXOeiaqfUtErIE=
-github.com/trick77/ship/kit/auth v0.4.9/go.mod h1:2WOCcm9KTWaPlqVA5TiGaduaRwQTsOLNbMubaVJn9Tk=
+github.com/trick77/ship/kit v0.28.5 h1:UdFeE0BtX7MK12CoXlPkXbofpxKhfPhESf7mManRw6s=
+github.com/trick77/ship/kit v0.28.5/go.mod h1:cE+kQhN2nb5j2ML174YKdGrC41M2GxnILzQLqFupsHE=
+github.com/trick77/ship/kit/auth v0.4.10 h1:GBMeo7DFNhPNS+EIbvu4x3naw4gTLaA+slccdINm/ro=
+github.com/trick77/ship/kit/auth v0.4.10/go.mod h1:2WOCcm9KTWaPlqVA5TiGaduaRwQTsOLNbMubaVJn9Tk=
 github.com/trick77/toolkit v0.22.4 h1:bgjjKfh93Oe8ZuZx0Dep/JfYz2tuzzynEHELE0Yvx3s=
 github.com/trick77/toolkit v0.22.4/go.mod h1:ypJ3KOGv9/ULNdt5msELbYxpLSeBy4r+sGAJfmZn7Ic=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=

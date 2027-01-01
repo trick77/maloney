@@ -76,9 +76,6 @@ type Fix struct {
 
 // FixRequest is one fix call's input.
 type FixRequest struct {
-	// Repo names what was scanned, e.g. "PROJ/repo @ <commit>". The template
-	// has no place for it: it is the caller's label.
-	Repo    string
 	Finding Finding
 	// Proof are the lines the judge's critical verdict quotes.
 	Proof []string
@@ -95,6 +92,9 @@ type FixRequest struct {
 // FixResult is one fix call. Err carries the failure behind any outcome but
 // OK and Unparseable; Fix is FixFailed for each of them.
 type FixResult struct {
+	// Asked is false when no call was made: nothing of the file fits the
+	// budget, or it is empty. There is nothing to record as a call then.
+	Asked   bool
 	Outcome llm.Outcome
 	Cost    llm.CallCost
 	Err     error
@@ -163,15 +163,17 @@ func renderFixFinding(f Finding, proof []string) string {
 
 // ProposeFix asks for a patch proposal for one finding: one call, a strict
 // schema, no retry. A finding whose own lines do not fit the budget, or are
-// not in Content, makes no call: OutcomeTooLarge with an empty Cost, since a
-// patch for code the model did not see would be refused anyway.
+// not in Content, makes no call: OutcomeTooLarge with an empty Cost and Asked
+// false, since a patch for code the model did not see would be refused anyway.
 func ProposeFix(ctx context.Context, client Asker, req FixRequest) FixResult {
 	failed := func(o llm.Outcome, cost llm.CallCost, err error) FixResult {
-		return FixResult{Outcome: o, Cost: cost, Err: err, Fix: Fix{Status: FixFailed, Reason: o.String()}}
+		return FixResult{Asked: true, Outcome: o, Cost: cost, Err: err, Fix: Fix{Status: FixFailed, Reason: o.String()}}
 	}
 	shown := fixWindows(req)
 	if len(shown) == 0 {
-		return failed(llm.OutcomeTooLarge, llm.CallCost{}, nil)
+		res := failed(llm.OutcomeTooLarge, llm.CallCost{}, nil)
+		res.Asked = false
+		return res
 	}
 	prompt := RenderFixPrompt(prompts.SecurityFix, req, shown)
 	content, cost, outcome, err := client.Ask(ctx, FixSystemMessage, prompt, FixSchema())
@@ -182,7 +184,7 @@ func ProposeFix(ctx context.Context, client Asker, req FixRequest) FixResult {
 	if !ok {
 		return failed(llm.OutcomeUnparseable, cost, nil)
 	}
-	return FixResult{Outcome: llm.OutcomeOK, Cost: cost,
+	return FixResult{Asked: true, Outcome: llm.OutcomeOK, Cost: cost,
 		Fix: ValidateFix(a.line, a.endLine, a.replacement, a.hint, shownText(shown))}
 }
 

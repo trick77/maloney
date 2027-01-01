@@ -63,7 +63,6 @@ func TestValidateFix(t *testing.T) {
 
 func fixRequest() FixRequest {
 	return FixRequest{
-		Repo:    "P/r @ c",
 		Finding: Finding{File: "store.go", Line: 4, EndLine: 4, Category: "injection", Headline: "a < b", Evidence: []string{sinkGo}},
 		Proof:   []string{entryGo}, Ecosystems: []files.Ecosystem{files.Go}, Content: storeGo, Budget: 1 << 20, Count: byteCount,
 	}
@@ -78,7 +77,7 @@ func TestProposeFix(t *testing.T) {
 	}}
 	got := ProposeFix(t.Context(), s, fixRequest())
 	want := Fix{Status: FixProposed, Line: 4, EndLine: 4, Replacement: "\tdb.Query(\"SELECT * FROM users WHERE id = ?\", id)", Hint: "Bind id."}
-	if got.Outcome != llm.OutcomeOK || got.Fix != want || !got.Cost.Answered || got.Err != nil {
+	if !got.Asked || got.Outcome != llm.OutcomeOK || got.Fix != want || !got.Cost.Answered || got.Err != nil {
 		t.Errorf("got %+v", got)
 	}
 	if s.systems[0] != FixSystemMessage || s.schemas[0].Name != FixSchemaName {
@@ -90,12 +89,12 @@ func TestProposeFix(t *testing.T) {
 		!strings.Contains(s.prompts[0], `"proof":["id := r.`) {
 		t.Errorf("prompt:\n%s", s.prompts[0])
 	}
-	if got := ProposeFix(t.Context(), s, fixRequest()); got.Outcome != llm.OutcomeTimedOut || got.Err == nil || !got.Cost.Answered ||
+	if got := ProposeFix(t.Context(), s, fixRequest()); !got.Asked || got.Outcome != llm.OutcomeTimedOut || got.Err == nil || !got.Cost.Answered ||
 		got.Fix != (Fix{Status: FixFailed, Reason: llm.OutcomeTimedOut.String()}) {
 		t.Errorf("failed: %+v", got)
 	}
 	for range 2 {
-		if got := ProposeFix(t.Context(), s, fixRequest()); got.Outcome != llm.OutcomeUnparseable || got.Err != nil ||
+		if got := ProposeFix(t.Context(), s, fixRequest()); !got.Asked || got.Outcome != llm.OutcomeUnparseable || got.Err != nil ||
 			got.Fix != (Fix{Status: FixFailed, Reason: llm.OutcomeUnparseable.String()}) {
 			t.Errorf("unparseable: %+v", got)
 		}
@@ -146,11 +145,14 @@ func TestProposeFixWindowed(t *testing.T) {
 		t.Errorf("%d bytes shown for a budget of %d:\n%s", len(file), req.Budget, file)
 	}
 
-	// Not even the finding's line fits: no call.
-	req.Budget = 10
-	if got := ProposeFix(t.Context(), s, req); got.Outcome != llm.OutcomeTooLarge || got.Cost.Answered ||
-		got.Fix != (Fix{Status: FixFailed, Reason: llm.OutcomeTooLarge.String()}) || len(s.prompts) != 2 {
-		t.Errorf("nothing fits: %+v after %d calls", got, len(s.prompts))
+	// Not even the finding's line fits, or there is none: no call.
+	small, empty := req, req
+	small.Budget, empty.Content = 10, ""
+	for name, req := range map[string]FixRequest{"nothing fits": small, "empty": empty} {
+		if got := ProposeFix(t.Context(), s, req); got.Asked || got.Outcome != llm.OutcomeTooLarge || got.Cost.Answered ||
+			got.Fix != (Fix{Status: FixFailed, Reason: llm.OutcomeTooLarge.String()}) || len(s.prompts) != 2 {
+			t.Errorf("%s: %+v after %d calls", name, got, len(s.prompts))
+		}
 	}
 }
 

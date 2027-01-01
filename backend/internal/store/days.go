@@ -133,8 +133,9 @@ func FinishDay(ctx context.Context, q Querier, team, day, outcome string, now ti
 
 // BudgetCallsUsed counts the team's calls on the scan day that count
 // against the daily budget: kinds profile and scan, whatever their outcome
-// (a timed-out call was still made). Judge calls do not count; they have
-// their own cap per chunk (scan.MaxJudgeRounds).
+// (a timed-out call was still made). Judge and fix calls do not count; they
+// have their own caps, per chunk (scan.MaxJudgeRounds) and per scan
+// (MaxFixCalls).
 func BudgetCallsUsed(ctx context.Context, q Querier, team, day string) (int, error) {
 	var n int
 	if err := q.QueryRowContext(ctx, `
@@ -188,7 +189,7 @@ func RemainingBudget(ctx context.Context, q Querier, team, day string, maxCalls 
 }
 
 // DaySpent is the team's spend on the scan day: every call of the day,
-// profile, scan and judge, failed ones included; an unpriced call (cost
+// profile, scan, judge and fix, failed ones included; an unpriced call (cost
 // NULL) adds nothing. Unpriced counts the answered calls (profile set,
 // CallOf) without a cost: a call that never got an answer costs nothing and
 // is not among them.

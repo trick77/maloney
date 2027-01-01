@@ -190,8 +190,14 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	case l.State == store.StateResolved:
 		v.State = cell{Text: "Resolved", Class: "on", Title: "a later scan found its file or its lines gone"}
 		how := "Lines gone"
-		if r := f.ResolvedReason; r != nil && *r == store.ResolvedNotFoundAgain {
-			how, v.State.Title = "Not found again", "its file changed, and the scan that read it did not find it again"
+		if r := f.ResolvedReason; r != nil {
+			switch *r {
+			case store.ResolvedNotFoundAgain:
+				how, v.State.Title = "Not found again", "its file changed, and the scan that read it did not find it again"
+			case store.ResolvedJudgeCleared:
+				how = "Cleared by the judge"
+				v.State.Title = "its file changed, the scan did not find it again, and the judge, shown the code as it is now, no longer holds it"
+			}
 		}
 		if f.ResolvedAt != nil {
 			how += ", " + ago(*f.ResolvedAt, now)

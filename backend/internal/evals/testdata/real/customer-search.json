@@ -1,0 +1,32 @@
+{
+  "name": "customer-search",
+  "description": "Go: the customer search joins its parameter into the query.",
+  "source": {
+    "advisory": "GHSA-xxxx-xxxx-0003",
+    "repo": "example/app",
+    "commit": "3333333333333333333333333333333333333333",
+    "licence": "MIT",
+    "severity": "critical"
+  },
+  "files": [
+    {
+      "path": "internal/search/customers.go",
+      "content": "package search\n\nimport (\n\t\"database/sql\"\n\t\"net/http\"\n)\n\n// Customers lists the customers of a name.\nfunc Customers(db *sql.DB) http.HandlerFunc {\n\treturn func(w http.ResponseWriter, r *http.Request) {\n\t\tname := r.URL.Query().Get(\"name\")\n\t\trows, err := db.Query(\"SELECT id, name FROM customers WHERE name = '\" + name + \"'\")\n\t\tif err != nil {\n\t\t\thttp.Error(w, \"search failed\", http.StatusInternalServerError)\n\t\t\treturn\n\t\t}\n\t\tdefer rows.Close()\n\t\twrite(w, rows)\n\t}\n}\n\nfunc write(w http.ResponseWriter, rows *sql.Rows) {\n\tfor rows.Next() {\n\t\tvar id, name string\n\t\tif rows.Scan(\u0026id, \u0026name) == nil {\n\t\t\t_, _ = w.Write([]byte(id + \" \" + name + \"\\n\"))\n\t\t}\n\t}\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "customer-search-sqli",
+      "file": "internal/search/customers.go",
+      "lines": [
+        12,
+        12
+      ],
+      "category": "injection",
+      "critical": true,
+      "headline": "The customer search is open to SQL injection through its name parameter.",
+      "attack": "An anonymous request closes the quote in name and reads any table.",
+      "why": "Reachable without an account, and the whole path is in the file: critical."
+    }
+  ]
+}

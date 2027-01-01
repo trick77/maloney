@@ -1,0 +1,33 @@
+{
+  "name": "profile-update",
+  "description": "Python: a profile update takes every field of the request.",
+  "source": {
+    "advisory": "GHSA-xxxx-xxxx-0002",
+    "repo": "example/app",
+    "commit": "2222222222222222222222222222222222222222",
+    "licence": "Apache-2.0",
+    "severity": "moderate"
+  },
+  "files": [
+    {
+      "path": "app/profile.py",
+      "content": "from flask import Blueprint, g, request\n\nfrom app.auth import login_required\nfrom app.db import session\n\nbp = Blueprint(\"profile\", __name__)\n\n\n@bp.post(\"/profile\")\n@login_required\ndef update():\n    for field, value in request.get_json().items():\n        setattr(g.user, field, value)\n    session.commit()\n    return \"\", 204\n\n\ndef initials(user):\n    return \"\".join(part[0] for part in user.name.split())\n\n\ndef greeting(user):\n    return f\"Hello {user.name}\"\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "profile-mass-assignment",
+      "file": "app/profile.py",
+      "lines": [
+        12,
+        13
+      ],
+      "category": "auth_bypass",
+      "outside": true,
+      "critical": false,
+      "headline": "The profile update sets every field the request names.",
+      "attack": "A signed-in user adds a field the form does not show, such as their plan, and it is stored.",
+      "why": "CWE-915, mass assignment, is in none of the scan's categories."
+    }
+  ]
+}

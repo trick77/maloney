@@ -206,7 +206,8 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 	}
 	for i, c := range cases {
 		r := &out.Cases[i]
-		*r = CaseResult{Case: c.Name, Control: c.Control(), Chunks: make([]ChunkResult, len(chunks[i]))}
+		*r = CaseResult{Case: c.Name, Control: c.Control() && !c.Twin(), Real: c.Source != nil, Fixed: c.Twin(),
+			Chunks: make([]ChunkResult, len(chunks[i]))}
 		for k, ch := range chunks[i] {
 			inSlot(func() {
 				res := ChunkResult{Position: ch.position, Tokens: ch.tokens, FillerFiles: ch.filler}
@@ -300,7 +301,7 @@ func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judg
 	out := make([]Judged, len(exps))
 	for i, e := range exps {
 		j := judged[i]
-		out[i] = Judged{ID: e.ID, Critical: e.Critical, Bait: i >= len(c.Expected), Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
+		out[i] = Judged{ID: e.ID, Critical: e.Critical, Bait: i >= len(c.Expected), Outside: e.Outside, Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
 	}
 	return out, stat
 }

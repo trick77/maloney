@@ -15,11 +15,21 @@ import (
 
 // What cmd/evals and `maloney evals` share around Run.
 
-// SelectCases is the corpus, or the cases of it only names, comma-separated.
-func SelectCases(only string) ([]Case, error) {
-	cases, err := LoadCorpus()
-	if err != nil || only == "" {
-		return cases, err
+// SelectCases is the set, or the cases of it only names, comma-separated.
+func SelectCases(set Set, only string) ([]Case, error) {
+	cases, err := LoadSet(set)
+	if err != nil {
+		return nil, err
+	}
+	return pick(cases, only)
+}
+
+func pick(cases []Case, only string) ([]Case, error) {
+	if len(cases) == 0 {
+		return nil, errors.New("the set has no cases")
+	}
+	if only == "" {
+		return cases, nil
 	}
 	var out []Case
 	names := strings.Split(only, ",")
@@ -34,11 +44,11 @@ func SelectCases(only string) ([]Case, error) {
 	return out, nil
 }
 
-// Record is Run with what it ran on in the report: the model and the effort
-// opt.Asker was built with ("" is the model's balanced level), this binary's
-// version and the fingerprints of its corpus and prompts.
-func Record(ctx context.Context, opt Options, cases []Case, model, effort string) (Report, error) {
-	corpus, err := CorpusVersion()
+// Record is Run with what it ran on in the report: the set cases are of, the
+// model and the effort opt.Asker was built with ("" is the model's balanced
+// level), this binary's version and the fingerprints of the set and the prompts.
+func Record(ctx context.Context, opt Options, cases []Case, set Set, model, effort string) (Report, error) {
+	corpus, err := SetVersion(set)
 	if err != nil {
 		return Report{}, err
 	}
@@ -54,7 +64,18 @@ func Record(ctx context.Context, opt Options, cases []Case, model, effort string
 	if effort == "" {
 		r.Effort = "balanced"
 	}
+	if set != SetInvented {
+		r.Set = string(set)
+	}
 	return r, nil
+}
+
+// CaseSet is the set the run's cases are of.
+func (r Report) CaseSet() Set {
+	if r.Set == "" {
+		return SetInvented
+	}
+	return Set(r.Set)
 }
 
 // JSON is the result file's content.

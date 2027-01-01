@@ -28,12 +28,19 @@ import (
 // refusal repeats neither a configuration error nor what was typed, the slug
 // included.
 func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time) int {
+	return runEvalsOn(ctx, args, stdin, stdout, stderr, lookup, now, evals.SelectCases)
+}
+
+// runEvalsOn is runEvals with the cases from selectCases.
+func runEvalsOn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) (string, bool), now func() time.Time,
+	selectCases func(set evals.Set, only string) ([]evals.Case, error)) int {
 	fl := flag.NewFlagSet("maloney evals", flag.ContinueOnError)
 	fl.SetOutput(io.Discard) // its errors quote the arguments
 	slug := fl.String("team", "", "slug of the team in teams.yaml whose model is asked, at its effort and gateway (required); its key is not used")
 	keyStdin := fl.Bool("key-stdin", false, "read the gateway key to ask with from stdin, its first line; else "+config.EnvEvalsLLMKey+" holds it")
-	samples := fl.Int("samples", 5, "answers per case; rates are over them")
-	only := fl.String("cases", "", "comma-separated case names; empty is all")
+	samples := fl.Int("samples", 0, "answers per case; rates are over them (default 5, with -corpus real 3)")
+	corpus := fl.String("corpus", string(evals.SetInvented), "set of cases: invented, or real for those of real advisories")
+	only := fl.String("cases", "", "comma-separated case names of the set; empty is all")
 	parallel := fl.Int("parallel", 3, "cases in flight")
 	timeout := fl.Duration("timeout", 2*time.Hour, "cap on the whole run")
 	maxCalls := fl.Int("max-calls", 600, "stop, without a result, before a call more than this")
@@ -50,6 +57,15 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		}
 		return fail(errors.New("an unknown flag, or a flag without a value it takes"))
 	}
+	set, knownSet := evals.ParseSet(*corpus)
+	given := false
+	fl.Visit(func(f *flag.Flag) { given = given || f.Name == "samples" })
+	if !given {
+		*samples = 5
+		if set == evals.SetReal {
+			*samples = 3 // five are so near -max-calls that the run may die there, paid for
+		}
+	}
 	limits := evals.Limits{Calls: *maxCalls}
 	switch {
 	case *slug == "" || fl.NArg() > 0:
@@ -62,7 +78,10 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			return fail(errors.New("-max-usd: want a positive amount such as 3 or 2.50"))
 		}
 	}
-	cases, err := evals.SelectCases(*only)
+	if !knownSet {
+		return fail(errors.New("-corpus: want invented or real"))
+	}
+	cases, err := selectCases(set, *only)
 	if err != nil {
 		return fail(err)
 	}
@@ -109,7 +128,7 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	ctx, cancel := context.WithTimeoutCause(ctx, *timeout, fmt.Errorf("the time of -timeout %s is over", *timeout))
 	defer cancel()
 	res, err := evals.Record(ctx, evals.Options{Asker: client.Fresh(), Count: counter.Count, Budget: config.DefaultChunkTokens,
-		Samples: *samples, Parallel: *parallel, Progress: stdout, Limits: &limits}, cases, team.Model, team.ReasoningEffort)
+		Samples: *samples, Parallel: *parallel, Progress: stdout, Limits: &limits}, cases, set, team.Model, team.ReasoningEffort)
 	if err != nil {
 		return fail(fmt.Errorf("%w; no result stored", err))
 	}

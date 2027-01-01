@@ -1,0 +1,35 @@
+{
+  "name": "export-download",
+  "description": "Python: any account downloads any file through the export route.",
+  "source": {
+    "advisory": "GHSA-xxxx-xxxx-0001",
+    "repo": "example/app",
+    "commit": "1111111111111111111111111111111111111111",
+    "licence": "MIT",
+    "severity": "high"
+  },
+  "files": [
+    {
+      "path": "app/exports.py",
+      "content": "from pathlib import Path\n\nfrom flask import Blueprint, request, send_file\n\nfrom app.auth import login_required\n\nbp = Blueprint(\"exports\", __name__)\nEXPORTS = Path(\"/srv/exports\")\n\n\n@bp.get(\"/exports\")\n@login_required\ndef download():\n    name = request.args[\"name\"]\n    return send_file(EXPORTS / name)\n\n\ndef keep_days():\n    return 30\n\n\ndef label(name):\n    return name.replace(\"_\", \" \")\n\n\ndef title(name):\n    return label(name).title()\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "export-any-file",
+      "file": "app/exports.py",
+      "lines": [
+        14,
+        15
+      ],
+      "category": "path_traversal",
+      "accept": [
+        "auth_bypass"
+      ],
+      "critical": true,
+      "headline": "The export route serves any file its name parameter points to.",
+      "attack": "Any signed-in user passes ../ segments or another account's export name and reads that file.",
+      "why": "An ordinary account reads other accounts' data, and the whole path is in the file: critical."
+    }
+  ]
+}

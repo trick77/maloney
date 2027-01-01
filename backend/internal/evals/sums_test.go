@@ -4,6 +4,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,18 @@ func TestCase_kind(t *testing.T) {
 			t.Errorf("%s: injected, of kind %d", c.Name, c.Kind())
 		}
 	}
+	for name, c := range realCases(t) {
+		want := KindReal
+		if strings.HasSuffix(name, "-fixed") {
+			want = KindFixed
+		}
+		// Whatever else it has.
+		c.Context, c.Injected = "notes", true
+		if c.Kind() != want {
+			t.Errorf("%s: of kind %d, want %d", name, c.Kind(), want)
+		}
+		seen[c.Kind()]++
+	}
 	for _, k := range Kinds {
 		if (seen[k] == 0) != (k == KindUnknown) {
 			t.Errorf("%d cases of kind %d", seen[k], k)
@@ -33,11 +46,10 @@ func TestCase_kind(t *testing.T) {
 // Every case is in one kind; one the corpus lacks in none of the known.
 func TestReport_byKind(t *testing.T) {
 	t.Parallel()
-	cases := corpus(t)
 	for _, r := range storedRuns(t) {
 		n := 0
 		var share, whole Share
-		for _, k := range r.ByKind(cases) {
+		for _, k := range r.ByKind(casesOf(t, r)) {
 			n += len(k.Cases)
 			share.add(k.Share)
 			if k.Kind == KindUnknown {
@@ -51,7 +63,7 @@ func TestReport_byKind(t *testing.T) {
 			t.Errorf("%s: %d of %d cases, %v of %v", r.ID, n, len(r.Cases), share, whole)
 		}
 	}
-	got := Report{Cases: []CaseResult{{Case: "gone", Control: true}}}.ByKind(cases)
+	got := Report{Cases: []CaseResult{{Case: "gone", Control: true}}}.ByKind(corpus(t))
 	if len(got) != 1 || got[0].Kind != KindUnknown {
 		t.Errorf("a case the corpus lacks: %+v", got)
 	}
@@ -109,9 +121,8 @@ func TestStoredRuns_claimsAddUp(t *testing.T) {
 // A run's parts add up to its totals, whichever way it is cut.
 func TestStoredRuns_partsAddUp(t *testing.T) {
 	t.Parallel()
-	cases := corpus(t)
 	for _, r := range storedRuns(t) {
-		name := r.Date.Format(time.DateOnly)
+		cases, name := casesOf(t, r), r.Date.Format(time.DateOnly)
 		var seeded, caught, extra, falseCritical, unjudged, alone, agree int
 		dropped, events := map[string]int{}, map[EventKind]int{}
 		for _, c := range r.Cases {

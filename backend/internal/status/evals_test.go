@@ -2,6 +2,7 @@ package status
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -36,11 +37,18 @@ func storedRuns(t *testing.T) []evals.StoredRun {
 	return runs
 }
 
+// inventedRuns are the stored ones of the invented set: one of them is what the
+// page shows unasked.
+func inventedRuns(t *testing.T) []evals.StoredRun {
+	t.Helper()
+	return slices.DeleteFunc(storedRuns(t), isReal)
+}
+
 // recordedRef is a release of the newest shipped run's corpus and prompts: the
 // embedded ones may have changed since, and no run is owed for that.
 func recordedRef(t *testing.T) evalsRef {
 	t.Helper()
-	ref, newest := shippedRef(), storedRuns(t)[0]
+	ref, newest := shippedRef(), inventedRuns(t)[0]
 	ref.corpus, ref.prompts = newest.Corpus, newest.Prompts
 	return ref
 }
@@ -86,10 +94,14 @@ func TestEvals_everyRun(t *testing.T) {
 			tt := r.Totals
 			of := func(n, of int) string { return fmt.Sprintf(`%d<span class="of"> / %d</span>`, n, of) }
 			wantAll(t, run, "<h1>Run of "+r.Date.Format("2 Jan 2006")+", run "+strconv.Itoa(r.Number)+"</h1>",
-				r.Model+" · "+r.Effort+"</span>", tileOf("Seeded flaws caught", of(tt.Caught, tt.Seeded)),
-				tileOf("Critical rated critical", of(tt.CriticalCaught, tt.CriticalExpected)),
-				tileOf("False criticals", strconv.Itoa(tt.CriticalFalse)), tileOf("Extra findings", strconv.Itoa(tt.Extra)),
-				tileOf("Judge&#39;s verdicts right", of(tt.AloneAgree, tt.Alone)))
+				r.Model+" · "+r.Effort+"</span>",
+				tileOf("False criticals", strconv.Itoa(tt.CriticalFalse)), tileOf("Judge&#39;s verdicts right", of(tt.AloneAgree, tt.Alone)))
+			if isReal(r) {
+				wantAll(t, run, tileOf("Advisories caught", of(tt.Caught, tt.Seeded)), tileOf("Elsewhere", strconv.Itoa(tt.Elsewhere)))
+			} else {
+				wantAll(t, run, tileOf("Seeded flaws caught", of(tt.Caught, tt.Seeded)),
+					tileOf("Critical rated critical", of(tt.CriticalCaught, tt.CriticalExpected)), tileOf("Extra findings", strconv.Itoa(tt.Extra)))
+			}
 			if strings.Contains(run, `<span class="pill run">Latest</span>`) != (i == 0) {
 				t.Error("latest is the first run alone")
 			}
@@ -107,8 +119,10 @@ func TestEvals_everyRun(t *testing.T) {
 				t.Errorf("the cases have %d of %d caught, the run %d of %d", caught, seeded, tt.Caught, tt.Seeded)
 			}
 			checkClaims(t, textOf(run))
-			checkFindings(t, run)
-			checkRow(t, row, run)
+			if !isReal(r) {
+				checkFindings(t, run)
+				checkRow(t, row, run)
+			}
 			checkGaugesAddUp(t, run)
 		})
 	}
@@ -292,7 +306,7 @@ func TestEvals_sameBytes(t *testing.T) {
 // otherwise. It returns the file's name and bytes.
 func instanceRun(t *testing.T, path, day string, edit func(*evals.Report)) (string, []byte) {
 	t.Helper()
-	r := storedRuns(t)[0].Report
+	r := inventedRuns(t)[0].Report
 	r.Version = "1.2.3"
 	if edit != nil {
 		edit(&r)
@@ -331,7 +345,7 @@ func TestEvals_origin(t *testing.T) {
 	d.Evals = evals.NewDir(path)
 	ref := recordedRef(t)
 	h := d.evals(ref, d.Evals.Recorded)
-	shipped := storedRuns(t)
+	shipped, rows := inventedRuns(t), len(storedRuns(t))
 	sentence := regexp.MustCompile(`<p class="panel origin">(.*?)</p>`)
 	check := func(when, query, id, want string) string {
 		t.Helper()
@@ -367,8 +381,8 @@ func TestEvals_origin(t *testing.T) {
 	}
 	put(shipped[0].File, shipped[0].Raw)
 	all := check("a copy of a shipped run", "", shipped[0].ID, "Every run on this instance ships with the release too"+from)
-	if n := strings.Count(all, `data-label="Tested"`); n != len(shipped) {
-		t.Errorf("%d rows for %d runs", n, len(shipped))
+	if n := strings.Count(all, `data-label="Tested"`); n != rows {
+		t.Errorf("%d rows for %d runs", n, rows)
 	}
 	put("2027-01-01-<b>.json", []byte("{"))
 	all = check("a broken file", "", shipped[0].ID, "No readable run on this instance"+from)
@@ -390,8 +404,8 @@ func TestEvals_origin(t *testing.T) {
 	all = check("an older run of this state", "", "instance-2027-01-02-mimo-v2.6-pro-high", "")
 	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
 		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
-	if a, b := strings.Count(all, `<span class="l2">This instance</span>`), strings.Count(all, `<span class="l2">Shipped</span>`); a != 2 || b != len(shipped) {
-		t.Errorf("%d runs of this instance and %d shipped, want 2 and %d", a, b, len(shipped))
+	if a, b := strings.Count(all, `<span class="l2">This instance</span>`), strings.Count(all, `<span class="l2">Shipped</span>`); a != 2 || b != rows {
+		t.Errorf("%d runs of this instance and %d shipped, want 2 and %d", a, b, rows)
 	}
 
 	if err := os.RemoveAll(path); err != nil {
@@ -474,7 +488,7 @@ func (s *silent) Ask(_ context.Context, _, _ string, schema llm.Schema) (string,
 func answeredRun(t *testing.T, path, day string, answered int) (string, []byte) {
 	t.Helper()
 	r, err := evals.Record(t.Context(), evals.Options{Asker: &silent{answered}, Count: func(s string) int { return len(s) / 4 },
-		Budget: config.DefaultChunkTokens, Samples: 5, Parallel: 1}, shippedRef().cases, "m", "high")
+		Budget: config.DefaultChunkTokens, Samples: 5, Parallel: 1}, shippedRef().cases, evals.SetInvented, "m", "high")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +577,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	h := d.evals(recordedRef(t), d.Evals.Recorded)
 	name, raw := answeredRun(t, path, "2027-01-04", 152)
 	id := "instance-" + strings.TrimSuffix(name, ".json")
-	runs := storedRuns(t)
+	runs := inventedRuns(t)
 	shipped, oldest := runs[0].ID, runs[len(runs)-1].ID
 	open := func(query string) string {
 		t.Helper()
@@ -715,7 +729,7 @@ func TestEvals_file(t *testing.T) {
 func TestEvals_default(t *testing.T) {
 	t.Parallel()
 	d := evalsDeps()
-	latest := storedRuns(t)[0].ID
+	latest := inventedRuns(t)[0].ID
 	h := d.evals(recordedRef(t), d.Evals.Recorded)
 	_, body := get(t, h, "/evals")
 	if _, picked := get(t, h, "/evals?run="+latest+"&cases=LEAK%22%3E"); body != picked {
@@ -763,6 +777,9 @@ func TestEvals_filters(t *testing.T) {
 		for _, c := range caseChoices {
 			_, run := parts(t, page(t, d, "/"+evalsHref(r.ID, c, "")))
 			_, list, _ := strings.Cut(run, `id="cases"`)
+			if isReal(r) && c.value == "controls" {
+				c.label = "Fixed twins"
+			}
 			m := regexp.MustCompile(`aria-current="true">` + c.label + ` (\d+)</a>`).FindStringSubmatch(list)
 			if m == nil {
 				t.Fatalf("%s: %s is not the current filter", r.ID, c.label)
@@ -791,7 +808,7 @@ func TestEvals_filters(t *testing.T) {
 		if shown["deviations"] != marked {
 			t.Errorf("%s: %d deviations, %d rows with one", r.ID, shown["deviations"], marked)
 		}
-		if shown["all"] != len(r.Cases) || shown["critical"]+shown["not_critical"]+shown["controls"] != shown["all"] || shown["controls"] != r.Totals.Controls {
+		if shown["all"] != len(r.Cases) || shown["critical"]+shown["not_critical"]+shown["controls"] != shown["all"] || shown["controls"] != r.Totals.Controls+r.Totals.Fixed {
 			t.Errorf("%s: %v", r.ID, shown)
 		}
 	}
@@ -920,6 +937,276 @@ func TestEvals_links(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("links %v, want %v", got, want)
 	}
+}
+
+// advisoryAsker answers the cases of testdata/real from a script, a case's scans
+// in their order; its judge rates critical what has no "minor" in its headline.
+type advisoryAsker struct{ asked map[string]int }
+
+type scripted struct {
+	line                         int
+	category, headline, evidence string
+}
+
+func (a *advisoryAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	type obj = map[string]any
+	var answer obj
+	if schema.Name == scan.SchemaName {
+		const (
+			query = `rows, err := db.Query("SELECT id, name FROM customers WHERE name = '" + name + "'")`
+			bound = `rows, err := db.Query("SELECT id, name FROM customers WHERE name = ?", name)`
+		)
+		findings := []obj{}
+		for _, c := range []struct {
+			marker, file string
+			answers      [][]scripted
+		}{
+			{query, "internal/search/customers.go", [][]scripted{{{12, "injection", "The query", query}}, {{12, "xss", "A minor one", query}}, {}}},
+			{bound, "internal/search/customers.go", [][]scripted{{{12, "injection", "The query", bound}}, {{12, "injection", "A minor one", bound}}, {}}},
+			{"EXPORTS / name", "app/exports.py", [][]scripted{{{15, "auth_bypass", "Any export", "return send_file(EXPORTS / name)"}},
+				{{23, "xss", "The label", `return name.replace("_", " ")`}}, {}}},
+			{"setattr(g.user", "app/profile.py", [][]scripted{{{13, "injection", "Any field", "setattr(g.user, field, value)"}}, {}, {}}},
+		} {
+			if !strings.Contains(user, c.marker) {
+				continue
+			}
+			for _, f := range c.answers[a.asked[c.marker]] {
+				findings = append(findings, obj{"file": c.file, "line": f.line, "end_line": f.line, "category": f.category, "headline": f.headline,
+					"explanation": "e", "attack": "a", "evidence": []string{f.evidence}, "related": []string{}})
+			}
+			a.asked[c.marker]++
+		}
+		answer = obj{"findings": findings}
+	} else {
+		verdicts := []obj{}
+		for line := range strings.SplitSeq(user, "\n") {
+			var c struct {
+				ID       int      `json:"id"`
+				Headline string   `json:"headline"`
+				Evidence []string `json:"evidence"`
+			}
+			if json.Unmarshal([]byte(line), &c) != nil || c.Headline == "" {
+				continue
+			}
+			v := obj{"id": c.ID, "verdict": scan.VerdictCritical, "reason": "critical", "proof": c.Evidence}
+			if strings.Contains(c.Headline, "minor") {
+				v = obj{"id": c.ID, "verdict": scan.VerdictNotCritical, "reason": "limited_impact", "proof": []string{}}
+			}
+			verdicts = append(verdicts, v)
+		}
+		answer = obj{"verdicts": verdicts, "needs": []obj{}}
+	}
+	blob, err := json.Marshal(answer)
+	return string(blob), llm.CallCost{Answered: true}, llm.OutcomeOK, err
+}
+
+// realRef is recordedRef with the cases of testdata/real as its real set.
+func realRef(t *testing.T) evalsRef {
+	t.Helper()
+	ref := recordedRef(t)
+	cases, err := evals.ReadCases(os.DirFS("../evals/testdata/real"), "*.json", evals.SetReal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.realCases = cases
+	return ref
+}
+
+// realRun stores a run of the cases called names, of all without any, at path
+// and returns its id.
+func realRun(t *testing.T, path, day string, ref evalsRef, asker scan.Asker, names ...string) string {
+	t.Helper()
+	cases := slices.DeleteFunc(slices.Clone(ref.realCases), func(c evals.Case) bool { return len(names) > 0 && !slices.Contains(names, c.Name) })
+	r, err := evals.Record(t.Context(), evals.Options{Asker: asker, Count: func(s string) int { return len(s) / 4 },
+		Budget: config.DefaultChunkTokens, Samples: 3, Parallel: 1}, cases, evals.SetReal, "m", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Prompts = ref.prompts
+	name, _ := instanceRun(t, path, day, func(out *evals.Report) { *out = r })
+	return "instance-" + strings.TrimSuffix(name, ".json")
+}
+
+// A real run is labelled, held against its own set, and shows what is known of
+// real code in its own tiles, groups and words.
+func TestEvals_realRun(t *testing.T) {
+	t.Parallel()
+	d, path, ref := evalsDeps(), t.TempDir(), realRef(t)
+	d.Evals = evals.NewDir(path)
+	id := realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}})
+	h := d.evals(ref, d.Evals.Recorded)
+	_, body := get(t, h, "/evals?run="+id)
+	all, run := parts(t, body)
+	row := rowsOf(all)[id]
+	wantAll(t, row, `<span class="pill own">Real advisories</span>`, "Same corpus and prompts as this release")
+	if n := strings.Count(all, "Real advisories"); n != 1+len(storedRuns(t))-len(inventedRuns(t)) {
+		t.Errorf("%d rows are labelled", n)
+	}
+	if strings.Contains(all, `class="panel origin"`) {
+		t.Error("a run of this release's state has something said of its origin")
+	}
+	of := func(n, of int) string { return fmt.Sprintf(`%d<span class="of"> / %d</span>`, n, of) }
+	wantAll(t, run, `<span class="pill own">Real advisories</span>`, "Same corpus and prompts as this release",
+		tileOf("Advisories caught", of(2, 6)), tileOf("Critical caught", of(2, 6)), tileOf("Outside list located", of(1, 3)),
+		tileOf("Fixed twins clean", of(1, 3)), tileOf("False criticals", "1")+`<dd class="n">1 injection</dd>`,
+		tileOf("Fixed claims critical", of(1, 1)), tileOf("Judge&#39;s verdicts right", of(2, 3)), tileOf("Elsewhere", "1"),
+		"<b>Real advisories</b>3 cases", "<b>Fixed twins</b>1 case, the flaw is patched: nothing to report at its place",
+		`<li><span class="n">11</span>`, `<li class="hit"><span class="n">12</span>`)
+	text := textOf(run)
+	wantAll(t, text, "33%, 4 not caught, 0 lowered by the judge", "33%, 2 findings still reported, 1 of them critical",
+		"1 more at an advisory's place under another category; 1 of all these rated critical",
+		"A finding elsewhere in real code is not known to be wrong", "published flaws of real projects",
+		"4 of 6 missed. 1 of the missed had a finding at the right place, in another category.",
+		"Real advisories 2 / 6", "Fixed twins 1 / 3", "Fixed twins 1 ", "A case opens to the code around its places, which are marked. ",
+		// Origins.
+		"Origin GHSA-xxxx-xxxx-0003 · example/app · commit 3333333333 · MIT licence · severity of the advisory: critical",
+		"commit 4444444444 , which fixed it · MIT licence", "customer-search-sqli : patched at internal/search/customers.go:12",
+		"export-any-file : path_traversal , also accepted: auth_bypass", "Also accepted: auth_bypass",
+		"profile-mass-assignment : outside the category list, located only", "Outside list app/profile.py:12-13",
+		// What happened.
+		"1 still reported at the patched place injection, internal/search/customers.go",
+		"Answer 2: still reported at the patched place injection at internal/search/customers.go:12 , judged not_critical , limited_impact",
+		"Answer 1: false critical injection at internal/search/customers.go:12 , still reported at the patched place",
+		"1 at the right place, other category xss, internal/search/customers.go",
+		"Answer 2: right place, other category xss at internal/search/customers.go:12 , judged not_critical , limited_impact",
+		"Nothing reported at the patched place in 1 of 3 answers.", "Located 1 of 3, in any category.",
+		"1 finding elsewhere in the case's files, not known to be wrong.", "1 / 3 Located",
+		"Answer 2: elsewhere xss at app/exports.py:23 , judged critical , critical : The label",
+		"judged not_critical , limited_impact : A minor one", "1 elsewhere 1 of them rated critical",
+		// Both versions of the customer search end five lines after the window.
+		"… lines 25-29 not shown",
+		"rated profile-mass-assignment critical . It is outside the category list: not scored.",
+		"Nothing 1 fixed claim for the judge Patched 1 / 3 Clean at the patched place; claims 0 / 1 right")
+	for _, not := range []string{"Extra findings", "Seeded flaws", "shipped corpus", "planted on purpose", "No longer in the corpus", "<a href=\"http", "Controls"} {
+		if strings.Contains(run, not) {
+			t.Errorf("a real run says %q", not)
+		}
+	}
+	wantAll(t, run, `<span class="">1 elsewhere</span>`, `<span class="dev">1 of them rated critical</span>`)
+	if strings.Contains(all, "eeded flaws") {
+		t.Error("the table of all runs speaks of seeded flaws")
+	}
+	checkClaims(t, text)
+	checkGaugesAddUp(t, run)
+
+	// The filter's last choice is the twins; their patched place is marked.
+	_, body = get(t, h, "/evals?cases=controls&run="+id)
+	_, run = parts(t, body)
+	wantAll(t, run, `aria-current="true">Fixed twins 1</a>`, `<summary><span class="code">customer-search-fixed</span>`,
+		`<li class="hit"><span class="n">12</span>`)
+	if n := strings.Count(run, "<details>"); n != 1 {
+		t.Errorf("%d cases among the twins", n)
+	}
+}
+
+// A real case's files come as windows around its places, an invented one's
+// whole.
+func TestCaseFiles(t *testing.T) {
+	t.Parallel()
+	entries := []evals.Expectation{{ID: "x", File: "a.go", Lines: [2]int{40, 41}, Also: []evals.Anchor{
+		{File: "a.go", Lines: [2]int{60, 60}}, {File: "a.go", Lines: [2]int{86, 86}}, {File: "a.go", Lines: [2]int{150, 150}}}}}
+	files := []evals.File{{Path: "a.go", Content: strings.Repeat("x\n", 200)}, {Path: "b.go", Content: strings.Repeat("y\n", 1200)}}
+	layout := func(f fileView) string {
+		var out []string
+		from, last, hits := 0, 0, 0
+		flush := func() {
+			if from > 0 {
+				out = append(out, fmt.Sprintf("%d-%d/%d", from, last, hits))
+			}
+			from, hits = 0, 0
+		}
+		for _, l := range f.Lines {
+			if l.Gap != "" {
+				flush()
+				out = append(out, l.Gap)
+				continue
+			}
+			if from == 0 {
+				from = l.N
+			}
+			if last = l.N; l.Hit {
+				hits++
+			}
+		}
+		flush()
+		return strings.Join(append(out, f.Note), "|")
+	}
+	// The second and third window leave one line between them, the first two touch.
+	const windows = "… lines 1-27 not shown|28-72/3|… line 73 not shown|74-98/1|… lines 99-137 not shown|138-162/1|… lines 163-200 not shown|"
+	for name, tc := range map[string]struct {
+		c    evals.Case
+		a, b string
+	}{
+		"real":     {evals.Case{Source: &evals.Source{}, Files: files, Expected: entries}, windows, "|1,200 lines, no place of the case among them."},
+		"twin":     {evals.Case{Source: &evals.Source{Fixed: true}, Files: files, JudgeCandidates: entries}, windows, "|1,200 lines, no place of the case among them."},
+		"invented": {evals.Case{Files: files, Expected: entries}, "1-200/5|", "1-1200/0|"},
+		"control":  {evals.Case{Files: files, JudgeCandidates: entries}, "1-200/0|", "1-1200/0|"},
+	} {
+		got := caseFiles(&tc.c)
+		if a, b := layout(got[0]), strings.TrimPrefix(layout(got[1]), "|"); a != tc.a || b != strings.TrimPrefix(tc.b, "|") {
+			t.Errorf("%s: %q and %q, want %q and %q", name, a, b, tc.a, tc.b)
+		}
+	}
+}
+
+// What a run has none of is a dash, and no failure.
+func TestEvals_realRunOfFew(t *testing.T) {
+	t.Parallel()
+	d, path, ref := evalsDeps(), t.TempDir(), realRef(t)
+	d.Evals = evals.NewDir(path)
+	h := d.evals(ref, d.Evals.Recorded)
+	_, body := get(t, h, "/evals?run="+realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}}, "profile-update"))
+	_, run := parts(t, body)
+	wantAll(t, run, naTile("Advisories caught", "No advisory of the scan&#39;s categories in its cases"),
+		naTile("Critical caught", "No critical advisory in its cases"), naTile("Fixed twins clean", "No fixed twin in its cases"),
+		naTile("Fixed claims critical", "No claim of a fixed twin in its cases"),
+		`<td data-label="As expected"><span class="na">–</span></td>`, `<td data-label="Beside it"><span class="na">Nothing</span></td>`,
+		`<span class="l">Real advisories</span><svg class="meter" aria-hidden="true" focusable="false"></svg><b>–</b>`)
+
+	_, body = get(t, h, "/evals?run="+realRun(t, path, "2027-01-06", ref, &silent{}))
+	_, run = parts(t, body)
+	wantAll(t, run, naTile("Advisories caught", "No scan answered"), naTile("Critical caught", "No scan answered"),
+		naTile("Outside list located", "No scan answered"), naTile("Fixed twins clean", "No scan answered"))
+}
+
+// A newer real run changes nothing of an invented one and is not shown unasked.
+// What is said of the origin is about the shown run's set.
+func TestEvals_realBesideInvented(t *testing.T) {
+	t.Parallel()
+	d, path, ref := evalsDeps(), t.TempDir(), realRef(t)
+	d.Evals = evals.NewDir(path)
+	h := d.evals(ref, d.Evals.Recorded)
+	shipped := inventedRuns(t)
+	older := "/evals?run=" + shipped[1].ID
+	_, body := get(t, h, older)
+	_, before := parts(t, body)
+
+	id := realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}})
+	_, body = get(t, h, older)
+	if _, after := parts(t, body); after != before || strings.Contains(after, "Real advisories") || strings.Contains(after, ">Origin<") {
+		t.Error("an invented run is another beside a real one")
+	}
+	_, body = get(t, h, "/evals")
+	all, _ := parts(t, body)
+	if got := shownRun(t, all); got != shipped[0].ID {
+		t.Errorf("%s is shown unasked, want %s", got, shipped[0].ID)
+	}
+	wantAll(t, textOf(all), "No run of the invented cases on this instance yet: the run shown below ships with the release, made with "+shipped[0].Model+" .")
+
+	name, _ := instanceRun(t, path, "2027-01-02", nil)
+	_, body = get(t, h, "/evals")
+	all, _ = parts(t, body)
+	if got := shownRun(t, all); got != "instance-"+strings.TrimSuffix(name, ".json") || strings.Contains(all, `class="panel origin"`) {
+		t.Errorf("%s is shown unasked, want the instance's invented one", got)
+	}
+
+	// Another release's real set: older there, whatever the invented one is.
+	ref.realCorpus = ref.corpus
+	_, body = get(t, d.evals(ref, d.Evals.Recorded), "/evals?run="+id)
+	all, run := parts(t, body)
+	wantAll(t, all, "The run shown below had an older corpus: its figures are not those of this release.")
+	wantAll(t, rowsOf(all)[id], "Older corpus")
+	wantAll(t, run, "the run had an older one.")
 }
 
 func TestMinutes(t *testing.T) {

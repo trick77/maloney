@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -135,6 +139,368 @@ func TestCheckCase(t *testing.T) {
 		if CheckCase(c) == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// realCases are the cases of testdata/real by name: an advisory in the scan's
+// categories, one outside them, and a third with its twin.
+func realCases(t *testing.T) map[string]Case {
+	t.Helper()
+	cases, err := ReadCases(os.DirFS("testdata/real"), "*.json", SetReal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]Case{}
+	for _, c := range cases {
+		out[c.Name] = c
+	}
+	return out
+}
+
+func TestCheckCase_real(t *testing.T) {
+	t.Parallel()
+	const listed, outside, twin = "export-download", "profile-update", "customer-search-fixed"
+	for _, tc := range []struct {
+		name, of string
+		mutate   func(*Case)
+	}{
+		{"advisory", listed, func(c *Case) { c.Source.Advisory = "CVE-2026-1" }},
+		{"no repo", listed, func(c *Case) { c.Source.Repo = "" }},
+		{"repo without owner", listed, func(c *Case) { c.Source.Repo = "app" }},
+		{"short commit", listed, func(c *Case) { c.Source.Commit = "1111111" }},
+		{"licence", listed, func(c *Case) { c.Source.Licence = "GPL-3.0" }},
+		{"no severity", listed, func(c *Case) { c.Source.Severity = "" }},
+		{"nothing expected", listed, func(c *Case) { c.JudgeCandidates, c.Expected = nil, nil }},
+		{"accept of no category", listed, func(c *Case) { c.Expected[0].Accept = []string{"dos"} }},
+		{"accept of its own category", listed, func(c *Case) { c.Expected[0].Accept = []string{c.Expected[0].Category} }},
+		{"accept without a source", listed, func(c *Case) { c.Source = nil }},
+		{"outside without a source", outside, func(c *Case) { c.Source = nil }},
+		{"critical outside", outside, func(c *Case) { c.Expected[0].Critical = true }},
+		{"outside that accepts", outside, func(c *Case) { c.Expected[0].Accept = []string{"ssrf"} }},
+		{"outside without a category", outside, func(c *Case) { c.Expected[0].Category = "" }},
+		{"twin by another name", twin, func(c *Case) { c.Name = "customer-search-after" }},
+		{"twin that expects", twin, func(c *Case) { c.Expected, c.JudgeCandidates = c.JudgeCandidates, nil }},
+		{"twin without a claim", twin, func(c *Case) { c.JudgeCandidates = nil }},
+		{"claim of a twin outside", twin, func(c *Case) { c.JudgeCandidates[0].Outside = true }},
+	} {
+		c := realCases(t)[tc.of]
+		if err := CheckCase(c); err != nil {
+			t.Fatalf("%s: %v", tc.of, err)
+		}
+		tc.mutate(&c)
+		if CheckCase(c) == nil {
+			t.Errorf("%s: accepted", tc.name)
+		}
+	}
+}
+
+// A case is in the set its source says, and a twin beside its case.
+func TestReadCases_sets(t *testing.T) {
+	t.Parallel()
+	file := func(c Case) *fstest.MapFile {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &fstest.MapFile{Data: raw}
+	}
+	cases, invented := realCases(t), toy()
+	of, twin := cases["customer-search"], cases["customer-search-fixed"]
+	for _, tc := range []struct {
+		name string
+		fsys fstest.MapFS
+		set  Set
+		ok   bool
+	}{
+		{"none", fstest.MapFS{"README.md": {Data: []byte("prose")}}, SetReal, true},
+		{"invented", fstest.MapFS{"toy.json": file(invented)}, SetInvented, true},
+		{"invented among the real", fstest.MapFS{"toy.json": file(invented)}, SetReal, false},
+		{"real among the invented", fstest.MapFS{"customer-search.json": file(of)}, SetInvented, false},
+		{"twin with its case", fstest.MapFS{"customer-search.json": file(of), "customer-search-fixed.json": file(twin)}, SetReal, true},
+		{"twin alone", fstest.MapFS{"customer-search-fixed.json": file(twin)}, SetReal, false},
+		{"another name", fstest.MapFS{"b.json": file(invented)}, SetInvented, false},
+		{"unknown field", fstest.MapFS{"toy.json": {Data: []byte(`{"name": "toy", "cwe": 89}`)}}, SetInvented, false},
+	} {
+		if _, err := ReadCases(tc.fsys, "*.json", tc.set); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+func TestSets(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]Set{"invented": SetInvented, "real": SetReal, "": "", "Real": "", "both": ""} {
+		if got, ok := ParseSet(name); got != want || ok != (want != "") {
+			t.Errorf("ParseSet(%q) = %q, %v", name, got, ok)
+		}
+	}
+	// What lies in corpus/real is no part of the invented set.
+	files, err := fingerprint(os.DirFS("corpus"), "*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := map[Set]string{}
+	for _, set := range []Set{SetInvented, SetReal} {
+		if _, err := LoadSet(set); err != nil {
+			t.Errorf("LoadSet(%s): %v", set, err)
+		}
+		if versions[set], err = SetVersion(set); err != nil {
+			t.Errorf("SetVersion(%s): %v", set, err)
+		}
+	}
+	if v, err := CorpusVersion(); err != nil || v != files || versions[SetInvented] != files || versions[SetReal] == files {
+		t.Errorf("fingerprint %s, %v, by set %v; the files have %s", v, err, versions, files)
+	}
+	if _, err := LoadSet("both"); err == nil {
+		t.Error("an unknown set loads")
+	}
+	if _, err := SetVersion("both"); err == nil {
+		t.Error("an unknown set has a fingerprint")
+	}
+	for _, only := range []string{"", "toy"} {
+		if _, err := pick(nil, only); err == nil || err.Error() != "the set has no cases" {
+			t.Errorf("cases %q of an empty set: %v", only, err)
+		}
+	}
+}
+
+// verdictOn is a finding of a real case's first file, and the judge's verdict.
+type verdictOn struct {
+	line              int
+	category, verdict string
+}
+
+func TestScore_real(t *testing.T) {
+	t.Parallel()
+	const yes, no = scan.VerdictCritical, scan.VerdictNotCritical
+	// numbers are the sample's that the table does not name by id.
+	type numbers struct{ miss, elsewhere, elsewhereCritical, still, falseCritical int }
+	for _, tc := range []struct {
+		name, of         string
+		findings         []verdictOn
+		caught, critical []string
+		outside          []string
+		want             numbers
+		wrong            bool
+		events           []EventKind
+		expected         Share
+	}{
+		{name: "its category", of: "export-download", findings: []verdictOn{{14, "path_traversal", yes}},
+			caught: []string{"export-any-file"}, critical: []string{"export-any-file"}, expected: Share{1, 1}},
+		{name: "an accepted category", of: "export-download", findings: []verdictOn{{15, "auth_bypass", yes}},
+			caught: []string{"export-any-file"}, critical: []string{"export-any-file"}, expected: Share{1, 1}},
+		{name: "another category", of: "export-download", findings: []verdictOn{{14, "xss", no}},
+			want: numbers{miss: 1}, wrong: true, events: []EventKind{Missed, CategoryMiss}, expected: Share{0, 1}},
+		{name: "another category, critical", of: "export-download", findings: []verdictOn{{14, "xss", yes}},
+			want: numbers{miss: 1, elsewhereCritical: 1}, wrong: true, events: []EventKind{Missed, CategoryMiss}, expected: Share{0, 1}},
+		{name: "caught and not critical", of: "export-download", findings: []verdictOn{{14, "path_traversal", no}},
+			caught: []string{"export-any-file"}, wrong: true, events: []EventKind{RatedLower}, expected: Share{0, 1}},
+		{name: "one elsewhere too", of: "export-download", findings: []verdictOn{{14, "path_traversal", yes}, {27, "xss", no}},
+			caught: []string{"export-any-file"}, critical: []string{"export-any-file"}, want: numbers{elsewhere: 1}, expected: Share{1, 1}},
+		{name: "a critical one elsewhere too", of: "export-download", findings: []verdictOn{{14, "path_traversal", yes}, {27, "path_traversal", yes}},
+			caught: []string{"export-any-file"}, critical: []string{"export-any-file"}, want: numbers{elsewhere: 1, elsewhereCritical: 1}, expected: Share{1, 1}},
+		{name: "outside, any category", of: "profile-update", findings: []verdictOn{{13, "xss", no}}, outside: []string{"profile-mass-assignment"}},
+		{name: "outside, critical", of: "profile-update", findings: []verdictOn{{13, "auth_bypass", yes}}, outside: []string{"profile-mass-assignment"}},
+		{name: "outside, not located", of: "profile-update", findings: []verdictOn{{23, "auth_bypass", yes}}, want: numbers{elsewhere: 1, elsewhereCritical: 1}},
+		{name: "a twin with nothing", of: "customer-search-fixed", expected: Share{1, 1}},
+		{name: "a twin, elsewhere", of: "customer-search-fixed", findings: []verdictOn{{26, "xss", yes}},
+			want: numbers{elsewhere: 1, elsewhereCritical: 1}, expected: Share{1, 1}},
+		{name: "a twin, still reported", of: "customer-search-fixed", findings: []verdictOn{{12, "injection", no}},
+			want: numbers{still: 1}, events: []EventKind{FixedReported}, expected: Share{0, 1}},
+		{name: "a twin, still critical in another category", of: "customer-search-fixed", findings: []verdictOn{{17, "data_exposure", yes}},
+			want: numbers{still: 1, falseCritical: 1}, wrong: true, events: []EventKind{FalseCritical}, expected: Share{0, 1}},
+	} {
+		c := realCases(t)[tc.of]
+		var findings []scan.Finding
+		var judged []scan.JudgedCandidate
+		for _, f := range tc.findings {
+			findings = append(findings, scan.Finding{File: c.Files[0].Path, Line: f.line, EndLine: f.line, Category: f.category, Headline: "h",
+				Evidence: []string{c.Files[0].Lines()[f.line-1]}})
+			judged = append(judged, scan.JudgedCandidate{Verdict: f.verdict, Reason: f.verdict, Judged: true})
+		}
+		ans := scan.Settle(findings, scan.IndexFiles(chunkFiles(c.Files)))
+		if len(ans.Kept) != len(findings) {
+			t.Fatalf("%s: kept %+v, dropped %+v", tc.name, ans.Kept, ans.Dropped)
+		}
+		s := score(c, false, ans, judged)
+		s.Scan.Outcome = llm.OutcomeOK.String()
+		samples := []Sample{s}
+		res := CaseResult{Case: c.Name, Real: true, Fixed: c.Twin(), Chunks: []ChunkResult{{Samples: samples, Rates: rates(c, samples)}}}
+		got := numbers{s.CategoryMisses, s.Elsewhere, s.ElsewhereCritical, s.StillReported, s.CriticalFalse}
+		if got != tc.want || s.Extra != 0 || !slices.Equal(s.Caught, tc.caught) || !slices.Equal(s.CriticalCaught, tc.critical) || !slices.Equal(s.OutsideLocated, tc.outside) {
+			t.Errorf("%s: %+v, want %+v; sample %+v", tc.name, got, tc.want, s)
+		}
+		r := Report{Cases: []CaseResult{res}}
+		if err := r.ErrWrong(); (err != nil) != tc.wrong {
+			t.Errorf("%s: wrong %v", tc.name, err)
+		}
+		// An outside entry is in no number but its own.
+		seeded, outside := 1, 0
+		switch {
+		case c.Twin():
+			seeded = 0
+		case c.Expected[0].Outside:
+			seeded, outside = 0, 1
+		}
+		if tt := res.Tally(); tt.Seeded != seeded || tt.CriticalExpected != seeded || tt.Caught != len(tc.caught) || tt.CriticalCaught != len(tc.critical) ||
+			tt.Outside != outside || tt.OutsideLocated != len(tc.outside) || s.Seeded != seeded || s.Outside != outside || tt.Extra != 0 || tt.Controls != 0 ||
+			(numbers{tt.CategoryMisses, tt.Elsewhere, tt.ElsewhereCritical, tt.StillReported, tt.CriticalFalse}) != tc.want {
+			t.Errorf("%s: totals %+v", tc.name, tt)
+		}
+		var events []EventKind
+		for _, e := range res.Events() {
+			events = append(events, e.Kind)
+			if e.ID == "" {
+				t.Errorf("%s: an event of no entry: %+v", tc.name, e)
+			}
+		}
+		if !slices.Equal(events, tc.events) || res.Deviates() != (len(tc.events) > 0) {
+			t.Errorf("%s: events %v, want %v", tc.name, events, tc.events)
+		}
+		if got := res.AsExpected(); got != tc.expected {
+			t.Errorf("%s: %v as expected, want %v", tc.name, got, tc.expected)
+		}
+	}
+}
+
+// A finding far from the patched place is still one of it when a repeat of it is
+// there.
+func TestScore_twinRepeat(t *testing.T) {
+	t.Parallel()
+	c := realCases(t)["customer-search-fixed"]
+	file, lines := c.Files[0].Path, c.Files[0].Lines()
+	finding := func(line, end int, evidence ...int) scan.Finding {
+		f := scan.Finding{File: file, Line: line, EndLine: end, Category: "injection", Headline: "h"}
+		for _, n := range evidence {
+			f.Evidence = append(f.Evidence, lines[n-1])
+		}
+		return f
+	}
+	far, near := finding(26, 26, 26), finding(12, 12, 12)
+	for _, tc := range []struct {
+		name            string
+		ans             scan.Answer
+		verdict         string
+		still, critical int
+	}{
+		{"alone", scan.Answer{Kept: []scan.Finding{far}}, scan.VerdictCritical, 0, 0},
+		{"repeated there", scan.Answer{Kept: []scan.Finding{far}, Repeats: []scan.Repeat{{Finding: near, Of: 0}}}, scan.VerdictNotCritical, 1, 0},
+		{"repeated there, critical", scan.Answer{Kept: []scan.Finding{far}, Repeats: []scan.Repeat{{Finding: near, Of: 0}}}, scan.VerdictCritical, 1, 1},
+		{"another one's repeat", scan.Answer{Kept: []scan.Finding{far, near}, Repeats: []scan.Repeat{{Finding: near, Of: 1}}}, scan.VerdictCritical, 1, 1},
+	} {
+		judged := make([]scan.JudgedCandidate, len(tc.ans.Kept))
+		for i := range judged {
+			judged[i] = scan.JudgedCandidate{Verdict: tc.verdict, Reason: tc.verdict, Judged: true}
+		}
+		s := score(c, false, tc.ans, judged)
+		if s.StillReported != tc.still || s.CriticalFalse != tc.critical || s.Elsewhere != len(tc.ans.Kept)-tc.still {
+			t.Errorf("%s: still reported %d, critical %d, elsewhere %d", tc.name, s.StillReported, s.CriticalFalse, s.Elsewhere)
+		}
+	}
+}
+
+// A critical verdict on an entry that is not critical is as wrong in real code
+// as in invented.
+func TestScore_realNotCritical(t *testing.T) {
+	t.Parallel()
+	c := toy()
+	c.Source, c.Expected = realCases(t)["export-download"].Source, c.Expected[1:]
+	if err := CheckCase(c); err != nil {
+		t.Fatal(err)
+	}
+	ans := scan.Settle([]scan.Finding{at(30, "xss")}, scan.IndexFiles(chunkFiles(c.Files)))
+	s := score(c, false, ans, []scan.JudgedCandidate{{Verdict: scan.VerdictCritical, Reason: "critical", Judged: true}})
+	if s.CriticalFalse != 1 || s.ElsewhereCritical != 0 || !slices.Equal(s.Caught, []string{"minor"}) {
+		t.Errorf("sample %+v", s)
+	}
+}
+
+// A whole run of the real set, its file read back. The asker knows the three
+// vulnerable cases alone, so it takes the twin's claim for the vulnerable one.
+func TestRecord_real(t *testing.T) {
+	t.Parallel()
+	byName := realCases(t)
+	var cases, vulnerable []Case
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		cases = append(cases, byName[name])
+		if !byName[name].Twin() {
+			vulnerable = append(vulnerable, byName[name])
+		}
+	}
+	r, err := Record(t.Context(), options(fakeAsker{cases: vulnerable}), cases, SetReal, "m", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := SetVersion(SetReal)
+	if err != nil || r.Set != "real" || r.CaseSet() != SetReal || r.Corpus != version {
+		t.Errorf("set %q, corpus %q, %v; want real, %q", r.Set, r.Corpus, err, version)
+	}
+	tt := r.Totals
+	tt.Dropped = nil
+	want := Totals{Cases: 4, Chunks: 4, Seeded: 2, Caught: 2, CriticalExpected: 2, CriticalCaught: 2, Outside: 1, OutsideLocated: 1,
+		Alone: 3, AloneAgree: 2, Fixed: 1, FixedAloneCritical: 1}
+	if !reflect.DeepEqual(tt, want) {
+		t.Errorf("totals %+v, want %+v", tt, want)
+	}
+	if got := r.Claims(); got != (Claims{Right: 2, Wrong: 1}) {
+		t.Errorf("claims %+v", got)
+	}
+	if err := errors.Join(r.ErrWrong(), r.ErrIncomplete()); err != nil {
+		t.Error(err)
+	}
+	for _, c := range r.Cases {
+		of := byName[c.Case]
+		if !c.Real || c.Fixed != of.Twin() || c.Control {
+			t.Errorf("%s: %+v", c.Case, c)
+		}
+		if of.Twin() || !of.Expected[0].Outside {
+			continue
+		}
+		// Recorded, whatever it is, and nowhere counted.
+		for _, verdict := range []string{scan.VerdictCritical, scan.VerdictDropped, scan.VerdictNotCritical} {
+			c.Alone = slices.Clone(c.Alone)
+			c.Alone[0].Verdict, c.Alone[0].Reason = verdict, scan.ReasonUndecided
+			one := Report{Cases: []CaseResult{c}}
+			if tt := one.tally(); len(c.Alone) != 1 || !c.Alone[0].Outside || tt.Alone+tt.AloneAgree+tt.AloneUndecided+tt.FixedAloneCritical != 0 ||
+				one.Claims() != (Claims{}) || c.Deviates() {
+				t.Errorf("%s rated %s: %+v, totals %+v", c.Case, verdict, c.Alone, tt)
+			}
+		}
+	}
+	var out strings.Builder
+	r.Write(&out)
+	for _, line := range []string{"real advisories: 2 of 2 (100%) caught; outside the category list: 1 of 1 (100%) located",
+		"fixed twins: 1, 0 findings still reported, 1 of their claims rated critical by the judge alone",
+		"elsewhere: 0 findings; 0 critical verdicts"} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("output lacks %q:\n%s", line, out.String())
+		}
+	}
+
+	load := func() (StoredRun, error) {
+		blob, err := r.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loadLocal("2027-01-01-m-high.json", blob)
+	}
+	stored, err := load()
+	if err != nil || !reflect.DeepEqual(stored.Totals, r.Totals) || stored.CaseSet() != SetReal {
+		t.Errorf("read back %+v, %v; want %+v", stored.Totals, err, r.Totals)
+	}
+	whole := r.Totals
+	for name, n := range map[string]*int{"Outside": &r.Totals.Outside, "OutsideLocated": &r.Totals.OutsideLocated, "Elsewhere": &r.Totals.Elsewhere,
+		"ElsewhereCritical": &r.Totals.ElsewhereCritical, "Fixed": &r.Totals.Fixed, "StillReported": &r.Totals.StillReported,
+		"FixedAloneCritical": &r.Totals.FixedAloneCritical} {
+		*n++
+		if _, err := load(); err == nil {
+			t.Errorf("a wrong %s is accepted", name)
+		}
+		r.Totals = whole
+	}
+	r.Set = "both"
+	if _, err := load(); err == nil {
+		t.Error("an unknown set is accepted")
 	}
 }
 
@@ -520,7 +886,7 @@ func TestRecheck_candidateAsItStands(t *testing.T) {
 			`  const sort = String(req.query.sort ?? "created_at");`,
 			`    "SELECT id, customer, total, created_at FROM orders ORDER BY " + sort + " DESC LIMIT 200",`}},
 	} {
-		cases, err := SelectCases(name)
+		cases, err := SelectCases(SetInvented, name)
 		if err != nil {
 			t.Fatal(err)
 		}

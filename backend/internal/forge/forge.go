@@ -78,15 +78,12 @@ var (
 	ErrNoHTTPClone = errors.New("no HTTP clone URL")
 	// ErrThreadResolved is a reply refused because its thread is resolved.
 	ErrThreadResolved = errors.New("comment thread is resolved")
-	// ErrUnsupported is a call the forge has no counterpart for.
-	ErrUnsupported = errors.New("not supported by this forge")
 )
 
 // Client is a forge on the team's bot token.
 type Client interface {
 	// ListProjectRepos is every repository in the project, archived ones
-	// included and flagged; ErrUnsupported on a forge without project-wide
-	// listing.
+	// included and flagged.
 	ListProjectRepos(ctx context.Context, project string) ([]Repo, error)
 	// GetProject proves the project exists and the token can read it.
 	GetProject(ctx context.Context, project string) error
@@ -125,9 +122,6 @@ type Client interface {
 	// GitAuthHeader is the value of git's Authorization header, e.g.
 	// "Bearer <token>". A secret: never logged.
 	GitAuthHeader() string
-	// AcceptAccess accepts a pending invitation to the repo; a no-op on a
-	// forge that has none.
-	AcceptAccess(ctx context.Context, project, repo string) error
 	// WithToken is the forge on the caller's own token.
 	WithToken(token string) Admin
 	WebhookDecoder
@@ -162,12 +156,9 @@ type Event struct {
 	Project, Repo string
 	PRID          int
 	CommentID     int64
-	// ParentID is the comment replied to (on a flat-thread forge the thread's
-	// first comment), 0 for a top-level comment.
+	// ParentID is the comment replied to, 0 for a top-level comment.
 	ParentID int64
-	// ReplyTo is the comment an answer to this event is posted under.
-	ReplyTo int64
-	Text    string
+	Text     string
 	// Author is the commenter's login, AuthorSlug its URL-safe form; the two
 	// may be equal, the slug may be empty.
 	Author, AuthorSlug string
@@ -177,8 +168,7 @@ type Event struct {
 
 // Hook is a webhook as the forge stores it.
 type Hook struct {
-	ID int
-	// Name is "" on a forge whose hooks have no name.
+	ID        int
 	Name, URL string
 	Raw       map[string]any
 }

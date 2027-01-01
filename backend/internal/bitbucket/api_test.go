@@ -533,13 +533,6 @@ func TestReplyToResolvedThread(t *testing.T) {
 	}
 }
 
-func TestAcceptAccessAsksNothing(t *testing.T) {
-	f, c := newFake(t, jsonReply(500, `{}`))
-	if err := c.AcceptAccess(context.Background(), "PROJ", "r"); err != nil || f.calls() != 0 {
-		t.Errorf("AcceptAccess = %v after %d requests, want nil after none", err, f.calls())
-	}
-}
-
 func TestFetchPRComment(t *testing.T) {
 	f, c := newFake(t, jsonReply(200, `{"id":43,"version":7,"text":"why 3?","threadResolved":true,`+
 		`"author":{"name":"pmuster","displayName":"Muster Peter (PMU)"}}`))

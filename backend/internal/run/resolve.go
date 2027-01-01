@@ -87,10 +87,16 @@ func fixedAt(ctx context.Context, read chunk.Reader, open []store.Finding) ([]st
 // on the list was not read, so its findings stay as they are. The miss alone
 // closes nothing: the judge decides (recheck). This is how a fix that leaves
 // the quoted lines standing, a check put between them, gets its finding
-// resolved. readErr is a file that could not be read here.
+// resolved. One whose flaw a mute silences (muted) is none of them: the mute
+// settles it for good, so it is neither asked about nor resolved. readErr is a
+// file that could not be read here.
 func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out []store.Finding, readErr, err error) {
 	s, db := sr.scan, w.r.d.DB
 	open, err := store.OpenFindings(ctx, db, s.TeamSlug, s.Project, s.Repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	mutes, err := store.RepoMutes(ctx, db, s.TeamSlug, s.Project, s.Repo)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,7 +116,7 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 				return nil, nil, err
 			}
 		}
-		if !missed(f, rows[f.File], s.ID, entry.OID()) {
+		if !missed(f, rows[f.File], s.ID, entry.OID()) || muted(f, rows[f.File], mutes) {
 			continue
 		}
 		if _, ok := whole[f.File]; !ok {
@@ -125,6 +131,23 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 	return out, nil, nil
 }
 
+// muted reports whether a mute silences the flaw the judged finding f stands
+// for: it shares a line with f or a repeat of f, among rows, all findings
+// stored for the file. The store's rule (flawMutes): a reply mutes the row its
+// comment was posted for, which may be a repeat, and f then keeps its verdict.
+func muted(f store.Finding, rows []store.Finding, mutes []store.Mute) bool {
+	return slices.ContainsFunc(rows, func(r store.Finding) bool {
+		return rowOfFlaw(r, f) && slices.ContainsFunc(mutes, func(m store.Mute) bool {
+			return scan.Overlaps(r.File, r.EvidenceHashes, m.File, m.EvidenceHashes)
+		})
+	})
+}
+
+// rowOfFlaw reports whether r is the judged finding f or a repeat naming it.
+func rowOfFlaw(r, f store.Finding) bool {
+	return r.ID == f.ID || r.RepeatOf != nil && *r.RepeatOf == f.ID
+}
+
 // missed reports whether the scan did not see the open finding f in its file,
 // whose blob id at the scan's commit is oid, though the file changed since a
 // scan last did. rows are all findings stored for the file, oldest first. The
@@ -137,7 +160,7 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) bool {
 	last := f
 	for _, r := range rows {
-		same := r.ID == f.ID || r.RepeatOf != nil && *r.RepeatOf == f.ID
+		same := rowOfFlaw(r, f)
 		overlaps := scan.Overlaps(f.File, f.EvidenceHashes, r.File, r.EvidenceHashes)
 		if r.ScanID == scanID && (same || overlaps) {
 			return false

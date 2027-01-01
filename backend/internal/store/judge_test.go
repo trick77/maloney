@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"slices"
 	"testing"
 
@@ -39,6 +40,61 @@ func TestVerdictOf(t *testing.T) {
 	}
 	if _, ok := VerdictOf(7, scan.JudgedCandidate{}); ok {
 		t.Error("no verdict, no update")
+	}
+}
+
+// failTwice records two failures in a row at the scan's cursor.
+func failTwice(t *testing.T, db *sql.DB, scanID int64) {
+	t.Helper()
+	for want := 1; want <= 2; want++ {
+		if n, err := FailChunk(t.Context(), db, scanID, nil, t0); err != nil || n != want {
+			t.Fatalf("failure %d = %d, %v", want, n, err)
+		}
+	}
+}
+
+// A verdict stored ends the scan's failures in a row; a run without one, or of
+// no scan, does not.
+func TestCommitJudgeRunResetsFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		judged, noScan bool
+		want           int
+	}{
+		"verdict":          {judged: true, want: 0},
+		"no verdict":       {want: 2},
+		"verdict, no scan": {judged: true, noScan: true, want: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			ctx := t.Context()
+			id, err := InsertScan(ctx, db, newScan("a", "r", "c1"), t0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InsertAnswer(ctx, db, FindingSite{ScanID: id, TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-14"},
+				scan.Answer{Kept: []scan.Finding{idor("xss", 1, "x")}}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := ScanFindings(ctx, db, id, FindingUnjudged)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("rows = %+v, %v", rows, err)
+			}
+			failTwice(t, db, id)
+			cands, rowOf := CandidatesOf(rows)
+			run := judgeRun()
+			run.Judged = []scan.JudgedCandidate{{Candidate: cands[0], Verdict: scan.VerdictNotCritical,
+				Reason: "limited_impact", Judged: tc.judged}}
+			site := CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &id, Day: "2026-12-14"}
+			if tc.noScan {
+				site.ScanID = nil
+			}
+			if err := CommitJudgeRun(ctx, db, site, run, rowOf); err != nil {
+				t.Fatal(err)
+			}
+			if s := mustScan(t)(GetScan(ctx, db, id)); s.FailedAttempts != tc.want {
+				t.Errorf("failed attempts = %d, want %d", s.FailedAttempts, tc.want)
+			}
+		})
 	}
 }
 

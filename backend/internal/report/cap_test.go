@@ -355,6 +355,87 @@ func TestCommentFailuresCountRefusalsOnly(t *testing.T) {
 	}
 }
 
+// A refused comment is posted once more without its patch proposal: taken, it
+// is a comment like any other and the finding keeps why the proposal is not in
+// it; refused again, it counts as one failure. A failure that is no refusal
+// gets no second attempt.
+func TestCommentRefusedForItsFix(t *testing.T) {
+	const posted, failed = "Suggested change", "**finding 0**"
+	for name, tc := range map[string]struct {
+		fail     string
+		status   int
+		plain    bool // the finding has no proposal
+		want     Result
+		attempts int
+		failures int
+		reason   string
+	}{
+		"the proposal": {fail: posted, status: http.StatusBadRequest, want: Result{Opened: true, Posted: 1}, attempts: 1,
+			reason: store.FixReasonCommentRejected},
+		"both":          {fail: failed, status: http.StatusBadRequest, want: Result{Opened: true, Failed: 1}, attempts: 2, failures: 1},
+		"no proposal":   {fail: failed, status: http.StatusBadRequest, plain: true, want: Result{Opened: true, Failed: 1}, attempts: 1, failures: 1},
+		"server error":  {fail: posted, status: http.StatusInternalServerError, want: Result{Opened: true, Failed: 1}, attempts: 1},
+		"nothing fails": {want: Result{Opened: true, Posted: 1}, attempts: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			bb := newFakeBB()
+			d := deps(db, bb)
+			var logs bytes.Buffer
+			d.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			scanID := newScan(t, db, commit)
+			id := insert(t, db, distinct(scanID, 1)...)[0]
+			if !tc.plain {
+				err := store.CommitFix(t.Context(), db, store.Call{TeamSlug: "red", Project: "P", Repo: "r", ScanID: &scanID,
+					Day: "2026-12-14", Kind: store.CallFix, Outcome: "ok"}, id,
+					store.FindingFix{Status: store.FixProposed, Line: 10, EndLine: 12, Replacement: "fixedCode()", Hint: "Bind it."})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			bb.failComment, bb.failStatus = tc.fail, tc.status
+
+			res, err := Report(t.Context(), d, testTeam(config.EN), scanID)
+			if res != tc.want || (err != nil) != (tc.want.Failed > 0) {
+				t.Errorf("report = %+v, %v; want %+v", res, err, tc.want)
+			}
+			attempts := 0
+			for _, w := range bb.writes() {
+				if strings.HasPrefix(w, "PostPRComment") {
+					attempts++
+				}
+			}
+			rejected := tc.reason != ""
+			if rejected {
+				tc.attempts++
+			}
+			if attempts != tc.attempts || len(bb.comments) != tc.want.Posted {
+				t.Errorf("%d attempts, %d comments; want %d, %d", attempts, len(bb.comments), tc.attempts, tc.want.Posted)
+			}
+			for _, c := range bb.comments {
+				if strings.Contains(c.text, "fixedCode") == rejected {
+					t.Errorf("rejected %v, comment =\n%s", rejected, c.text)
+				}
+			}
+			var failures int
+			var reported bool
+			var reason string
+			if err := db.QueryRowContext(t.Context(), `SELECT comment_failures, reported_at IS NOT NULL, coalesce(fix_reason, '')
+				FROM findings WHERE id = ?`, id).Scan(&failures, &reported, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if failures != tc.failures || reported != (tc.want.Posted == 1) || reason != tc.reason {
+				t.Errorf("failures %d, reported %v, reason %q; want %d, %v, %q", failures, reported, reason,
+					tc.failures, tc.want.Posted == 1, tc.reason)
+			}
+			if got := logs.String(); strings.Contains(got, "msg=finding_fix_rejected") != rejected || strings.Contains(got, "fixedCode") ||
+				strings.Count(got, "msg=finding_comment_failed") != tc.want.Failed {
+				t.Errorf("logs:\n%s", got)
+			}
+		})
+	}
+}
+
 // A full report PR declined (the webhook closes its row) and reopened in
 // Bitbucket, which sends no event for it, gets no second PR beside it: the
 // next call finds it open again and posts nothing into the full PR; with

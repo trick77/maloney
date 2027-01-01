@@ -228,6 +228,73 @@ func TestFindingsListIsCut(t *testing.T) {
 	}
 }
 
+// What a finding's entry says about its patch proposal, after the proof.
+func TestFindingsListFix(t *testing.T) {
+	const caption, thin, modelNote = `<p class="cap">`, `<p class="thin">`, `<p class="thin">Proposed by a model, not tested.</p>`
+	proposed := store.FindingFix{Status: store.FixProposed, Line: 42, EndLine: 44, Replacement: "a := `<b>`\n\n\tb()", Hint: "Bind <i>it</i>."}
+	oneLine := proposed
+	oneLine.EndLine, oneLine.Hint = 42, ""
+	hint := store.FindingFix{Status: store.FixHintOnly, Reason: "no_replacement", Hint: "Check the role."}
+	tooLong := hint
+	tooLong.Reason = "too_long"
+	const code = "<pre>a := `&lt;b&gt;`\n\n\tb()</pre>"
+	const rejected = thin + `Not in the PR comment: the forge refused the comment that carried it.</p>`
+	for name, tc := range map[string]struct {
+		fix      *store.FindingFix
+		category string
+		verdict  string
+		rejected bool
+		want     []string
+	}{
+		"never asked": {},
+		"proposed": {fix: &proposed, want: []string{caption + "Suggested change, replaces lines 42–44</p>", code,
+			"<p>Bind &lt;i&gt;it&lt;/i&gt;.</p>", modelNote}},
+		"one line, no hint": {fix: &oneLine, want: []string{caption + "Suggested change, replaces line 42</p>", code, modelNote}},
+		"proposed, refused": {fix: &proposed, rejected: true, want: []string{caption + "Suggested change, replaces lines 42–44</p>", code,
+			"<p>Bind &lt;i&gt;it&lt;/i&gt;.</p>", modelNote, rejected}},
+		"hint only": {fix: &hint, want: []string{caption + "How to fix</p>", "<p>Check the role.</p>",
+			thin + "The fix needs more than one place.</p>"}},
+		"hint only, too long": {fix: &tooLong, want: []string{caption + "How to fix</p>", "<p>Check the role.</p>", thin + "Too long.</p>"}},
+		"hint only, refused":  {fix: &hint, rejected: true, want: []string{caption + "How to fix</p>", "<p>Check the role.</p>", rejected}},
+		"none":                {fix: &store.FindingFix{Status: store.FixNone}, want: []string{thin + "No suggested change</p>"}},
+		"none, why":           {fix: &store.FindingFix{Status: store.FixNone, Reason: "empty"}, want: []string{thin + "No suggested change: Empty</p>"}},
+		"failed":              {fix: &store.FindingFix{Status: store.FixFailed, Reason: "timed_out"}, want: []string{thin + "No suggested change: Timed out</p>"}},
+		"skipped":             {fix: &store.FindingFix{Status: store.FixSkipped, Reason: store.FixReasonDayCost}, want: []string{thin + "No suggested change: Day cost limit</p>"}},
+		"hardcoded secret": {category: "hardcoded_secret", want: []string{caption + "How to fix</p>",
+			"<p>Treat this credential as compromised: rotate it, then remove it from the code and the git history.</p>"}},
+		// Judged harmless, a test credential say: nothing to rotate.
+		"secret, not critical": {category: "hardcoded_secret", verdict: store.FindingNotCritical},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, s := statsDeps(t)
+			verdict := store.FindingCritical
+			if tc.verdict != "" {
+				verdict = tc.verdict
+			}
+			id := s.flaw(1, verdict, "critical", t0, store.Finding{Headline: "Flaw", Category: tc.category, Proof: []string{"proof()"}})
+			if tc.fix != nil {
+				s.fixed(id, "alpha", "PAY", "api", t0, *tc.fix)
+			}
+			if tc.rejected {
+				s.must(store.MarkFixRejected(t.Context(), s.db, id))
+			}
+			_, list := cutAt(t, page(t, d, "/findings?team=alpha"))
+			_, rest, ok := strings.Cut(list, "<pre>proof()</pre>\n")
+			rest, _, closed := strings.Cut(rest, "</div>")
+			if !ok || !closed {
+				t.Fatalf("no proof in %s", list)
+			}
+			var want string
+			for _, w := range tc.want {
+				want += "          " + w + "\n"
+			}
+			if got := strings.TrimSuffix(rest, "        "); got != want {
+				t.Errorf("after the proof:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 // Every text a model or a reviewer wrote is shown as text: no element, no
 // link, no reordering character of theirs reaches the page.
 func TestFindingsListIsInert(t *testing.T) {

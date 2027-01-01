@@ -25,8 +25,94 @@ func sampleFinding() store.Finding {
 func TestCommentGolden(t *testing.T) {
 	f := sampleFinding()
 	link := newFakeBB().BrowseURL("P", "r", f.File, commit, f.Line)
-	golden(t, "comment_de.golden", renderComment(config.DE, f, link, commit))
-	golden(t, "comment_en.golden", renderComment(config.EN, f, link, commit))
+	golden(t, "comment_de.golden", renderComment(config.DE, f, link, commit, true))
+	golden(t, "comment_en.golden", renderComment(config.EN, f, link, commit, true))
+
+	f = withFix(f, store.FixProposed, "", sampleCode, "Bind the id as a parameter.")
+	golden(t, "comment_fix_de.golden", renderComment(config.DE, f, link, commit, true))
+	golden(t, "comment_fix_en.golden", renderComment(config.EN, f, link, commit, true))
+}
+
+const sampleCode = "PreparedStatement st = c.prepareStatement(SQL);\n\n\tst.setString(1, id);"
+
+// withFix is f with a fix over its lines 42 to 44.
+func withFix(f store.Finding, status, reason, code, hint string) store.Finding {
+	f.FixStatus, f.FixReason, f.FixReplacement, f.FixHint = &status, &reason, code, hint
+	if code != "" {
+		f.FixLine, f.FixEndLine = 42, 44
+	}
+	return f
+}
+
+// What each status adds to the comment, between the proof and the mute line.
+func TestCommentFix(t *testing.T) {
+	const code = "\n\n```\n" + sampleCode + "\n```\n\n"
+	const noteDE, noteEN = "Vorschlag eines Modells, nicht getestet: vor dem Übernehmen prüfen.\n\n",
+		"Proposed by a model, not tested: review before you apply it.\n\n"
+	base := sampleFinding()
+	oneLine := withFix(base, store.FixProposed, "", sampleCode, "")
+	oneLine.FixEndLine = oneLine.FixLine
+	secret := withFix(base, store.FixProposed, "", sampleCode, "Hint")
+	secret.Category = "hardcoded_secret"
+	for name, tc := range map[string]struct {
+		f      store.Finding
+		de, en string
+	}{
+		"never asked": {base, "", ""},
+		"proposed": {withFix(base, store.FixProposed, "", sampleCode, "Bind it."),
+			"Vorgeschlagene Änderung, ersetzt Zeilen 42–44 im Commit 0123456789:" + code + "Bind it.\n\n" + noteDE,
+			"Suggested change, replaces lines 42–44 at commit 0123456789:" + code + "Bind it.\n\n" + noteEN},
+		"proposed, one line, no hint": {oneLine,
+			"Vorgeschlagene Änderung, ersetzt Zeile 42 im Commit 0123456789:" + code + noteDE,
+			"Suggested change, replaces line 42 at commit 0123456789:" + code + noteEN},
+		"hint only": {withFix(base, store.FixHintOnly, "no_replacement", "", "Check the role in both places."),
+			"Hinweis zur Behebung: Check the role in both places.\n\n" + noteDE,
+			"How to fix: Check the role in both places.\n\n" + noteEN},
+		"hint only without one": {withFix(base, store.FixHintOnly, "too_long", "", " \u202e"), "", ""},
+		"none":                  {withFix(base, store.FixNone, "empty", "", ""), "", ""},
+		"failed":                {withFix(base, store.FixFailed, "timed_out", "", ""), "", ""},
+		"skipped":               {withFix(base, store.FixSkipped, store.FixReasonLimit, "", ""), "", ""},
+		"hardcoded secret": {secret,
+			"Dieses Credential gilt als kompromittiert: rotieren, dann aus dem Code und der Git-History entfernen.\n\n",
+			"Treat this credential as compromised: rotate it, then remove it from the code and the git history.\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for lang, want := range map[config.Lang]string{config.DE: tc.de, config.EN: tc.en} {
+				today := strings.Replace(renderComment(lang, base, "u", commit, true), "`injection`", "`"+tc.f.Category+"`", 1)
+				at := strings.LastIndex(strings.TrimSuffix(today, "\n"), "\n") + 1
+				if got := renderComment(lang, tc.f, "u", commit, true); got != today[:at]+want+today[at:] {
+					t.Errorf("%s: comment =\n%s\nwant this before its last line:\n%s", lang, got, want)
+				}
+				// Without the fix only the secret's sentence stays.
+				if name != "hardcoded secret" {
+					want = ""
+				}
+				if got := renderComment(lang, tc.f, "u", commit, false); got != today[:at]+want+today[at:] {
+					t.Errorf("%s: comment without the fix =\n%s", lang, got)
+				}
+			}
+		})
+	}
+}
+
+// A replacement cannot close its fence or become an applicable suggestion,
+// and a hint is as inert as the finding's other prose.
+func TestCommentFixIsInert(t *testing.T) {
+	hostile := "```suggestion\nx\n````\n@admin <b>\u202e"
+	f := withFix(sampleFinding(), store.FixProposed, "", hostile, "# ask @admin, [see](https://evil.test) **now** <b>")
+	got := renderComment(config.EN, f, "https://bb.test/link", commit, true)
+	if want := ":\n\n`````\n```suggestion\nx\n````\n@admin <b>\n`````\n\n"; !strings.Contains(got, want) {
+		t.Errorf("fence missing %q in:\n%s", want, got)
+	}
+	f = withFix(f, store.FixHintOnly, "", "", f.FixHint)
+	for _, got := range []string{got, renderComment(config.EN, f, "https://bb.test/link", commit, true)} {
+		if !strings.Contains(got, "\\# ask `@admin,` `[see](https://evil.test)` \\*\\*now\\*\\* \\<b\\>") {
+			t.Errorf("hint not escaped in:\n%s", got)
+		}
+		if out := outsideCode(got); strings.Contains(out, "@") || strings.Contains(out, "evil") || strings.Contains(out, "suggestion") {
+			t.Errorf("model text outside code in:\n%s", out)
+		}
+	}
 }
 
 func TestPRDescriptionGolden(t *testing.T) {
@@ -110,7 +196,11 @@ func TestPRDescriptionCapped(t *testing.T) {
 func TestNoSharpS(t *testing.T) {
 	f := sampleFinding()
 	f.HasSecret = true
-	all := renderComment(config.DE, f, "u", commit) +
+	secret := f
+	secret.Category = "hardcoded_secret"
+	all := renderComment(config.DE, withFix(f, store.FixProposed, "", "x()", "y"), "u", commit, true) +
+		renderComment(config.DE, withFix(f, store.FixHintOnly, "", "", "y"), "u", commit, true) +
+		renderComment(config.DE, secret, "u", commit, true) +
 		prDescription(config.DE, prFacts{Critical: 2, Left: 1, Commit: commit, Marker: "m", Cut: true, FilesTotal: 3}) +
 		prTitle(config.DE, "d") + string(markerContent(config.DE, "d"))
 	if strings.ContainsRune(all, 'ß') {
@@ -133,7 +223,7 @@ func TestHostileTextIsInert(t *testing.T) {
 	f.Attack = "<a href=\"https://evil.test\">here</a>"
 	f.Evidence = []string{"x := \"```\"", "````", "@admin [x](https://evil.test)"}
 	f.Proof = nil
-	got := renderComment(config.EN, f, "https://bb.test/link", commit)
+	got := renderComment(config.EN, f, "https://bb.test/link", commit, true)
 	golden(t, "comment_hostile.golden", got)
 
 	// Outside code, every '@' and URL sits in a code span, and the only link
@@ -239,7 +329,7 @@ func TestSecretMasked(t *testing.T) {
 	f.HasSecret = true
 	f.Evidence = []string{`    db.password = "Zx9!kQ2#pLm7"`, `-----BEGIN RSA PRIVATE KEY-----`, `AKIAABCDEFGHIJKLMNOP`} // ship:allow-secret: fake key shape
 	f.Proof = []string{`String token = "Zx9!kQ2#pLm7";`}
-	got := renderComment(config.DE, f, "u", commit)
+	got := renderComment(config.DE, f, "u", commit, true)
 	for _, secret := range []string{"Zx9!kQ2#pLm7", "BEGIN RSA", "AKIA"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("secret %q in comment:\n%s", secret, got)
@@ -255,14 +345,14 @@ func TestSecretMasked(t *testing.T) {
 	// evidence carries none: validation never looks at proof.
 	f = sampleFinding()
 	f.Proof = []string{`key := "ghp_abcdefghijklmnopqrstuvwxyz0123"`}
-	got = renderComment(config.EN, f, "u", commit)
+	got = renderComment(config.EN, f, "u", commit, true)
 	if strings.Contains(got, "ghp_") || !strings.Contains(got, "key := ****") {
 		t.Errorf("proof secret not masked:\n%s", got)
 	}
 
 	// The key on one line, its literal on the next.
 	f.Proof = []string{"static final String DB_PASSWORD =", `    "hunter2pass";`}
-	got = renderComment(config.EN, f, "u", commit)
+	got = renderComment(config.EN, f, "u", commit, true)
 	if strings.Contains(got, "hunter2pass") {
 		t.Errorf("proof secret over two lines not masked:\n%s", got)
 	}

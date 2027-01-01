@@ -210,6 +210,53 @@ func (s seeder) reported(team, project, repo, category, status string, n int, at
 	}
 }
 
+// fixed records the fix call for the finding id, a tenth of a cent, and what
+// it came to.
+func (s seeder) fixed(id int64, team, project, repo string, at time.Time, fix store.FindingFix) {
+	s.t.Helper()
+	cost := llm.CallCost{Answered: true, Profile: "gpt-5.5", NanoUSD: nano(0.001)}
+	s.must(store.CommitFix(s.t.Context(), s.db, store.CallOf(store.CallSite{TeamSlug: team, Project: project, Repo: repo,
+		Day: at.Format(time.DateOnly), Kind: store.CallFix}, llm.OutcomeOK, cost), id, fix))
+}
+
+// fixStates writes a critical finding per kind of patch proposal for scanID,
+// created at: a replacement, a hint alone, none for want of budget, and a
+// secret, which gets none.
+func (s seeder) fixStates(scanID int64, team, project, repo string, at time.Time) {
+	s.t.Helper()
+	add := func(f store.Finding) int64 {
+		critical := "critical"
+		f.ScanID, f.TeamSlug, f.Project, f.Repo, f.Day = scanID, team, project, repo, at.Format(time.DateOnly)
+		f.Status, f.JudgeReason, f.EvidenceHashes, f.Fingerprint = store.FindingCritical, &critical, []string{f.Headline}, "fp"
+		ids, err := store.InsertFindings(s.t.Context(), s.db, []store.Finding{f})
+		s.must(err)
+		s.stamp("findings", ids[0], at)
+		return ids[0]
+	}
+	s.fixed(add(store.Finding{File: "internal/account/lookup.go", Line: 88, EndLine: 90, Category: "injection",
+		Headline:    "SQL injection in the account lookup",
+		Explanation: "The account id from the query string is concatenated into the statement.",
+		Attack:      "GET /accounts?id=1' OR '1'='1 returns every account.",
+		Evidence:    []string{`q := "SELECT * FROM accounts WHERE id = '" + id + "'"`, `rows, err := db.Query(q)`},
+		Proof:       []string{`id := r.URL.Query().Get("id")`}}), team, project, repo, at,
+		store.FindingFix{Status: store.FixProposed, Line: 88, EndLine: 90,
+			Replacement: "const q = \"SELECT * FROM accounts WHERE id = ?\"\n\nrows, err := db.Query(q, id)\nif err != nil {\n\treturn nil, err\n}",
+			Hint:        "Bind the id as a parameter instead of building the statement from it."})
+	s.fixed(add(store.Finding{File: "internal/refund/handler.go", Line: 31, EndLine: 47, Category: "auth_bypass",
+		Headline:    "Refunds are approved without a role check",
+		Explanation: "The handler only checks that somebody is logged in.",
+		Evidence:    []string{"svc.Approve(ctx, req.RefundID)"}, Proof: []string{`mux.Handle("/refunds/approve", loggedIn(approve))`}}),
+		team, project, repo, at, store.FindingFix{Status: store.FixHintOnly, Reason: "no_replacement",
+			Hint: "Require the approver role in the route and check it again in svc.Approve."})
+	skipped := add(store.Finding{File: "internal/hook/fetch.go", Line: 19, EndLine: 19, Category: "ssrf",
+		Headline: "The callback URL is fetched unchecked", Explanation: "Any host a caller names is requested from inside the network.",
+		Evidence: []string{"http.Get(cb.URL)"}})
+	s.must(store.SkipFix(s.t.Context(), s.db, []int64{skipped}, store.FixReasonDayCost))
+	add(store.Finding{File: "config/prod.yaml", Line: 7, EndLine: 7, Category: "hardcoded_secret", HasSecret: true,
+		Headline: "Database password in the production config", Explanation: "Everyone who can read the repository can log in.",
+		Evidence: []string{"password: example"}})
+}
+
 // prStep is a state a report PR moved to.
 type prStep struct {
 	state string

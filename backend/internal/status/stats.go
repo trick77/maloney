@@ -457,8 +457,14 @@ func (v *costStats) cost(c store.CostFigures, f store.FindingFigures) {
 	kinds := []part{{label: "scan", n: c.ByKind[store.CallScan], unpriced: c.UnpricedByKind[store.CallScan]},
 		{label: "judge", title: "every judge round", n: c.ByKind[store.CallJudge], unpriced: c.UnpricedByKind[store.CallJudge]},
 		{label: "profile", title: "the call that profiles a repository before its scan", n: c.ByKind[store.CallProfile],
-			unpriced: c.UnpricedByKind[store.CallProfile]}}
-	for i, m := range allot([]int64{kinds[0].n, kinds[1].n, kinds[2].n}) {
+			unpriced: c.UnpricedByKind[store.CallProfile]},
+		{label: "fix", title: "the patch proposal for a critical finding", n: c.ByKind[store.CallFix],
+			unpriced: c.UnpricedByKind[store.CallFix]}}
+	spent := make([]int64, len(kinds))
+	for i, k := range kinds {
+		spent[i] = k.n
+	}
+	for i, m := range allot(spent) {
 		kinds[i].text = m.String()
 	}
 	v.Kinds = splitOf("Cost by call kind", nil, kinds)

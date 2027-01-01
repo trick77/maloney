@@ -187,7 +187,7 @@ func TestCostTab(t *testing.T) {
 		tileOf("Per completed scan", "$3.00")+`<dd class="n">&#43; 1 unpriced, 1 scan</dd>`,
 		tileOf("Average day", "$0.38")+`<dd class="n">&#43; 1 unpriced, 8 daily runs</dd>`,
 		tileOf("Highest day", "$0.90")+`<dd class="n">On Dec 13</dd>`,
-		`aria-label="Cost by call kind: scan $1.80 &#43; 1 unpriced, judge $0.60, profile $0.60"`,
+		`aria-label="Cost by call kind: scan $1.80 &#43; 1 unpriced, judge $0.60, profile $0.60, fix $0.00"`,
 		`Profile</span><b>$0.60<span class="of">20%</span></b>`,
 		`Scan</span><b>$1.80<span class="of">60%</span><span class="un">&#43; 1 unpriced</span></b>`,
 		`Judge</span><b>$0.60<span class="of">20%</span></b>`,
@@ -298,13 +298,14 @@ func TestCostRowsSumToTotal(t *testing.T) {
 // Amounts that round to a cent less than their sum one by one.
 func TestCostPartsAddUp(t *testing.T) {
 	d, s := statsDeps(t)
-	for i, kind := range []string{store.CallScan, store.CallJudge, store.CallProfile} {
+	for i, kind := range []string{store.CallScan, store.CallJudge, store.CallProfile, store.CallFix} {
 		s.callAt(t0, callSpec{team: "alpha", project: "PAY", repo: fmt.Sprintf("repo%d", i), day: "2026-12-14", kind: kind, profile: "m", nano: nano(1.004)})
 	}
 	body := page(t, d, "/cost?team=alpha")
-	wantAll(t, body, tileOf("Total", "$3.01"), `Scan</span><b>$1.01<`, `Judge</span><b>$1.00<`, `Profile</span><b>$1.00<`)
-	if a, b := strings.Count(body, `data-label="Cost">$1.01<`), strings.Count(body, `data-label="Cost">$1.00<`); a != 1 || b != 2 {
-		t.Errorf("%d repositories at $1.01 and %d at $1.00, want 1 and 2", a, b)
+	wantAll(t, body, tileOf("Total", "$4.02"), `Scan</span><b>$1.01<`, `Judge</span><b>$1.01<`, `Profile</span><b>$1.00<`,
+		`title="The patch proposal for a critical finding"><span class="l sw k4">Fix</span><b>$1.00<`, `<rect class="k4" x="75.00%" width="25.00%"`)
+	if a, b := strings.Count(body, `data-label="Cost">$1.01<`), strings.Count(body, `data-label="Cost">$1.00<`); a != 2 || b != 2 {
+		t.Errorf("%d repositories at $1.01 and %d at $1.00, want 2 each", a, b)
 	}
 }
 

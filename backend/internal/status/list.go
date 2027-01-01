@@ -110,6 +110,7 @@ type findingView struct {
 	Explanation, Attack string
 	Evidence, Proof     string
 	Masked              bool
+	Fix                 fixView
 	Verdict             cell
 	Reason              string
 	Project, Repo       string
@@ -167,7 +168,10 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	case *r == scan.ReasonTeamNotes:
 		v.Reason = teamWording.notes
 	default:
-		v.Reason = capital(strings.ReplaceAll(oneLine(*r), "_", " "))
+		v.Reason = reasonText(*r)
+	}
+	if l.Verdict == store.FindingCritical {
+		v.Fix = fixOf(f)
 	}
 
 	v.Place = oneLine(f.File) + ":" + strconv.Itoa(l.Seen.Line)
@@ -218,6 +222,65 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	}
 	return v
 }
+
+// fixView is a critical finding's patch proposal, zero when none was asked
+// for: Code and Text under Caption, or Notes alone saying why there is none.
+type fixView struct {
+	Caption, Code, Text string
+	Notes               []string
+}
+
+// fixOf shows what the finding's PR comment shows (report.FixOf), and why it
+// holds less than a proposal, which the comment leaves out.
+func fixOf(f store.Finding) fixView {
+	why := ""
+	if r := f.FixReason; r != nil {
+		why = fixReasonText(*r)
+	}
+	rejected := f.FixReason != nil && *f.FixReason == store.FixReasonCommentRejected
+
+	var v fixView
+	fix := report.FixOf(f)
+	switch fix.Kind {
+	case report.FixRotate:
+		return fixView{Caption: "How to fix", Text: report.RotateSecretEN}
+	case store.FixProposed:
+		v = fixView{Caption: fmt.Sprintf("Suggested change, replaces line %d", fix.Line), Code: fix.Code, Text: fix.Hint}
+		if fix.EndLine > fix.Line {
+			v.Caption = fmt.Sprintf("Suggested change, replaces lines %d–%d", fix.Line, fix.EndLine)
+		}
+		v.Notes = append(v.Notes, "Proposed by a model, not tested.")
+	case store.FixHintOnly:
+		v = fixView{Caption: "How to fix", Text: fix.Hint}
+		if why != "" && !rejected {
+			v.Notes = append(v.Notes, why+".")
+		}
+	default:
+		if f.FixStatus == nil {
+			return v
+		}
+		none := "No suggested change"
+		if why != "" {
+			none += ": " + why
+		}
+		return fixView{Notes: []string{none}}
+	}
+	if rejected {
+		v.Notes = append(v.Notes, "Not in the PR comment: the forge refused the comment that carried it.")
+	}
+	return v
+}
+
+// fixReasonText is why a finding has no patch, in words.
+func fixReasonText(r string) string {
+	if r == scan.FixNoReplacement {
+		return "The fix needs more than one place"
+	}
+	return reasonText(r)
+}
+
+// reasonText is a reason of the log vocabulary as the page words it.
+func reasonText(r string) string { return capital(strings.ReplaceAll(oneLine(r), "_", " ")) }
 
 // oneLine is untrusted text on one line, cleaned; the template escapes it.
 func oneLine(s string) string { return strings.Join(strings.Fields(scan.Clean(s)), " ") }

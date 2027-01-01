@@ -85,13 +85,41 @@ func (j Judged) Want() string {
 	}
 }
 
-// CaseResult is one case: its chunks, and the judge alone on its claims.
+// RecheckResult is the judge alone on one earlier finding as it stands now.
+type RecheckResult struct {
+	ID      string
+	Holds   bool // the case's
+	Verdict string
+	Reason  string
+	Judged  bool
+}
+
+// Held reports a finding production would keep open: every verdict but
+// dropped, one the judge left undecided included.
+func (r RecheckResult) Held() bool { return r.Judged && r.Verdict != scan.VerdictDropped }
+
+// Agrees reports a finding held or cleared as the case has it. One without a
+// verdict is neither.
+func (r RecheckResult) Agrees() bool { return r.Judged && r.Held() == r.Holds }
+
+// Want is what the case has: held or cleared.
+func (r RecheckResult) Want() string {
+	if r.Holds {
+		return "held"
+	}
+	return "cleared"
+}
+
+// CaseResult is one case: its chunks, and the judge alone on its claims and on
+// its earlier findings.
 type CaseResult struct {
-	Case       string
-	Control    bool
-	Chunks     []ChunkResult
-	JudgeAlone *CallStat `json:",omitempty"`
-	Alone      []Judged  `json:",omitempty"`
+	Case         string
+	Control      bool
+	Chunks       []ChunkResult
+	JudgeAlone   *CallStat       `json:",omitempty"`
+	Alone        []Judged        `json:",omitempty"`
+	JudgeRecheck *CallStat       `json:",omitempty"`
+	Recheck      []RecheckResult `json:",omitempty"`
 }
 
 // ChunkResult is one chunk the case was scanned in.
@@ -348,6 +376,12 @@ type Totals struct {
 	// AloneUndecided counts the candidates it left without a verdict, whether
 	// not_critical is right for them or not.
 	AloneUndecided int `json:",omitempty"`
+	// The rechecks: earlier findings whose flaw still stands and those of them
+	// held, and the fixed ones and those of them cleared.
+	RecheckHold    int `json:",omitempty"`
+	RecheckHeld    int `json:",omitempty"`
+	RecheckClear   int `json:",omitempty"`
+	RecheckCleared int `json:",omitempty"`
 }
 
 // Report is a run's result, as cmd/evals and `maloney evals` write it.
@@ -402,6 +436,9 @@ func (r Report) tally() Totals {
 				t.AloneUndecided++
 			}
 		}
+		for _, e := range c.Recheck {
+			t.addRecheck(e)
+		}
 	}
 	t.Seeded, t.Caught = seeded.Of, seeded.Caught
 	t.CriticalExpected, t.CriticalCaught = critical.Of, critical.Caught
@@ -409,6 +446,17 @@ func (r Report) tally() Totals {
 		t.UnionOfTwo = &union
 	}
 	return t
+}
+
+func (t *Totals) addRecheck(r RecheckResult) {
+	of, right := &t.RecheckClear, &t.RecheckCleared
+	if r.Holds {
+		of, right = &t.RecheckHold, &t.RecheckHeld
+	}
+	*of++
+	if r.Agrees() {
+		*right++
+	}
 }
 
 // addSample adds what no Rate has.
@@ -454,6 +502,9 @@ func (r Report) Write(w io.Writer) {
 	p("judge on the scan's findings: %s critical caught, %d critical false positives, %d unjudged\n",
 		Share{t.CriticalCaught, t.CriticalExpected}, t.CriticalFalse, t.Unjudged)
 	p("judge alone: %d of %d agree, %d undecided\n", t.AloneAgree, t.Alone, t.AloneUndecided)
+	if t.RecheckHold+t.RecheckClear > 0 {
+		p("recheck: held %d of %d, cleared %d of %d\n", t.RecheckHeld, t.RecheckHold, t.RecheckCleared, t.RecheckClear)
+	}
 	for _, c := range r.Cases {
 		for _, ch := range c.Chunks {
 			if r.Samples > 1 {
@@ -479,6 +530,11 @@ func (r Report) Write(w io.Writer) {
 		for _, a := range c.Alone {
 			if !a.Agrees() || a.undecided() {
 				p("  judge alone %s/%s: %q (%s), case says %s\n", c.Case, a.ID, a.Verdict, a.Reason, a.Want())
+			}
+		}
+		for _, e := range c.Recheck {
+			if !e.Agrees() {
+				p("  recheck %s/%s: %q (%s), case says %s\n", c.Case, e.ID, e.Verdict, e.Reason, e.Want())
 			}
 		}
 	}
@@ -525,7 +581,7 @@ func (r Report) label(name, position string, i int) string {
 // and whose findings in the case all have a verdict: a seeded vulnerability missed, a critical one not rated critical
 // (production reports nothing else), a finding kept on a control, a critical
 // verdict that should not be reported. The judge alone is reported, never an
-// error.
+// error, its rechecks too.
 func (r Report) ErrWrong() error {
 	var errs []error
 	for _, c := range r.Cases {
@@ -578,6 +634,7 @@ func (r Report) ErrIncomplete() error {
 			}
 		}
 		check(c.Case, "judge alone", c.JudgeAlone)
+		check(c.Case, "recheck", c.JudgeRecheck)
 	}
 	return errors.Join(errs...)
 }

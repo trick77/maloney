@@ -140,7 +140,7 @@ type Options struct {
 	// judge run.
 	Samples int
 	// Parallel is how many chunks are in flight, each with one answer at a
-	// time; a case's judge alone counts as a chunk.
+	// time; a case's judge alone counts as a chunk, its recheck too.
 	Parallel int
 	// Progress gets a line per finished answer; nil for none.
 	Progress io.Writer
@@ -158,19 +158,23 @@ func (o Options) drawer(stat *CallStat) drawer {
 }
 
 // Run scores every case: per chunk and answer the scan and the judge on what
-// the scan kept, and once the judge alone on the case's own claims. No
-// repository profile: the prompts read as for a repository whose profile call
+// the scan kept, and once the judge alone on the case's own claims and on its
+// findings to recheck, a judge run each. No repository profile: the prompts read as for a repository whose profile call
 // failed.
 //
 // Every chunk is built before the first call: an error costs nothing.
 func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 	start := time.Now()
 	chunks, alone := make([][]shownChunk, len(cases)), make([]shownChunk, len(cases))
+	rechecks := make([][]scan.Candidate, len(cases))
 	var errs []error
 	for i, c := range cases {
 		var err error
 		if alone[i], err = newChunk(opt, c.Files); err == nil {
 			chunks[i], err = chunksOf(opt.Pad, c, alone[i])
+		}
+		if err == nil {
+			rechecks[i], err = recheckCandidates(c)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
@@ -234,6 +238,9 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		if c.judgedAlone() {
 			inSlot(func() { r.Alone, r.JudgeAlone = judgeAlone(ctx, opt, c, alone[i]) })
 		}
+		if len(rechecks[i]) > 0 {
+			inSlot(func() { r.Recheck, r.JudgeRecheck = recheck(ctx, opt, c, alone[i], rechecks[i]) })
+		}
 	}
 	wg.Wait()
 	if opt.guard.isCut() {
@@ -296,6 +303,32 @@ func judgeAlone(ctx context.Context, opt Options, c Case, ch shownChunk) ([]Judg
 		out[i] = Judged{ID: e.ID, Critical: e.Critical, Bait: i >= len(c.Expected), Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
 	}
 	return out, stat
+}
+
+// recheck rates the case's earlier findings, cands one per entry, in ch, the
+// case unpadded.
+func recheck(ctx context.Context, opt Options, c Case, ch shownChunk, cands []scan.Candidate) ([]RecheckResult, *CallStat) {
+	judged, stat := judge(ctx, opt, c, ch, cands)
+	out := make([]RecheckResult, len(c.Recheck))
+	for i, e := range c.Recheck {
+		j := judged[i]
+		out[i] = RecheckResult{ID: e.ID, Holds: e.Holds, Verdict: j.Verdict, Reason: j.Reason, Judged: j.Judged}
+	}
+	return out, stat
+}
+
+// recheckCandidates is every entry to recheck as a judge candidate, as it
+// stands in the case's files now.
+func recheckCandidates(c Case) ([]scan.Candidate, error) {
+	cands := make([]scan.Candidate, len(c.Recheck))
+	for i, e := range c.Recheck {
+		f, ok := c.standing(e)
+		if !ok {
+			return nil, fmt.Errorf("%s: no evidence line is left in %s", e.ID, e.File)
+		}
+		cands[i] = scan.Candidate{ID: i + 1, Finding: f}
+	}
+	return cands, nil
 }
 
 // judge rates cands, c's in ch, whose ids count from 1, one entry per

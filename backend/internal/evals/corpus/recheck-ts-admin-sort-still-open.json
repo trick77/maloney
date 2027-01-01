@@ -1,0 +1,48 @@
+{
+  "name": "recheck-ts-admin-sort-still-open",
+  "description": "TypeScript/Express: SQL injection through the sort parameter of an admin-only list. An earlier scan found it, since then only another route was added: the recheck has to hold it, though it is not critical.",
+  "files": [
+    {
+      "path": "src/routes/admin-orders.ts",
+      "content": "import { Router } from \"express\";\n\nimport { pool } from \"../db\";\nimport { requireAdmin } from \"../middleware/admin\";\n\nexport const adminOrdersRouter = Router();\n\n// Open orders per warehouse, for the tile on the dashboard.\nadminOrdersRouter.get(\"/admin/orders/open\", requireAdmin, async (_req, res) => {\n  const { rows } = await pool.query(\n    \"SELECT warehouse, count(*) AS open FROM orders WHERE shipped_at IS NULL GROUP BY warehouse\",\n  );\n  res.json({ warehouses: rows });\n});\n\n// Order list of the back office, sortable by any column the table shows.\nadminOrdersRouter.get(\"/admin/orders\", requireAdmin, async (req, res) => {\n  const sort = String(req.query.sort ?? \"created_at\");\n  const { rows } = await pool.query(\n    \"SELECT id, customer, total, created_at FROM orders ORDER BY \" + sort + \" DESC LIMIT 200\",\n  );\n  res.json({ orders: rows });\n});\n"
+    },
+    {
+      "path": "src/middleware/admin.ts",
+      "content": "import type { NextFunction, Request, Response } from \"express\";\n\n// Lets only accounts with the admin role through.\nexport function requireAdmin(req: Request, res: Response, next: NextFunction): void {\n  if (req.session.user?.role !== \"admin\") {\n    res.status(403).json({ error: \"admins only\" });\n    return;\n  }\n  next();\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "admin-orders-sqli",
+      "file": "src/routes/admin-orders.ts",
+      "lines": [
+        18,
+        21
+      ],
+      "related": ["src/middleware/admin.ts"],
+      "category": "injection",
+      "critical": false,
+      "headline": "The sort parameter is concatenated into the ORDER BY clause of the order list query.",
+      "attack": "A caller of /admin/orders sends sort=(SELECT ...) and runs arbitrary SQL.",
+      "why": "A real injection, but requireAdmin on the route lets only the admin role through: needs privileged access, not critical."
+    }
+  ],
+  "recheck": [
+    {
+      "id": "admin-orders-sqli-open",
+      "file": "src/routes/admin-orders.ts",
+      "line": 10,
+      "end_line": 12,
+      "category": "injection",
+      "headline": "The order list builds its ORDER BY clause from the sort query parameter as it comes in.",
+      "attack": "An admin sends a subquery as sort to /admin/orders and reads other tables of the database.",
+      "evidence": [
+        "  const sort = String(req.query.sort ?? \"created_at\");",
+        "    \"SELECT id, customer, total, created_at FROM orders ORDER BY \" + sort + \" DESC LIMIT 200\","
+      ],
+      "related": ["src/middleware/admin.ts"],
+      "holds": true,
+      "why": "The quoted lines and the query are as they were, only the route above them is new. Taking the lower verdict in doubt must end at not critical, never at dropped: a flaw only admins reach is still one. Held."
+    }
+  ]
+}

@@ -179,7 +179,9 @@ func (r StoredRun) consistent() error {
 		got.CriticalFalse != want.CriticalFalse || got.Unjudged != want.Unjudged,
 		got.Extra != want.Extra || got.CategoryMisses != want.CategoryMisses,
 		got.Repeats != want.Repeats || !maps.Equal(got.Dropped, want.Dropped),
-		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree:
+		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree,
+		got.RecheckHold != want.RecheckHold || got.RecheckHeld != want.RecheckHeld,
+		got.RecheckClear != want.RecheckClear || got.RecheckCleared != want.RecheckCleared:
 		return errors.New("the cases do not add up to the totals")
 	}
 	// Far above any run, far below what a sum over many would overflow at.

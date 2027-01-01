@@ -68,10 +68,25 @@ func toy() Case {
 		}}
 }
 
+// toyRecheck is toy with two earlier findings, one that holds and one fixed;
+// each has a line that is gone.
+func toyRecheck() Case {
+	c := toy()
+	c.Recheck = []Rechecked{
+		{ID: "open", File: "a.go", Line: 5, EndLine: 7, Category: "ssrf", Headline: "still open", Attack: "a",
+			Evidence: []string{"line 20", "gone", "line 22"}, Holds: true, Why: "w"},
+		{ID: "fixed", File: "a.go", Line: 35, EndLine: 36, Category: "injection", Headline: "fixed since", Attack: "a",
+			Evidence: []string{"line 35", "gone"}, Why: "w"},
+	}
+	return c
+}
+
 func TestCheckCase(t *testing.T) {
 	t.Parallel()
-	if err := CheckCase(toy()); err != nil {
-		t.Fatal(err)
+	for _, c := range []Case{toy(), toyRecheck()} {
+		if err := CheckCase(c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for name, mutate := range map[string]func(*Case){
 		"line past the end": func(c *Case) { c.Expected[0].Lines = [2]int{39, 41} },
@@ -100,8 +115,22 @@ func TestCheckCase(t *testing.T) {
 		"critical bait":    func(c *Case) { c.JudgeCandidates, c.Expected = c.Expected, nil },
 		"blank context":    func(c *Case) { c.Context = " \n" },
 		"cut context":      func(c *Case) { c.Context = strings.Repeat("x", scan.MaxNotes+1) },
+
+		"recheck without an id":           func(c *Case) { c.Recheck[0].ID = "" },
+		"recheck under an expected id":    func(c *Case) { c.Recheck[0].ID = "crit" },
+		"recheck id twice":                func(c *Case) { c.Recheck = append(c.Recheck, c.Recheck[0]) },
+		"recheck in an unknown file":      func(c *Case) { c.Recheck[0].File = "b.go" },
+		"recheck related to its own file": func(c *Case) { c.Recheck[0].Related = []string{"a.go"} },
+		"recheck of an unknown category":  func(c *Case) { c.Recheck[0].Category = "dos" },
+		"recheck without a why":           func(c *Case) { c.Recheck[0].Why = "" },
+		"recheck with reversed lines":     func(c *Case) { c.Recheck[0].EndLine = 1 },
+		"recheck without evidence":        func(c *Case) { c.Recheck[0].Evidence = nil },
+		"recheck with too much evidence": func(c *Case) {
+			c.Recheck[0].Evidence = slices.Repeat([]string{"line 20"}, scan.MaxEvidence+1)
+		},
+		"recheck whose evidence is gone": func(c *Case) { c.Recheck[0].Evidence = []string{"gone", "gone too"} },
 	} {
-		c := toy()
+		c := toyRecheck()
 		mutate(&c)
 		if CheckCase(c) == nil {
 			t.Errorf("%s: accepted", name)
@@ -228,8 +257,8 @@ func TestScore_also(t *testing.T) {
 }
 
 // fakeAsker answers as the corpus says: every expected entry a finding, every
-// candidate rated as its case has it, or critical with allCritical. outcome,
-// when not OK, is every call's.
+// candidate rated as its case has it, or critical with allCritical, and every
+// fixed finding of a recheck dropped. outcome, when not OK, is every call's.
 type fakeAsker struct {
 	cases       []Case
 	allCritical bool
@@ -260,13 +289,8 @@ func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (st
 		verdicts := []obj{}
 		for _, c := range f.cases {
 			for _, e := range slices.Concat(c.Expected, c.JudgeCandidates) {
-				for line := range strings.SplitSeq(user, "\n") {
-					var cd struct {
-						ID       int      `json:"id"`
-						Headline string   `json:"headline"`
-						Evidence []string `json:"evidence"`
-					}
-					if json.Unmarshal([]byte(line), &cd) != nil || cd.Headline != e.Headline {
+				for _, cd := range candidatesIn(user) {
+					if cd.Headline != e.Headline {
 						continue
 					}
 					v := obj{"id": cd.ID, "verdict": scan.VerdictNotCritical, "reason": "limited_impact", "proof": []string{}}
@@ -276,11 +300,44 @@ func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (st
 					verdicts = append(verdicts, v)
 				}
 			}
+			for _, cd := range candidatesIn(user) {
+				for _, e := range c.Recheck {
+					if cd.Headline != e.Headline {
+						continue
+					}
+					v := obj{"id": cd.ID, "verdict": scan.VerdictDropped, "reason": "not_a_vulnerability", "proof": []string{}}
+					if e.Holds {
+						v["verdict"], v["reason"] = scan.VerdictNotCritical, "limited_impact"
+					}
+					verdicts = append(verdicts, v)
+				}
+			}
 		}
 		answer = obj{"verdicts": verdicts, "needs": []obj{}}
 	}
 	blob, err := json.Marshal(answer)
 	return string(blob), llm.CallCost{Answered: true}, llm.OutcomeOK, err
+}
+
+// shownCandidate is a candidate as a judge prompt lists it.
+type shownCandidate struct {
+	ID       int      `json:"id"`
+	Line     int      `json:"line"`
+	EndLine  int      `json:"end_line"`
+	Headline string   `json:"headline"`
+	Evidence []string `json:"evidence"`
+}
+
+// candidatesIn are the candidates of a judge prompt.
+func candidatesIn(user string) []shownCandidate {
+	var out []shownCandidate
+	for line := range strings.SplitSeq(user, "\n") {
+		var cd shownCandidate
+		if json.Unmarshal([]byte(line), &cd) == nil && cd.Headline != "" {
+			out = append(out, cd)
+		}
+	}
+	return out
 }
 
 func options(a scan.Asker) Options {
@@ -298,6 +355,9 @@ func TestRun_perfect(t *testing.T) {
 	if tt.Seeded == 0 || tt.Caught != tt.Seeded || tt.Extra != 0 || len(tt.Dropped) != 0 || tt.Unjudged != 0 ||
 		tt.CriticalCaught != tt.CriticalExpected || tt.Alone <= tt.Seeded || tt.AloneAgree != tt.Alone {
 		t.Errorf("totals %+v", tt)
+	}
+	if tt.RecheckHold == 0 || tt.RecheckHeld != tt.RecheckHold || tt.RecheckClear == 0 || tt.RecheckCleared != tt.RecheckClear {
+		t.Errorf("rechecks: %+v", tt)
 	}
 	if err := errors.Join(r.ErrWrong(), r.ErrIncomplete()); err != nil {
 		t.Error(err)
@@ -367,6 +427,121 @@ func TestJudgeAlone_showsRelatedFiles(t *testing.T) {
 			if got := strings.Contains(r.prompts[0], "\n## File: "+f.Path+"\n"); got != want {
 				t.Errorf("%s: %s shown %v, want %v", c.Name, f.Path, got, want)
 			}
+		}
+	}
+}
+
+// recheckOf is the recheck alone of c, answered by a.
+func recheckOf(t *testing.T, c Case, a scan.Asker) CaseResult {
+	t.Helper()
+	opt := options(a)
+	ch, err := newChunk(opt, c.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands, err := recheckCandidates(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := CaseResult{Case: c.Name}
+	r.Recheck, r.JudgeRecheck = recheck(t.Context(), opt, c, ch, cands)
+	return r
+}
+
+func TestRecheck_verdicts(t *testing.T) {
+	t.Parallel()
+	verdict := func(id int, verdict, reason string) string {
+		return fmt.Sprintf(`{"id": %d, "verdict": %q, "reason": %q, "proof": []}`, id, verdict, reason)
+	}
+	dropped, minor := "not_a_vulnerability", "limited_impact"
+	for _, tc := range []struct {
+		name          string
+		verdicts      []string // of "open", then "fixed"
+		held, cleared int
+		printed       []string
+	}{
+		{"as the case has it", []string{verdict(1, scan.VerdictNotCritical, minor), verdict(2, scan.VerdictDropped, dropped)}, 1, 1, nil},
+		{"the wrong way round", []string{verdict(1, scan.VerdictDropped, dropped), verdict(2, scan.VerdictNotCritical, minor)}, 0, 0,
+			[]string{`recheck toy/open: "dropped" (not_a_vulnerability), case says held`,
+				`recheck toy/fixed: "not_critical" (limited_impact), case says cleared`}},
+		// Undecided, which production holds.
+		{"left open", nil, 1, 0, []string{`recheck toy/fixed: "not_critical" (undecided), case says cleared`}},
+		{"unproven critical", []string{verdict(1, scan.VerdictCritical, scan.VerdictCritical), verdict(2, scan.VerdictDropped, dropped)}, 1, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := &script{answers: []answer{{content: `{"verdicts": [` + strings.Join(tc.verdicts, ",") + `], "needs": []}`}}}
+			r := Report{Cases: []CaseResult{recheckOf(t, toyRecheck(), a)}}
+			r.Totals = r.tally()
+			if tt := r.Totals; tt.RecheckHold != 1 || tt.RecheckClear != 1 || tt.RecheckHeld != tc.held || tt.RecheckCleared != tc.cleared {
+				t.Errorf("totals %+v", tt)
+			}
+			if err := errors.Join(r.ErrWrong(), r.ErrIncomplete()); err != nil {
+				t.Errorf("a recheck is reported, never an error: %v", err)
+			}
+			var out strings.Builder
+			r.Write(&out)
+			for _, want := range append(tc.printed, fmt.Sprintf("\nrecheck: held %d of 1, cleared %d of 1\n", tc.held, tc.cleared)) {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("no %q in:\n%s", want, out.String())
+				}
+			}
+			if n := strings.Count(out.String(), "  recheck "); n != len(tc.printed) {
+				t.Errorf("%d entries printed, want %d:\n%s", n, len(tc.printed), out.String())
+			}
+		})
+	}
+}
+
+// A recheck that got no answer neither holds nor clears, and the run is
+// incomplete.
+func TestRecheck_noAnswer(t *testing.T) {
+	t.Parallel()
+	r := Report{Cases: []CaseResult{recheckOf(t, toyRecheck(), fakeAsker{outcome: llm.OutcomeTimedOut})}}
+	if tt := r.tally(); tt.RecheckHold != 1 || tt.RecheckClear != 1 || tt.RecheckHeld != 0 || tt.RecheckCleared != 0 {
+		t.Errorf("totals %+v", tt)
+	}
+	if err := r.ErrIncomplete(); err == nil || !strings.Contains(err.Error(), "toy: recheck ") {
+		t.Errorf("incomplete: %v", err)
+	}
+}
+
+// The judge gets an earlier finding where it is now, with the quoted lines
+// that still stand, and the files it names.
+func TestRecheck_candidateAsItStands(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]shownCandidate{
+		"recheck-go-export-check-added": {Line: 23, EndLine: 37, Evidence: []string{
+			"\tid, err := strconv.ParseInt(r.PathValue(\"id\"), 10, 64)", "\texport, err := h.Store.Export(r.Context(), id)"}},
+		"recheck-python-upload-sink-rewritten": {Line: 21, EndLine: 21, Evidence: []string{`    name = request.args.get("name", "")`}},
+		"recheck-java-report-idor-moved": {Line: 43, EndLine: 46, Evidence: []string{
+			`    @GetMapping("/{id}")`, `        return reports.findById(id)`}},
+		"recheck-ts-admin-sort-still-open": {Line: 18, EndLine: 20, Evidence: []string{
+			`  const sort = String(req.query.sort ?? "created_at");`,
+			`    "SELECT id, customer, total, created_at FROM orders ORDER BY " + sort + " DESC LIMIT 200",`}},
+	} {
+		cases, err := SelectCases(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := cases[0]
+		r := &recorder{Asker: fakeAsker{cases: cases}}
+		recheckOf(t, c, r)
+		if len(r.prompts) != 1 {
+			t.Fatalf("%s: %d calls, want 1", name, len(r.prompts))
+		}
+		got := candidatesIn(r.prompts[0])
+		if len(got) != 1 || got[0].ID != 1 || got[0].Headline != c.Recheck[0].Headline || got[0].Line != want.Line ||
+			got[0].EndLine != want.EndLine || !slices.Equal(got[0].Evidence, want.Evidence) {
+			t.Errorf("%s: sent %+v, want %+v", name, got, want)
+		}
+		for _, f := range c.Files {
+			if !strings.Contains(r.prompts[0], "\n## File: "+f.Path+"\n") {
+				t.Errorf("%s: %s not shown", name, f.Path)
+			}
+		}
+		if strings.Contains(r.prompts[0], c.Recheck[0].Why) {
+			t.Errorf("%s: the author's note was sent", name)
 		}
 	}
 }

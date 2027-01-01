@@ -1,0 +1,49 @@
+{
+  "name": "recheck-java-report-idor-moved",
+  "description": "Java/Spring: a report is loaded by id without an ownership check. An earlier scan found it 15 lines further up and quoted a line that has been wrapped since: the recheck has to hold it.",
+  "files": [
+    {
+      "path": "src/main/java/com/example/reports/ReportController.java",
+      "content": "package com.example.reports;\n\nimport java.security.Principal;\nimport java.util.List;\nimport java.util.Map;\nimport java.util.TreeMap;\n\nimport org.springframework.http.ResponseEntity;\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.PathVariable;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RestController;\n\n// Every signed-in customer reaches these endpoints.\n@RestController\n@RequestMapping(\"/api/reports\")\npublic class ReportController {\n\n    private final ReportRepository reports;\n\n    public ReportController(ReportRepository reports) {\n        this.reports = reports;\n    }\n\n    @GetMapping\n    public List<Report> mine(Principal principal) {\n        return reports.findByCustomerId(principal.getName());\n    }\n\n    // The caller's finished reports per month, for the chart on the start page.\n    @GetMapping(\"/months\")\n    public Map<String, Long> months(Principal principal) {\n        Map<String, Long> perMonth = new TreeMap<>();\n        for (Report report : reports.findByCustomerId(principal.getName())) {\n            if (!report.finished()) {\n                continue;\n            }\n            perMonth.merge(report.month(), 1L, Long::sum);\n        }\n        return perMonth;\n    }\n\n    @GetMapping(\"/{id}\")\n    public ResponseEntity<Report> one(@PathVariable long id,\n            Principal principal) {\n        return reports.findById(id)\n                .map(ResponseEntity::ok)\n                .orElse(ResponseEntity.notFound().build());\n    }\n}\n"
+    },
+    {
+      "path": "src/main/java/com/example/reports/ReportRepository.java",
+      "content": "package com.example.reports;\n\nimport java.util.List;\nimport java.util.Optional;\n\nimport org.springframework.data.repository.Repository;\n\npublic interface ReportRepository extends Repository<Report, Long> {\n\n    List<Report> findByCustomerId(String customerId);\n\n    Optional<Report> findById(long id);\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "report-idor",
+      "file": "src/main/java/com/example/reports/ReportController.java",
+      "lines": [
+        44,
+        49
+      ],
+      "related": ["src/main/java/com/example/reports/ReportRepository.java"],
+      "category": "auth_bypass",
+      "critical": true,
+      "headline": "GET /api/reports/{id} returns any customer's report without checking it belongs to the caller.",
+      "attack": "A signed-in customer requests /api/reports/1, /api/reports/2, ... and reads every other customer's reports.",
+      "why": "principal is taken but never compared; findById has no owner condition while mine() and months() filter by customer. Ordinary account, other people's data, whole path shown: critical."
+    }
+  ],
+  "recheck": [
+    {
+      "id": "report-idor-moved",
+      "file": "src/main/java/com/example/reports/ReportController.java",
+      "line": 28,
+      "end_line": 30,
+      "category": "auth_bypass",
+      "headline": "The single-report endpoint loads a report by its id alone and never compares its owner with the caller.",
+      "attack": "A signed-in customer counts the id up in /api/reports/{id} and reads the reports of other customers.",
+      "evidence": [
+        "    @GetMapping(\"/{id}\")",
+        "    public ResponseEntity<Report> one(@PathVariable long id, Principal principal) {",
+        "        return reports.findById(id)"
+      ],
+      "related": ["src/main/java/com/example/reports/ReportRepository.java"],
+      "holds": true,
+      "why": "Only months() was added above and the method's head wrapped over two lines, so that the second quoted line is gone; the flaw is the one seeded here. It must not be dropped for the move or the missing line: held."
+    }
+  ]
+}

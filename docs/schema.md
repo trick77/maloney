@@ -171,8 +171,8 @@ Go types:
 | `comment_failures` | INTEGER | no | `0` |  |
 | `resolved_at` | TEXT | yes |  |  |
 | `resolved_scan_id` | INTEGER | yes |  |  |
-| `resolved_reason` | TEXT | yes |  |  |
 | `file_oid` | TEXT | yes |  |  |
+| `resolved_reason` | TEXT | yes |  |  |
 
 Indexes:
 
@@ -192,7 +192,7 @@ Checks:
 - `CHECK (status IN ('dropped_validation', 'repeat', 'unjudged', 'judged_dropped', 'not_critical', 'critical', 'muted'))`
 - `CHECK (json_type(proof) = 'array')`
 - `CHECK (comment_failures >= 0)`
-- `CHECK (resolved_reason IN ('gone', 'not_found_again'))`
+- `CHECK (resolved_reason IN ('gone', 'not_found_again', 'judge_cleared'))`
 
 ## forge_errors
 
@@ -510,8 +510,8 @@ erDiagram
         INTEGER comment_failures
         TEXT resolved_at
         INTEGER resolved_scan_id
-        TEXT resolved_reason
         TEXT file_oid
+        TEXT resolved_reason
     }
     forge_errors {
         INTEGER id PK

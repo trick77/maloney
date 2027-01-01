@@ -19,10 +19,13 @@ const (
 	FindingMuted             = "muted"
 
 	// ResolvedGone: at the start of a scan its file was gone or held none of
-	// its lines. ResolvedNotFoundAgain: a completed scan read its file, changed
-	// since it was last seen, and did not find it.
+	// its lines. ResolvedJudgeCleared: a completed scan read its file, changed
+	// since it was last seen, did not find it, and the judge, shown the code as
+	// it is now, dropped it (CommitRecheck). ResolvedNotFoundAgain: the same
+	// without asking the judge, written by releases before the recheck only.
 	ResolvedGone          = "gone"
 	ResolvedNotFoundAgain = "not_found_again"
+	ResolvedJudgeCleared  = "judge_cleared"
 
 	PROpening  = "opening"
 	PROpen     = "open"
@@ -198,12 +201,12 @@ type Finding struct {
 	CommentFailures int
 	// FileOID is the git blob id of File at the scan's commit; nil on a row
 	// dropped in validation or stored before the column: unknown, which never
-	// counts as a changed file (ResolvedNotFoundAgain).
+	// counts as a changed file, the only kind rechecked (CommitRecheck).
 	FileOID *string
 	// ResolvedAt is when a scan found a judged finding fixed, ResolvedScanID
-	// that scan, ResolvedReason how (ResolvedGone, ResolvedNotFoundAgain); nil
-	// while it is open, and again once it is found again. Never set on a
-	// repeat: the row it repeats carries it.
+	// that scan, ResolvedReason how (ResolvedGone, ResolvedJudgeCleared, on old
+	// rows ResolvedNotFoundAgain); nil while it is open, and again once it is
+	// found again. Never set on a repeat: the row it repeats carries it.
 	ResolvedAt     *time.Time
 	ResolvedScanID *int64
 	ResolvedReason *string

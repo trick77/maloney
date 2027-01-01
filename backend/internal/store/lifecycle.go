@@ -346,8 +346,9 @@ func OpenCritical(ctx context.Context, q Querier, team string, keep RepoFilter) 
 }
 
 // resolve marks the findings fixed as of scan scanID, for reason
-// (ResolvedGone, ResolvedNotFoundAgain). One muted or resolved since the
-// caller read it is left as it is.
+// (ResolvedGone, ResolvedJudgeCleared, before the recheck
+// ResolvedNotFoundAgain). One muted or resolved since the caller read it is
+// left as it is.
 func resolve(ctx context.Context, q Querier, scanID int64, findingIDs []int64, reason string, now time.Time) error {
 	for _, id := range findingIDs {
 		if _, err := q.ExecContext(ctx, `

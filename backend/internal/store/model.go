@@ -36,11 +36,36 @@ const (
 	CallProfile = "profile"
 	CallScan    = "scan"
 	CallJudge   = "judge"
+	CallFix     = "fix"
+
+	// FixProposed: a replacement of lines. FixHintOnly: words only. FixNone:
+	// the model proposed nothing. FixFailed: the call gave no usable answer.
+	// FixSkipped: no call was made.
+	FixProposed = "proposed"
+	FixHintOnly = "hint_only"
+	FixNone     = "none"
+	FixFailed   = "failed"
+	FixSkipped  = "skipped"
 
 	FetchOK       = "ok"
 	FetchTooLarge = "too_large"
 	FetchFailed   = "failed"
 )
+
+// The fix reasons the store names; findings.fix_reason has no CHECK, the
+// others are validation reasons and call outcomes.
+const (
+	// FixReasonLimit: the scan made its MaxFixCalls.
+	FixReasonLimit = "fix_limit"
+	// FixReasonDayCost: the day's spend limit was reached.
+	FixReasonDayCost = "day_cost_limit"
+	// FixReasonCommentRejected: the forge refused the comment that carried
+	// the proposal (MarkFixRejected).
+	FixReasonCommentRejected = "comment_rejected"
+)
+
+// MaxFixCalls is the most fix calls one scan makes (FixCalls).
+const MaxFixCalls = 20
 
 // Day is one team's scan day; the row is the daily limit. The calls taken
 // against it are counted in calls (BudgetCallsUsed), not kept here.
@@ -116,10 +141,11 @@ type ScannedFile struct {
 	ScannedAt time.Time
 }
 
-// Call is one model call (profile, scan or judge), the only ledger of the
+// Call is one model call (profile, scan, judge or fix), the only ledger of the
 // scan's cost. Cost nil is unpriced, never zero. Round is the judge round
-// within a chunk (1..3) for kind judge, 0 otherwise. Profile is the llmwire
-// profile id the call ran on, not the repository profile.
+// within a chunk (1..3) for kind judge, 0 otherwise. Kind fix is the patch
+// proposal for one critical finding. Profile is the llmwire profile id the
+// call ran on, not the repository profile.
 //
 // Table: calls
 type Call struct {
@@ -210,7 +236,32 @@ type Finding struct {
 	ResolvedAt     *time.Time
 	ResolvedScanID *int64
 	ResolvedReason *string
+	// FixStatus is what became of the patch proposal for a critical finding
+	// (FixProposed, …), nil when none was asked for. FixReason is why there is
+	// less than a proposal, or FixReasonCommentRejected.
+	FixStatus *string
+	FixReason *string
+	// FixLine to FixEndLine are the lines of File that FixReplacement
+	// replaces: 0 and "" unless FixProposed. FixHint says in words what to do,
+	// "" unless FixProposed or FixHintOnly. Both are model text: escape them.
+	FixLine        int
+	FixEndLine     int
+	FixReplacement string
+	FixHint        string
 	CreatedAt      time.Time
+}
+
+// FindingFix is what a fix call came to for one finding (CommitFix), the
+// Fix fields of Finding: "" and 0 are none.
+//
+// Table: -
+type FindingFix struct {
+	Status      string
+	Reason      string
+	Line        int
+	EndLine     int
+	Replacement string
+	Hint        string
 }
 
 // PR is the PR the repo's critical findings are reported in. PRID is nil while

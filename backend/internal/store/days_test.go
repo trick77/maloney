@@ -54,7 +54,8 @@ func TestBudget(t *testing.T) {
 	for _, c := range []struct {
 		kind    string
 		outcome llm.Outcome
-	}{{CallProfile, llm.OutcomeOK}, {CallScan, llm.OutcomeOK}, {CallScan, llm.OutcomeTimedOut}, {CallJudge, llm.OutcomeOK}} {
+	}{{CallProfile, llm.OutcomeOK}, {CallScan, llm.OutcomeOK}, {CallScan, llm.OutcomeTimedOut}, {CallJudge, llm.OutcomeOK},
+		{CallFix, llm.OutcomeOK}} {
 		s := site
 		s.Kind = c.kind
 		if _, err := InsertCall(ctx, db, CallOf(s, c.outcome, llm.CallCost{})); err != nil {
@@ -104,6 +105,7 @@ func TestDaySpent(t *testing.T) {
 		{CallJudge, llm.OutcomeOK, price(400)},
 		{CallJudge, llm.OutcomeOK, llm.CallCost{Answered: true, Profile: "p"}},
 		{CallScan, llm.OutcomeError, llm.CallCost{Profile: "p"}},
+		{CallFix, llm.OutcomeOK, price(5)},
 	} {
 		s := site
 		s.Kind = c.kind
@@ -120,7 +122,7 @@ func TestDaySpent(t *testing.T) {
 	if _, err := InsertCall(ctx, db, CallOf(other, llm.OutcomeOK, price(1_000_000))); err != nil {
 		t.Fatal(err)
 	}
-	want := DaySpend{NanoUSD: 2_530, Calls: 6, Priced: 4, Unpriced: 1}
+	want := DaySpend{NanoUSD: 2_535, Calls: 7, Priced: 5, Unpriced: 1}
 	if s, err := DaySpent(ctx, db, "a", "2026-12-14"); err != nil || s != want {
 		t.Errorf("spend = %+v, %v; want %+v", s, err, want)
 	}

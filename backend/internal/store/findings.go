@@ -242,7 +242,8 @@ const findingSelect = `
 	       f.category, f.headline, f.explanation, f.attack, f.evidence, f.evidence_hashes, f.related, f.fingerprint,
 	       f.has_secret, f.status, f.drop_reason, f.judge_reason, f.proof, f.repeat_of, f.scan_pr_id, f.comment_id,
 	       f.reported_at, f.comment_failures, f.file_oid, f.resolved_at, f.resolved_scan_id, f.resolved_reason,
-	       f.created_at
+	       f.fix_status, f.fix_reason, coalesce(f.fix_line, 0), coalesce(f.fix_end_line, 0),
+	       coalesce(f.fix_replacement, ''), coalesce(f.fix_hint, ''), f.created_at
 	FROM findings f`
 
 // statusFilter keeps rows whose status is in the JSON array argument
@@ -269,7 +270,8 @@ func readFindings(rows *sql.Rows) ([]Finding, error) {
 		if err := rows.Scan(&f.ID, &f.ScanID, &f.TeamSlug, &f.Project, &f.Repo, &f.Day, &f.File, &f.Line, &f.EndLine,
 			&f.Category, &f.Headline, &f.Explanation, &f.Attack, &evidence, &hashes, &related, &f.Fingerprint, &f.HasSecret,
 			&f.Status, &f.DropReason, &f.JudgeReason, &proof, &f.RepeatOf, &f.ScanPRID, &f.CommentID,
-			&reported, &f.CommentFailures, &f.FileOID, &resolved, &f.ResolvedScanID, &f.ResolvedReason, &created); err != nil {
+			&reported, &f.CommentFailures, &f.FileOID, &resolved, &f.ResolvedScanID, &f.ResolvedReason,
+			&f.FixStatus, &f.FixReason, &f.FixLine, &f.FixEndLine, &f.FixReplacement, &f.FixHint, &created); err != nil {
 			return nil, fmt.Errorf("scan finding: %w", err)
 		}
 		var err error
@@ -332,6 +334,69 @@ func ScanFindings(ctx context.Context, q Querier, scanID int64, statuses ...stri
 	}
 	return queryFindings(ctx, q, findingSelect+` WHERE f.scan_id = ? AND `+statusFilter+` ORDER BY f.id`,
 		append([]any{scanID}, sargs...)...)
+}
+
+// FixCandidates are the scan's critical findings no fix was asked for yet,
+// oldest first. A hardcoded secret is none: it has to be revoked, no patch
+// does that.
+func FixCandidates(ctx context.Context, q Querier, scanID int64) ([]Finding, error) {
+	return queryFindings(ctx, q, findingSelect+`
+		WHERE f.scan_id = ? AND f.status = ? AND f.category <> ? AND f.fix_status IS NULL
+		ORDER BY f.id`, scanID, FindingCritical, scan.CategoryHardcodedSecret)
+}
+
+// FixCalls counts the scan's fix calls, whatever their outcome (held against
+// MaxFixCalls).
+func FixCalls(ctx context.Context, q Querier, scanID int64) (int, error) {
+	var n int
+	// The repo and the scan's time besides the scan id: a purge frees the ids
+	// of a repo's scans for reuse and keeps its calls (RepoCosts).
+	if err := q.QueryRowContext(ctx, `
+		SELECT count(*) FROM scans s JOIN calls c
+		  ON c.scan_id = s.id AND c.team_slug = s.team_slug AND c.project_key = s.project_key
+		     AND c.repo_slug = s.repo_slug AND c.created_at >= s.started_at
+		WHERE s.id = ? AND c.kind = ?`, scanID, CallFix).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count fix calls: %w", err)
+	}
+	return n, nil
+}
+
+// CommitFix stores a fix call and what it came to for the finding in one
+// transaction. A finding that has a fix status already, or is gone, is left
+// as it is; the call, made and paid for, is recorded all the same.
+func CommitFix(ctx context.Context, db *sql.DB, call Call, findingID int64, fix FindingFix) error {
+	return inTx(ctx, db, func(tx *sql.Tx) error {
+		if _, err := InsertCall(ctx, tx, call); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE findings SET fix_status = ?, fix_reason = nullif(?, ''), fix_line = nullif(?, 0),
+			       fix_end_line = nullif(?, 0), fix_replacement = nullif(?, ''), fix_hint = nullif(?, '')
+			WHERE id = ? AND fix_status IS NULL`,
+			fix.Status, fix.Reason, fix.Line, fix.EndLine, fix.Replacement, fix.Hint, findingID); err != nil {
+			return fmt.Errorf("fix of finding %d: %w", findingID, err)
+		}
+		return nil
+	})
+}
+
+// SkipFix records that no fix is asked for the findings and why
+// (FixReasonLimit, FixReasonDayCost). One that has a fix status keeps it.
+func SkipFix(ctx context.Context, q Querier, findingIDs []int64, reason string) error {
+	if _, err := q.ExecContext(ctx, `
+		UPDATE findings SET fix_status = ?, fix_reason = ?
+		WHERE id IN (SELECT value FROM json_each(?)) AND fix_status IS NULL`,
+		FixSkipped, reason, idList(findingIDs)); err != nil {
+		return fmt.Errorf("skip fixes: %w", err)
+	}
+	return nil
+}
+
+// MarkFixRejected records that the forge refused the comment that carried the
+// finding's proposal, which itself is kept. ErrNotFound for a missing finding.
+func MarkFixRejected(ctx context.Context, q Querier, findingID int64) error {
+	return execOne(ctx, q, fmt.Sprintf("mark fix of finding %d rejected", findingID),
+		`UPDATE findings SET fix_reason = ? WHERE id = ?`, FixReasonCommentRejected, findingID)
 }
 
 // muteSelect is the SELECT queryMutes scans; callers add WHERE/ORDER.

@@ -237,8 +237,8 @@ func TestCostStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := CostFigures{NanoUSD: 111, Calls: 4, UnpricedCalls: 1,
-		ByKind:         map[string]int64{CallProfile: 1, CallScan: 110, CallJudge: 0},
-		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 1, CallJudge: 0},
+		ByKind:         map[string]int64{CallProfile: 1, CallScan: 110, CallJudge: 0, CallFix: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 1, CallJudge: 0, CallFix: 0},
 		Days: []DayCost{{Day: "2026-12-14", NanoUSD: 1011, Calls: 4, UnpricedCalls: 1}, {Day: "2026-12-15"},
 			{Day: "2026-12-16", NanoUSD: 100, Calls: 1}},
 		CompletedScans: 1}
@@ -463,8 +463,8 @@ func TestStatsOfAnEmptyTeam(t *testing.T) {
 	prs, err := PRStats(ctx, db, "a", statsWindow, t0, nil)
 	check("prs", prs, PRFigures{}, err)
 	cost, err := CostStats(ctx, db, "a", statsWindow)
-	check("cost", cost, CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0},
-		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0}}, err)
+	check("cost", cost, CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0, CallFix: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0, CallFix: 0}}, err)
 	tokens, err := TokenStats(ctx, db, "a", statsWindow)
 	check("tokens", tokens, TokenFigures{}, err)
 	repos, err := RepoCosts(ctx, db, "a", statsWindow)

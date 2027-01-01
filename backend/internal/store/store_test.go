@@ -197,6 +197,92 @@ func TestMigrateStats(t *testing.T) {
 	}
 }
 
+// rawCalls are the columns of calls, then its rows by id, every value as the
+// driver reads it.
+func rawCalls(t *testing.T, db *sql.DB) (columns []string, out [][]any) {
+	t.Helper()
+	rows, err := db.Query(`SELECT * FROM calls ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if columns, err = rows.Columns(); err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		vals, into := make([]any, len(columns)), make([]any, len(columns))
+		for i := range vals {
+			into[i] = &vals[i]
+		}
+		if err := rows.Scan(into...); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, vals)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return columns, out
+}
+
+// A database at 0008 takes 0009, which rebuilds calls: every row keeps its id
+// and every column its value, the indexes are back, and a finding from before
+// has no fix.
+func TestMigrateFix(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	before := fstest.MapFS{}
+	files, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if filepath.Base(name) >= "0009" {
+			continue
+		}
+		body, err := migrationsFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[filepath.Base(name)] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	// Row 3 has another value in every column, so that two swapped ones show;
+	// row 9 has the defaults, and the ids a gap.
+	exec(t, db, `INSERT INTO calls VALUES (3, 'a', 'P', 'r', 4, '2026-12-14', 'judge', 'ok', 2, 'prof', 'model', 'depl',
+		'high', 'stop', 'cid', 'v1', 101, 102, 103, 104, 105, 106, 201, 202, 203, 204, 205, 206, 207, 208, 301, 302,
+		'["w"]', '2026-12-14T02:00:00Z')`)
+	exec(t, db, `INSERT INTO calls (id, team_slug, project_key, repo_slug, day, kind, outcome)
+		VALUES (9, 'b', 'Q', 's', '2026-12-15', 'profile', 'timed_out')`)
+	exec(t, db, `INSERT INTO findings (id, scan_id, team_slug, project_key, repo_slug, day, file, line, end_line, category,
+		       headline, explanation, attack, fingerprint, status)
+		VALUES (7, 4, 'a', 'P', 'r', '2026-12-14', 'a.go', 5, 5, 'xss', 'h', 'e', 'a', 'fp', 'critical')`)
+	columns, rows := rawCalls(t, db)
+
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate over 0008: %v", err)
+	}
+	gotColumns, gotRows := rawCalls(t, db)
+	if len(rows) != 2 || !slices.Equal(gotColumns, columns) || !reflect.DeepEqual(gotRows, rows) {
+		t.Errorf("calls after migrating = %v %v\nwant %v %v", gotColumns, gotRows, columns, rows)
+	}
+	var indexes int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'calls'
+		AND name IN ('calls_team_idx', 'calls_created_idx', 'calls_day_idx')`).Scan(&indexes); err != nil || indexes != 3 {
+		t.Errorf("indexes of calls = %d, %v; want 3", indexes, err)
+	}
+	got, err := ScanFindings(t.Context(), db, 4)
+	if err != nil || len(got) != 1 || got[0].ID != 7 || got[0].FixStatus != nil || got[0].FixReason != nil ||
+		got[0].FixLine != 0 || got[0].FixEndLine != 0 || got[0].FixReplacement != "" || got[0].FixHint != "" {
+		t.Errorf("findings after migrating = %+v, %v", got, err)
+	}
+}
+
 // findingRows are the findings as stored, by id, every column by its name.
 func findingRows(t *testing.T, db *sql.DB) map[int64]map[string]any {
 	t.Helper()
@@ -367,7 +453,7 @@ func TestSchemaConstraints(t *testing.T) {
 	mustFail("day not YYYY-MM-DD", `INSERT INTO days (team_slug, day) VALUES ('a', '14.12.2026')`)
 	mustFail("second row for a team and day", `INSERT INTO days (team_slug, day) VALUES ('a', '2026-12-14')`)
 
-	for _, kind := range []string{CallProfile, CallScan, CallJudge} {
+	for _, kind := range []string{CallProfile, CallScan, CallJudge, CallFix} {
 		mustExec(`INSERT INTO calls (team_slug, project_key, repo_slug, scan_id, day, kind, outcome)
 			VALUES ('a', 'P', 'r', 1, '2026-12-14', ?, 'ok')`, kind)
 	}
@@ -402,6 +488,10 @@ func TestSchemaConstraints(t *testing.T) {
 	mustExec(`UPDATE findings SET evidence_hashes = '["h1"]' WHERE id = 1`)
 	mustFail("evidence_hashes of a finding not an array",
 		`UPDATE findings SET evidence_hashes = 'h1' WHERE id = 1`)
+	for _, status := range []any{FixProposed, FixHintOnly, FixNone, FixFailed, FixSkipped, nil} {
+		mustExec(`UPDATE findings SET fix_status = ? WHERE id = 1`, status)
+	}
+	mustFail("unknown fix_status", `UPDATE findings SET fix_status = 'applied' WHERE id = 1`)
 
 	mustExec(`INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id,
 		comment_id, muted_by) VALUES ('a', 'P', 'r', 'a.go', '["h1","h2"]', 6, 1, 10, 'alice')`)

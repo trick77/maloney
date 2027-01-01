@@ -391,59 +391,6 @@ func TestRunEvals_refused(t *testing.T) {
 	i.refused(t, "no result could be stored in evals/ under the data directory: mkdir: not a directory")
 }
 
-// inGitHubMode is the instance with a repository list in place of its teams.
-func (i instance) inGitHubMode(t *testing.T) instance {
-	t.Helper()
-	repos := filepath.Join(t.TempDir(), "repos-leak.yaml")
-	if err := os.WriteFile(repos, []byte("repositories: [{repo: org-leak/repo-leak}]"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := maps.Clone(i.env)
-	delete(env, config.EnvTeamsConfig)
-	env[config.EnvReposConfig] = repos
-	env[config.EnvGitHubToken] = "github-token-leak"
-	env[config.EnvLLMAPIKey] = "instance-key-leak"
-	env[config.EnvLLMModel] = evalsModel
-	return instance{data: i.data, env: env}
-}
-
-// Without teams the instance's own model is asked, with the given key alone
-// (the gateway holds each call to it), and -team is refused.
-func TestRunEvals_githubMode(t *testing.T) {
-	const cases = "go-search-sqli"
-	run := func(i instance, args ...string) (int, string) {
-		var b strings.Builder
-		env := maps.Clone(i.env)
-		env[config.EnvMode] = string(config.ModeGitHub)
-		code := runEvals(t.Context(), append([]string{"-key-stdin", "-samples", "1", "-cases", cases}, args...),
-			strings.NewReader(givenKey), &b, &b, lookup(env), time.Now)
-		i.noLeak(t, "the output", strings.ReplaceAll(b.String(), evalsModel, ""))
-		return code, b.String()
-	}
-	i := newInstance(t, fakeGateway(t).Handler()).inGitHubMode(t)
-	if code, out := run(i); !strings.Contains(out, evalsModel) || len(i.files(t)) != 1 {
-		t.Errorf("code %d, want a stored result: %s", code, out)
-	}
-	for _, tc := range []struct {
-		name string
-		env  map[string]string
-		args []string
-		want string
-	}{
-		{"team", nil, []string{"-team", "slug-leak"}, "github mode has no teams"},
-		{"no list", map[string]string{config.EnvReposConfig: "/repos-leak/none.yaml"}, nil, "the repository list is missing or not valid;"},
-		{"no gateway", map[string]string{"LLMWIRE_LITELLM_MODELS": "other-leak"}, nil, "lack the model of BACKEND_LLM_MODEL"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			i := noCalls(t).inGitHubMode(t)
-			maps.Copy(i.env, tc.env)
-			if code, out := run(i, tc.args...); code != 2 || !strings.Contains(out, tc.want) {
-				t.Errorf("code %d, want 2 and %q: %s", code, tc.want, out)
-			}
-		})
-	}
-}
-
 // A configuration that does not load is told by its kind.
 func TestRunEvals_badConfig(t *testing.T) {
 	const env, file = "an environment variable of the instance is not valid;", "the teams file is missing or not valid;"

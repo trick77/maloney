@@ -27,7 +27,6 @@ import (
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/forge"
-	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/gitrepo/gittest"
 	"github.com/trick77/maloney/internal/status"
 	"github.com/trick77/maloney/internal/store"
@@ -56,7 +55,7 @@ func gatewayEnv(name string) (string, bool) {
 
 func team(slug, model string, projects ...config.ProjectScope) *config.Team {
 	return &config.Team{Slug: slug, Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
-		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: server, Token: "bot-token", Username: "bot"},
+		Forge:         config.Forge{BaseURL: server, Token: "bot-token", Username: "bot"},
 		WebhookSecret: "secret-" + slug, Model: model, APIKey: teamKey, ReasoningEffort: "high",
 		Language: config.EN}
 }
@@ -255,77 +254,8 @@ func TestModelFaultDisablesTeam(t *testing.T) {
 	}
 }
 
-// githubConfig is testConfig in github mode with one repository listed.
-func githubConfig(t *testing.T) *config.Config {
-	t.Helper()
-	tm := team(config.GitHubTeamSlug, "mimo-v2.6-pro", config.ProjectScope{Key: "acme", Repos: []string{"api"}})
-	tm.Forge = config.Forge{Kind: config.KindGitHub, BaseURL: "https://github.com", Token: "github-token"}
-	tm.WebhookSecret, tm.ScanOnly = "", true
-	cfg := testConfig(t, tm)
-	cfg.Mode, cfg.Disabled = config.ModeGitHub, nil
-	return cfg
-}
-
-// In github mode there is no other team to go on with: the model's fault
-// aborts the boot, naming the variables and no key.
-func TestModelFaultAbortsInGitHubMode(t *testing.T) {
-	var logs logBuf
-	cfg := githubConfig(t)
-	cfg.Teams[0].Model = "glm-5.3-flash"
-	a, err := New(t.Context(), cfg, testOptions(t, &logs))
-	if err == nil {
-		_ = a.Close()
-		t.Fatal("the app was built without a model")
-	}
-	for _, name := range []string{config.EnvLLMModel, config.EnvLLMAPIKey, "LLMWIRE_LITELLM_MODELS"} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("error = %v, want %s named", err, name)
-		}
-	}
-	if strings.Contains(err.Error()+logs.String(), teamKey) || strings.Contains(logs.String(), "team_disabled") {
-		t.Errorf("error = %v, log = %s; want no key and no disabled team", err, logs.String())
-	}
-}
-
-// In github mode the list alone says which repositories there are, and nothing
-// is installed on them: no onboarding and no webhook route, and claims a
-// bitbucket mode left behind do not abort the boot.
-func TestNoForgeRoutesInGitHubMode(t *testing.T) {
-	cfg := githubConfig(t)
-	a := newApp(t, cfg, &logBuf{})
-	if _, err := store.NewClaims(a.DB).AddClaims(t.Context(), "alpha", "https://github.com",
-		cfg.Teams[0].Projects, "team:alpha"); err != nil {
-		t.Fatal(err)
-	}
-	_ = a.Close()
-
-	h := newApp(t, cfg, &logBuf{}).Handler
-	for _, path := range []string{"/onboard/github", "/onboard/none", "/webhooks/github"} {
-		if got := call(h, http.MethodPost, path); got != http.StatusNotFound {
-			t.Errorf("POST %s = %d, want 404", path, got)
-		}
-	}
-}
-
-// In github mode the page is of the repositories alone: "/" is the Scans tab,
-// and nothing on it is a team's.
-func TestStatusPageInGitHubMode(t *testing.T) {
-	h := newApp(t, githubConfig(t), &logBuf{}).Handler
-	w := callWith(h, http.MethodGet, "/", tokenLogin(t, h))
-	_, body, _ := strings.Cut(w.Body.String(), "</style>") // its comments speak of teams
-	if w.Code != http.StatusOK || !strings.Contains(body, "<h1>All repositories</h1>") ||
-		!strings.Contains(body, `<a href="./" aria-current="page">Scans</a>`) {
-		t.Errorf("GET / = %d %s, want the Scans tab", w.Code, body)
-	}
-	for _, not := range []string{"team", ">" + config.GitHubTeamSlug + "<"} {
-		if strings.Contains(strings.ToLower(body), not) {
-			t.Errorf("GET / shows %q: %s", not, body)
-		}
-	}
-}
-
-// In bitbucket mode "/" is the overview, with a way to each team's tabs.
-func TestStatusPageInBitbucketMode(t *testing.T) {
+// "/" is the overview, with a way to each team's tabs.
+func TestStatusPageOverview(t *testing.T) {
 	h := newApp(t, testConfig(t, team("good", "mimo-v2.6-pro")), &logBuf{}).Handler
 	session := tokenLogin(t, h)
 	for path, want := range map[string]string{"/": `href="./?team=good"`, "/?team=good": "<h1>good</h1>"} {
@@ -760,7 +690,7 @@ func TestBlockDisabledTeamStillHolds(t *testing.T) {
 	cfg.PublicURL = "https://maloney.example.invalid"
 	cfg.Disabled["pay"] = "bitbucket.token_env: environment variable PAY_BB_TOKEN is not set"
 	cfg.Held = []*config.Team{{Slug: "pay", Projects: []config.ProjectScope{{Key: "PAY"}},
-		Forge: config.Forge{Kind: config.KindBitbucket, BaseURL: server}}}
+		Forge: config.Forge{BaseURL: server}}}
 	a := newApp(t, cfg, &logBuf{})
 	r := httptest.NewRequest(http.MethodPost, "/onboard/ops", strings.NewReader(`{"action":"onboard","projects":[{"key":"PAY"}]}`))
 	r.Header.Set("Authorization", "Bearer secret-ops")
@@ -794,56 +724,35 @@ func TestClientsKeepOnePerTeam(t *testing.T) {
 	}
 }
 
-func TestClientsByForgeKind(t *testing.T) {
-	c := newClients(slog.New(slog.DiscardHandler))
-	tm := team("red", "mimo-v2.6-pro")
-	for _, kind := range []string{config.KindGitHub, config.KindBitbucket, ""} {
-		tm.Forge.Kind = kind
-		client, err := c.get(tm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := client.(*github.Client); ok != (kind == config.KindGitHub) {
-			t.Errorf("kind %q: client %T", kind, client)
-		}
-	}
-	tm.Forge.Kind = "other"
-	if client, err := c.get(tm); err == nil || client != nil {
-		t.Errorf("unknown kind = %v, %v", client, err)
-	}
-}
-
-// A failed request of either forge's client, the caller's-token copy
-// included, reaches onFailure.
+// A failed request of a team's client, the caller's-token copy included,
+// reaches onFailure.
 func TestClientsReportFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	for _, kind := range []string{config.KindBitbucket, config.KindGitHub} {
-		var got []forge.Failure
-		c := newClients(slog.New(slog.DiscardHandler))
-		c.onFailure = func(_ context.Context, f forge.Failure) { got = append(got, f) }
-		tm := team("red", "mimo-v2.6-pro")
-		tm.Forge.Kind, tm.Forge.BaseURL = kind, srv.URL
-		client, err := c.get(tm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx := waittest.Context(t)
-		if _, err := client.RepoInfo(ctx, "PRJ", "a"); forge.Status(err) != http.StatusInternalServerError {
-			t.Fatalf("%s: RepoInfo = %v, want the 500", kind, err)
-		}
-		want := forge.Failure{Team: "red", Method: http.MethodGet, Status: http.StatusInternalServerError}
-		if len(got) != 1 || got[0] != want {
-			t.Errorf("%s: failures = %+v, want one %+v", kind, got, want)
-		}
-		if _, err := client.WithToken("admin").Hooks(ctx, "PRJ", "a"); err == nil {
-			t.Fatalf("%s: Hooks on the admin's token went through", kind)
-		}
-		if len(got) != 2 {
-			t.Errorf("%s: failures = %+v, want the admin's request too", kind, got)
-		}
+	var got []forge.Failure
+	c := newClients(slog.New(slog.DiscardHandler))
+	c.onFailure = func(_ context.Context, f forge.Failure) { got = append(got, f) }
+	tm := team("red", "mimo-v2.6-pro")
+	tm.Forge.BaseURL = srv.URL
+	client, err := c.get(tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := waittest.Context(t)
+	if _, err := client.RepoInfo(ctx, "PRJ", "a"); forge.Status(err) != http.StatusInternalServerError {
+		t.Fatalf("RepoInfo = %v, want the 500", err)
+	}
+	want := forge.Failure{Team: "red", Method: http.MethodGet, Status: http.StatusInternalServerError}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("failures = %+v, want one %+v", got, want)
+	}
+	if _, err := client.WithToken("admin").Hooks(ctx, "PRJ", "a"); err == nil {
+		t.Fatal("Hooks on the admin's token went through")
+	}
+	if len(got) != 2 {
+		t.Errorf("failures = %+v, want the admin's request too", got)
 	}
 }
 

@@ -3,14 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
-	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -83,7 +79,7 @@ func newE2EWith(t *testing.T, tune func(*config.Scan), projects ...config.Projec
 	t.Cleanup(appSrv.Close)
 
 	team := &config.Team{Slug: "e2e", Projects: projects, ExcludeRepos: config.DefaultExcludeRepos(),
-		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
+		Forge:         config.Forge{BaseURL: bb.URL, Token: fakes.BotToken, Username: fakes.BotUser},
 		WebhookSecret: e2eSecret, Model: "mimo-v2.6-pro", APIKey: e2eKey, ReasoningEffort: "high",
 		Language: config.DE, SecurityScan: true}
 	cfg := &config.Config{Addr: "127.0.0.1:0", DataDir: t.TempDir(), PublicURL: appSrv.URL, AdminToken: adminToken,
@@ -600,141 +596,6 @@ func TestIncrementalScan(t *testing.T) {
 	}
 	if !strings.Contains(e.logs.String(), "msg=repo_skipped") || !strings.Contains(e.logs.String(), "reason=unchanged") {
 		t.Errorf("the skip is not logged:\n%s", e.logs)
-	}
-}
-
-// The github mode over the fakes, configured as main is, from the environment
-// and a repos.yaml: a public and a private repository are scanned, the finding
-// is on the status page alone, and GitHub sees no writing request.
-func TestEndToEndGitHub(t *testing.T) {
-	ctx := t.Context()
-	bin := gittest.Bin(t)
-	seeds := fakes.DefaultSeeds()
-	for i := range seeds {
-		seeds[i].Public = seeds[i].Slug == fakes.SeedVulnerable
-	}
-	f, err := fakes.New(fakes.Options{Dir: t.TempDir(), GitBin: bin, Seeds: seeds, Log: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gh := httptest.NewServer(f.Handler())
-	t.Cleanup(gh.Close)
-
-	repos := filepath.Join(t.TempDir(), "repos.yaml")
-	if err := os.WriteFile(repos, []byte("repositories:\n  - repo: SHOP/shop-api\n  - repo: SHOP/shop-web\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{
-		config.EnvMode: "github", config.EnvReposConfig: repos, config.EnvDataDir: t.TempDir(), config.EnvAdminToken: adminToken,
-		config.EnvGitHubToken: fakes.BotToken, config.EnvLLMModel: "mimo-v2.6-pro", config.EnvLLMAPIKey: e2eKey,
-		config.EnvScanMaxCalls: "10", config.EnvScanMaxRepos: "10",
-		"LLMWIRE_LITELLM_BASE_URL": gh.URL + "/v1", "LLMWIRE_LITELLM_MODELS": "mimo-v2.6-pro",
-	}
-	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
-	cfg, err := config.Load(lookup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The mode is of github.com alone, so the environment names no server.
-	cfg.Teams[0].Forge.BaseURL = gh.URL
-	clock := &clockAt{t: time.Date(2026, 12, 14, 3, 0, 0, 0, time.UTC)}
-	logs := &logBuf{}
-	a := newAppWith(t, cfg, Options{Lookup: lookup, Now: clock.now, GitBin: bin, Log: slog.New(slog.NewTextHandler(logs, nil))})
-	served := a.Config.Teams[0]
-	last := func(repo string) *store.Scan {
-		t.Helper()
-		s, err := store.LastScan(ctx, a.DB, config.GitHubTeamSlug, fakes.SeedProject, repo)
-		if err != nil || s == nil {
-			t.Fatalf("last scan of %s = %v, %v\n%s", repo, s, err, logs)
-		}
-		return s
-	}
-
-	// Both listed repositories are scanned, the public one too.
-	if err := a.Runner.RunDay(ctx, served, "2026-12-14"); err != nil {
-		t.Fatal(err)
-	}
-	api1, web1 := last(fakes.SeedVulnerable), last(fakes.SeedClean)
-	if api1.Status != store.ScanCompleted || web1.Status != store.ScanCompleted {
-		t.Fatalf("day 1 = %+v and %+v, want both completed\n%s", api1, web1, logs)
-	}
-	crit, err := store.ScanFindings(ctx, a.DB, api1.ID, store.FindingCritical)
-	if err != nil || len(crit) != 1 {
-		t.Fatalf("critical findings = %+v, %v; want 1", crit, err)
-	}
-
-	// The Findings tab has all of it, and nobody sees it without a login.
-	page := statusPage(t, a, "/findings")
-	for _, want := range []string{crit[0].Headline, crit[0].Explanation, crit[0].Attack, crit[0].Evidence[0],
-		fmt.Sprintf("%s:%d", fakes.FlawFile, fakes.FlawLine),
-		fmt.Sprintf(`href="%s/%s/%s/blob/%s/%s#L%d"`, gh.URL, fakes.SeedProject, fakes.SeedVulnerable, api1.CommitID,
-			fakes.FlawFile, fakes.FlawLine)} {
-		if want == "" || !strings.Contains(html.UnescapeString(page), want) {
-			t.Errorf("the Findings tab lacks %q", want)
-		}
-	}
-	if w := callWith(a.Handler, http.MethodGet, "/findings"); strings.Contains(w.Body.String(), fakes.SeedVulnerable) {
-		t.Errorf("the Findings tab without a login = %d %s", w.Code, w.Body)
-	}
-	if scans := statusPage(t, a, "/"); !strings.Contains(scans, `<span class="bad">1 critical finding</span> is open.`) {
-		t.Error("the Scans tab does not count the finding")
-	}
-
-	// Day two, after a fix: the finding is resolved, no PR was there to merge,
-	// and the unchanged repository is not scanned again.
-	fix := []byte("package main\n\nfunc customers() {}\n")
-	if _, err := f.Commit(fakes.SeedProject, fakes.SeedVulnerable, fakes.FlawFile, fix); err != nil {
-		t.Fatal(err)
-	}
-	clock.set(time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC))
-	if err := a.Runner.RunDay(ctx, served, "2026-12-15"); err != nil {
-		t.Fatal(err)
-	}
-	if s := last(fakes.SeedVulnerable); s.ID == api1.ID || s.Status != store.ScanCompleted {
-		t.Errorf("shop-api day 2 = %+v, want a new completed scan\n%s", s, logs)
-	}
-	if s := last(fakes.SeedClean); s.ID != web1.ID {
-		t.Errorf("shop-web scanned again at an unchanged head: %+v", s)
-	}
-	if page := statusPage(t, a, "/findings"); !strings.Contains(page, "No finding matches these filters.") {
-		t.Error("the fixed finding is still open")
-	}
-	if page := statusPage(t, a, "/findings?state=resolved"); !strings.Contains(page, "Lines gone") {
-		t.Error("the fixed finding is not listed as resolved")
-	}
-
-	// Nothing takes a delivery or a claim.
-	for _, path := range []string{"/webhooks/github", "/onboard/github"} {
-		if got := call(a.Handler, http.MethodPost, path); got != http.StatusNotFound {
-			t.Errorf("POST %s = %d, want 404", path, got)
-		}
-	}
-
-	// GitHub was read, by API and git, and never written to.
-	var api, git int
-	for _, r := range f.Requests() {
-		switch {
-		case r.Writes():
-			t.Errorf("a writing request: %s", r)
-		case strings.HasPrefix(r.Path, "/api/v3/"):
-			api++
-		case strings.HasSuffix(r.Path, "/git-upload-pack"):
-			git++
-		}
-	}
-	if api == 0 || git == 0 {
-		t.Errorf("%d API requests and %d fetches recorded, want some of each", api, git)
-	}
-	for _, repo := range []string{fakes.SeedVulnerable, fakes.SeedClean} {
-		if prs := f.PRs(fakes.SeedProject, repo); len(prs) != 0 {
-			t.Errorf("%s has PRs: %+v", repo, prs)
-		}
-	}
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + fakes.BotToken))
-	for _, leak := range []string{e2eKey, fakes.BotToken, basic, adminToken} {
-		if strings.Contains(logs.String(), leak) {
-			t.Errorf("log carries %q", leak)
-		}
 	}
 }
 

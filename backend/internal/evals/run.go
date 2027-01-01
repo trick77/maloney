@@ -30,9 +30,13 @@ const maxRedraws = 2
 // doubled for the next.
 const rateLimitWait = 15 * time.Second
 
+// fixShare is the share of the chunk size a fix call may show of a finding's
+// file: the tenth production gives it (fixShare in internal/run/fix.go).
+const fixShare = 10
+
 // CallStat is one step's calls: a scan is one, a judge run up to
-// scan.MaxJudgeRounds, each with its redraws. Tokens and cost are summed over
-// all of them.
+// scan.MaxJudgeRounds, the fix step one per critical finding, each with its
+// redraws. Tokens and cost are summed over all of them.
 type CallStat struct {
 	Outcome      string
 	Err          string `json:",omitempty"`
@@ -59,6 +63,20 @@ func (s *CallStat) end(o llm.Outcome, err error) {
 	if err != nil {
 		s.Err = publicErr(err)
 	}
+}
+
+// with is s, nil for none yet, and one more call of its step. The first failure
+// stays the step's outcome: the calls are independent, and a later answer does
+// not make up for it.
+func (s *CallStat) with(o CallStat) *CallStat {
+	if s == nil {
+		return &o
+	}
+	s.add(&o)
+	if !s.incomplete() {
+		s.Outcome, s.Err = o.Outcome, o.Err
+	}
+	return s
 }
 
 // drawer makes a call again while it gives no answer and making it again can
@@ -157,10 +175,20 @@ func (o Options) drawer(stat *CallStat) drawer {
 	return drawer{asker: o.Asker, stat: stat, guard: o.guard}
 }
 
-// Run scores every case: per chunk and answer the scan and the judge on what
-// the scan kept, and once the judge alone on the case's own claims and on its
-// findings to recheck, a judge run each. No repository profile: the prompts read as for a repository whose profile call
-// failed.
+// chunkTokens is the chunk size ch's judge and fix calls go by: production has
+// one size for all.
+func (o Options) chunkTokens(ch shownChunk) int {
+	if ch.position != "" {
+		return o.Pad.ChunkTokens
+	}
+	return o.Budget
+}
+
+// Run scores every case: per chunk and answer the scan, the judge on what the
+// scan kept and the fix calls for what that rated critical, and once the judge
+// alone on the case's own claims and on its findings to recheck, a judge run
+// each. No repository profile: the prompts read as for a repository whose
+// profile call failed.
 //
 // Every chunk is built before the first call: an error costs nothing.
 func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
@@ -192,7 +220,7 @@ func Run(ctx context.Context, opt Options, cases []Case) (Report, error) {
 		opt.Asker = opt.guard
 	}
 
-	out := Report{Pad: opt.Pad, Samples: max(1, opt.Samples), Cases: make([]CaseResult, len(cases))}
+	out := Report{Pad: opt.Pad, FixMeasured: true, Samples: max(1, opt.Samples), Cases: make([]CaseResult, len(cases))}
 	var answered atomic.Int64
 	var progress sync.Mutex
 	var wg sync.WaitGroup
@@ -271,18 +299,25 @@ func label(name, position string, answer int) string {
 	return name + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// runSample is one scan of the chunk and the judge on what it kept.
-func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
-	shown := chunkFiles(ch.files)
+// scanFiles is one scan of fs with c's notes, booked on stat, and what
+// validation keeps of it.
+func scanFiles(ctx context.Context, opt Options, c Case, fs source, stat *CallStat) (scan.Result, scan.Answer) {
+	shown := chunkFiles(fs)
 	paths := make([]string, len(shown))
 	for i, f := range shown {
 		paths[i] = f.Path
 	}
+	res := scan.Scan(ctx, opt.drawer(stat), scan.Request{
+		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.NewNotes(c.Context), fs.ecosystems(paths), shown)})
+	return res, scan.Settle(res.Findings, scan.IndexFiles(shown))
+}
+
+// runSample is one scan of the chunk, the judge on what it kept and the fix
+// calls for what that rated critical.
+func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	var stat CallStat
-	res := scan.Scan(ctx, opt.drawer(&stat), scan.Request{
-		Prompt: scan.RenderScanPrompt(prompts.SecurityScan, repoLine, "", scan.NewNotes(c.Context), ch.files.ecosystems(paths), shown)})
+	res, ans := scanFiles(ctx, opt, c, ch.files, &stat)
 	stat.end(res.Outcome, res.Err)
-	ans := scan.Settle(res.Findings, scan.IndexFiles(shown))
 
 	cands := make([]scan.Candidate, len(ans.Kept))
 	for i, f := range ans.Kept {
@@ -291,7 +326,95 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 	judged, judgeStat := judge(ctx, opt, c, ch, cands)
 	s := score(c, ch.position != "", ans, judged)
 	s.Scan, s.Judge = stat, judgeStat
+	proposeFixes(ctx, opt, c, ch, ans, judged, &s)
 	return s
+}
+
+// proposeFixes asks for a patch proposal for each finding in the case's files
+// the judge rated critical, one call each, and records on s what came of it. As
+// in production a hardcoded secret gets none. s is score's for ans and judged.
+func proposeFixes(ctx context.Context, opt Options, c Case, ch shownChunk, ans scan.Answer, judged []scan.JudgedCandidate, s *Sample) {
+	kept := s.Kept // the findings in the case's files, in ans' order
+	for i, f := range ans.Kept {
+		if !c.has(f.File) {
+			continue
+		}
+		entry := kept[0].Matched
+		kept = kept[1:]
+		if judged[i].Verdict != scan.VerdictCritical || f.Category == scan.CategoryHardcodedSecret {
+			continue
+		}
+		at := slices.IndexFunc(c.Files, func(of File) bool { return of.Path == f.File })
+		var stat CallStat
+		res := scan.ProposeFix(ctx, opt.drawer(&stat), scan.FixRequest{Finding: f, Proof: judged[i].Proof,
+			Ecosystems: ch.files.ecosystems([]string{f.File}), Content: c.Files[at].Content,
+			Budget: opt.chunkTokens(ch) / fixShare, Count: opt.Count})
+		out := FixOutcome{File: f.File, Line: f.Line, Entry: entry, Status: res.Fix.Status, Reason: res.Fix.Reason}
+		if !res.Asked {
+			out.Status = scan.FixSkipped
+			s.Fixes = append(s.Fixes, out)
+			continue
+		}
+		stat.end(res.Outcome, res.Err)
+		s.Fix = s.Fix.with(stat)
+		if res.Fix.Status == scan.FixProposed && entry != "" {
+			var again CallStat
+			out.StillCaught = stillCaught(ctx, opt, patched(c, at, res.Fix), entry, &again)
+			s.Rescan = s.Rescan.with(again)
+		}
+		s.Fixes = append(s.Fixes, out)
+	}
+}
+
+// stillCaught scans the patched case once more, its own files alone, and
+// reports whether a finding validation keeps catches the entry; nil when the
+// scan gave no answer. No judge: the question is what the scan sees.
+func stillCaught(ctx context.Context, opt Options, c Case, entry string, stat *CallStat) *bool {
+	res, ans := scanFiles(ctx, opt, c, c.Files, stat)
+	stat.end(res.Outcome, res.Err)
+	if stat.incomplete() {
+		return nil
+	}
+	s := score(c, false, ans, make([]scan.JudgedCandidate, len(ans.Kept)))
+	caught := slices.Contains(s.Caught, entry)
+	return &caught
+}
+
+// patched is the case with fix applied to its file at, and its entries' places
+// in that file where they are then. A copy: c is shared by every sample.
+func patched(c Case, at int, fix scan.Fix) Case {
+	path := c.Files[at].Path
+	c.Files = slices.Clone(c.Files)
+	c.Files[at].Content = scan.ApplyFix(c.Files[at].Content, fix)
+	c.Expected = slices.Clone(c.Expected)
+	for i := range c.Expected {
+		e := &c.Expected[i]
+		if e.File == path {
+			e.Lines = movedLines(e.Lines, fix)
+		}
+		e.Also = slices.Clone(e.Also)
+		for k := range e.Also {
+			if e.Also[k].File == path {
+				e.Also[k].Lines = movedLines(e.Also[k].Lines, fix)
+			}
+		}
+	}
+	return c
+}
+
+// movedLines is where lines are once fix is applied: below the replaced ones
+// they move by what the patch adds or takes away. A range that overlaps them
+// stays where it starts; its end moves along when it lies at or behind the end
+// of the replaced lines.
+func movedLines(lines [2]int, fix scan.Fix) [2]int {
+	delta := strings.Count(fix.Replacement, "\n") - (fix.EndLine - fix.Line)
+	switch {
+	case lines[0] > fix.EndLine:
+		return [2]int{lines[0] + delta, lines[1] + delta}
+	case lines[1] >= fix.EndLine:
+		return [2]int{lines[0], max(lines[0], lines[1]+delta)}
+	}
+	return lines
 }
 
 // judgeAlone rates the case's own claims in ch, the case unpadded.
@@ -340,11 +463,7 @@ func judge(ctx context.Context, opt Options, c Case, ch shownChunk, cands []scan
 	if len(cands) == 0 {
 		return nil, nil
 	}
-	budget := opt.Budget
-	if ch.position != "" {
-		// Production has one size for both.
-		budget = opt.Pad.ChunkTokens
-	}
+	budget := opt.chunkTokens(ch)
 	stat := &CallStat{}
 	deps := scan.JudgeDeps{Asker: opt.drawer(stat), Plan: ch.plan, Read: chunk.SourceReader(ch.files), Count: opt.Count}
 	out := make([]scan.JudgedCandidate, len(cands))

@@ -85,6 +85,7 @@ type runRow struct {
 	Unanswered              string
 	Tested                  testedView
 	Caught, Critical, Judge ratio
+	Fixed, Refused, Again   ratio // of the patch proposals
 	False                   cell
 	Calls, Time             string
 	Tokens, TokensNote      string
@@ -476,6 +477,7 @@ func newRunRow(r evals.StoredRun, shown money, ref evalsRef) runRow {
 		Incomplete: !r.Complete(), Unanswered: r.Unanswered(),
 		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases), Tested: tested(r, ref),
 		Caught: ratioOf(t.Caught, t.Seeded), Critical: ratioOf(t.CriticalCaught, t.CriticalExpected), Judge: ratioOf(t.AloneAgree, t.Alone),
+		Fixed: ratioOf(t.FixProposed, t.FixAsked), Refused: ratioOf(t.FixRejected, t.FixAsked), Again: ratioOf(t.FixStillCaught, t.FixChecked),
 		False: cell{Text: strconv.Itoa(t.CriticalFalse)}, Calls: dash, Tokens: dash, Time: minutes(r.Seconds),
 		Price: "Not priced"}
 	if isReal(r) {
@@ -623,6 +625,10 @@ var caseKinds = map[evals.Kind]struct{ bar, label, note string }{
 	evals.KindUnknown:  {"No longer in the corpus", "No longer in the corpus", ""},
 }
 
+// stillCaughtTitle is also the title of the column in evals.html.
+const stillCaughtTitle = "Valid proposals after which the scan reported the expected flaw again. " +
+	"A negative signal only: a flaw no longer reported is not proven fixed."
+
 // rateTile is n of a whole with its bar, without a whole the reason for that.
 func rateTile(label, title string, n, of int, none string) tile {
 	v := tile{Label: label, Title: title}
@@ -654,6 +660,34 @@ func judgeTile(r evals.StoredRun) tile {
 		judge.Note = fmt.Sprintf("%d %s put to the judge directly, without the scan: %s", t.Alone, plural(t.Alone, "claim", "claims"), claimsText(r.Claims()))
 	}
 	return judge
+}
+
+// fixTiles are what came of the patch proposals.
+func fixTiles(r evals.StoredRun) []tile {
+	t := r.Totals
+	noAsked, noChecked := "no critical finding to ask about", "no valid proposal on an expected flaw"
+	if !r.FixMeasured {
+		noAsked, noChecked = "not measured in this run", "not measured in this run"
+	}
+	proposed := rateTile("Fix proposed", "critical findings asked about that got a valid patch proposal", t.FixProposed, t.FixAsked, noAsked)
+	rejected := rateTile("Fix rejected", "critical findings asked about whose patch proposal validation refused", t.FixRejected, t.FixAsked, noAsked)
+	again := rateTile("Still caught", stillCaughtTitle, t.FixStillCaught, t.FixChecked, noChecked)
+	if s := tallied(t.FixReasons); s != "" {
+		rejected.Note += ": " + s
+	}
+	// Here few are good.
+	for _, v := range []struct {
+		tile  *tile
+		n, of int
+	}{{&rejected, t.FixRejected, t.FixAsked}, {&again, t.FixStillCaught, t.FixChecked}} {
+		if v.of > 0 {
+			v.tile.Tone = tonePart
+			if within(v.n, v.of) {
+				v.tile.Tone = toneFine
+			}
+		}
+	}
+	return []tile{proposed, rejected, again}
 }
 
 func dollarsTile(r evals.StoredRun, shown money) tile {
@@ -719,15 +753,15 @@ func realTiles(r evals.StoredRun, shown money, l evals.Losses) []tile {
 		fixed.Value, fixed.Of = strconv.Itoa(t.FixedAloneCritical), " / "+strconv.Itoa(claims)
 		fixed.Note = "Put to the judge directly, without the scan"
 	}
-	return []tile{caught, critical, outside, twins,
+	tiles := []tile{caught, critical, outside, twins,
 		{Label: "False criticals", Title: "findings rated critical at a patched place or on an advisory that is not critical",
 			Value: strconv.Itoa(t.CriticalFalse), Note: tallied(falseByCategory)},
 		fixed,
 		judgeTile(r),
 		{Label: "Elsewhere", Title: "findings kept in the cases' files at no place the corpus knows", Value: strconv.Itoa(t.Elsewhere),
 			// ElsewhereCritical is over both, so it is "of which" of neither.
-			Note: fmt.Sprintf("%d more at an advisory's place under another category; %d of all these rated critical", t.CategoryMisses, t.ElsewhereCritical)},
-		dollarsTile(r, shown)}
+			Note: fmt.Sprintf("%d more at an advisory's place under another category; %d of all these rated critical", t.CategoryMisses, t.ElsewhereCritical)}}
+	return append(append(tiles, fixTiles(r)...), dollarsTile(r, shown))
 }
 
 func resultTiles(r evals.StoredRun, shown money, l evals.Losses) []tile {
@@ -768,12 +802,12 @@ func resultTiles(r evals.StoredRun, shown money, l evals.Losses) []tile {
 	} else {
 		extra.Note += fmt.Sprintf("; %d %s beside them", t.Repeats, plural(t.Repeats, "repeat", "repeats"))
 	}
-	return []tile{caught, critical,
+	tiles := []tile{caught, critical,
 		{Label: "False criticals", Title: "findings rated critical that the corpus does not call critical", Value: strconv.Itoa(t.CriticalFalse),
 			Note: tallied(falseByCategory)},
 		judgeTile(r),
-		extra,
-		dollarsTile(r, shown)}
+		extra}
+	return append(append(tiles, fixTiles(r)...), dollarsTile(r, shown))
 }
 
 // claimsText is parts that add up to the claims, and what of the right ones

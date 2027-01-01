@@ -35,7 +35,8 @@ func TestEstimateCalls(t *testing.T) {
 		t.Errorf("%d calls with a twin, want 18", got)
 	}
 
-	// A run whose model finds what is seeded and nothing else, asking once.
+	// A run whose model finds what is seeded and nothing else, asking once. The
+	// fix calls and the scans after them come on top.
 	cases := corpus(t)
 	asked := &recorder{Asker: fakeAsker{cases: cases}}
 	opt := options(asked)
@@ -122,8 +123,8 @@ func TestRun_limits(t *testing.T) {
 			if !errors.As(err, &stopped) || r.Totals.Cases != 0 {
 				t.Fatalf("a stopped run is %+v, %v", r.Totals, err)
 			}
-			if len(asked.prompts) != tc.calls || stopped.Calls != tc.calls || stopped.Answers == 0 || stopped.Answers >= stopped.Of || stopped.Of != all {
-				t.Errorf("%d calls made, want %d; %+v", len(asked.prompts), tc.calls, stopped)
+			if asked.calls() != tc.calls || stopped.Calls != tc.calls || stopped.Answers == 0 || stopped.Answers >= stopped.Of || stopped.Of != all {
+				t.Errorf("%d calls made, want %d; %+v", asked.calls(), tc.calls, stopped)
 			}
 			if !strings.Contains(err.Error(), tc.why) {
 				t.Errorf("%q does not say %q", err, tc.why)
@@ -139,8 +140,8 @@ func TestRun_limitsInParallel(t *testing.T) {
 	asked := &recorder{Asker: fakeAsker{cases: cases}}
 	opt := options(asked)
 	opt.Parallel, opt.Limits = 8, &Limits{Calls: 11}
-	if _, err := Run(t.Context(), opt, cases); err == nil || len(asked.prompts) > 11 {
-		t.Errorf("%d calls, %v", len(asked.prompts), err)
+	if _, err := Run(t.Context(), opt, cases); err == nil || asked.calls() > 11 {
+		t.Errorf("%d calls, %v", asked.calls(), err)
 	}
 }
 
@@ -183,7 +184,10 @@ func (e *endsAt) Ask(ctx context.Context, system, user string, schema llm.Schema
 // A ctx that ends cuts a run short only when something is still to be asked.
 func TestRun_ctxEnds(t *testing.T) {
 	t.Parallel()
-	// One call at a time: a scan, its judge, the judge alone.
+	// One call at a time: a scan, its judge, the fix of its one critical finding,
+	// the judge alone.
+	distinct := toy()
+	distinct.Expected[0].Headline, distinct.Expected[1].Headline = "crit", "minor"
 	control := toy()
 	control.Expected = nil // its scan is its only call
 	for _, tc := range []struct {
@@ -194,10 +198,12 @@ func TestRun_ctxEnds(t *testing.T) {
 		outcome llm.Outcome
 		kept    bool
 	}{
-		{"after the last answer", toy(), 1, 3, llm.OutcomeOK, true},
-		{"after a last call no redraw would change", toy(), 1, 3, llm.OutcomeTooLarge, true},
-		{"before the last call's redraw", toy(), 1, 3, llm.OutcomeRateLimited, false},
-		{"before the last call", toy(), 1, 2, llm.OutcomeOK, false},
+		{"after the last answer", distinct, 1, 4, llm.OutcomeOK, true},
+		{"after a last call no redraw would change", distinct, 1, 4, llm.OutcomeTooLarge, true},
+		{"before the last call's redraw", distinct, 1, 4, llm.OutcomeRateLimited, false},
+		{"before the last call", distinct, 1, 3, llm.OutcomeOK, false},
+		{"before a fix call", distinct, 1, 2, llm.OutcomeOK, false},
+		{"before a fix call's redraw", distinct, 1, 3, llm.OutcomeTimedOut, false},
 		{"before a scan's judge", toy(), 1, 1, llm.OutcomeOK, false},
 		{"before the last scan", control, 2, 1, llm.OutcomeOK, false},
 	} {

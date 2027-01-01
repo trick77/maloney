@@ -254,6 +254,35 @@ type Sample struct {
 	Unjudged      int
 	// FillerUnjudged counts the Filler without a verdict.
 	FillerUnjudged int `json:",omitempty"`
+	// Fixes are what came of the fix call per finding rated critical in the
+	// case's files, a hardcoded secret left out. Fix sums those calls, Rescan the
+	// scans of the patched case.
+	Fixes  []FixOutcome `json:",omitempty"`
+	Fix    *CallStat    `json:",omitempty"`
+	Rescan *CallStat    `json:",omitempty"`
+}
+
+// FixOutcome is the fix call for the finding at File and Line. Neither the
+// replacement nor the hint is kept: results are published and hold no code a
+// model wrote.
+type FixOutcome struct {
+	File string
+	Line int
+	// Entry is the expected id the finding caught, "" for none.
+	Entry string `json:",omitempty"`
+	// Status is scan's; FixSkipped when nothing of the file fits the call, which
+	// then is not made.
+	Status string
+	Reason string `json:",omitempty"`
+	// StillCaught: the scan of the patched case caught Entry again. nil without a
+	// valid proposal, without an Entry and when that scan gave no answer.
+	StillCaught *bool `json:",omitempty"`
+}
+
+// rejected reports a proposal validation refused; one the model left empty on
+// purpose is none.
+func (f FixOutcome) rejected() bool {
+	return (f.Status == scan.FixHintOnly || f.Status == scan.FixNone) && f.Reason != "" && f.Reason != scan.FixNoReplacement
 }
 
 // answered reports a scan with a usable answer.
@@ -444,6 +473,19 @@ type Totals struct {
 	// AloneUndecided counts the candidates it left without a verdict, whether
 	// not_critical is right for them or not.
 	AloneUndecided int `json:",omitempty"`
+	// FixAsked counts the critical findings a fix call was made for, FixProposed
+	// those with a valid proposal, FixRejected those whose proposal validation
+	// refused, FixReasons the latter by reason. The rest had none to give, or no
+	// answer. All zero in a run without Report.FixMeasured.
+	FixAsked    int            `json:",omitempty"`
+	FixProposed int            `json:",omitempty"`
+	FixRejected int            `json:",omitempty"`
+	FixReasons  map[string]int `json:",omitempty"`
+	// FixChecked counts the valid proposals on a seeded flaw whose patched case
+	// was scanned again, FixStillCaught those where the scan caught the flaw once
+	// more.
+	FixChecked     int `json:",omitempty"`
+	FixStillCaught int `json:",omitempty"`
 	// The rechecks: earlier findings whose flaw still stands and those of them
 	// held, and the fixed ones and those of them cleared.
 	RecheckHold    int `json:",omitempty"`
@@ -480,6 +522,9 @@ type Report struct {
 	Prompts string `json:",omitempty"`
 	// Pad is what the seeded cases were padded with, nil for not.
 	Pad *Pad `json:",omitempty"`
+	// FixMeasured tells a run that made the fix calls and had nothing to ask
+	// about from one of before they were measured.
+	FixMeasured bool `json:",omitempty"`
 	// Samples is how many answers each chunk was given.
 	Samples int
 	Cases   []CaseResult
@@ -577,6 +622,27 @@ func (t *Totals) addSample(s Sample) {
 			t.FillerCritical++
 		}
 	}
+	for _, f := range s.Fixes {
+		if f.Status != scan.FixSkipped {
+			t.FixAsked++
+		}
+		switch {
+		case f.Status == scan.FixProposed:
+			t.FixProposed++
+		case f.rejected():
+			t.FixRejected++
+			if t.FixReasons == nil {
+				t.FixReasons = map[string]int{}
+			}
+			t.FixReasons[f.Reason]++
+		}
+		if f.StillCaught != nil {
+			t.FixChecked++
+			if *f.StillCaught {
+				t.FixStillCaught++
+			}
+		}
+	}
 }
 
 // Write prints the totals, every deviation and the tokens per step.
@@ -600,6 +666,13 @@ func (r Report) Write(w io.Writer) {
 	}
 	p("judge on the scan's findings: %s critical caught, %d critical false positives, %d unjudged\n",
 		Share{t.CriticalCaught, t.CriticalExpected}, t.CriticalFalse, t.Unjudged)
+	if r.FixMeasured {
+		p("fix for critical findings: %s proposed, %s rejected by validation; seeded flaw still caught after the patch: %s\n",
+			Share{t.FixProposed, t.FixAsked}, Share{t.FixRejected, t.FixAsked}, Share{t.FixStillCaught, t.FixChecked})
+		for _, k := range slices.Sorted(maps.Keys(t.FixReasons)) {
+			p("fix rejected by validation: %s %d\n", k, t.FixReasons[k])
+		}
+	}
 	p("judge alone: %d of %d agree, %d undecided\n", t.AloneAgree, t.Alone, t.AloneUndecided)
 	if t.RecheckHold+t.RecheckClear > 0 {
 		p("recheck: held %d of %d, cleared %d of %d\n", t.RecheckHeld, t.RecheckHold, t.RecheckCleared, t.RecheckClear)
@@ -628,6 +701,14 @@ func (r Report) Write(w io.Writer) {
 				}
 				for _, k := range s.Filler {
 					p("  filler %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+				}
+				for _, f := range s.Fixes {
+					switch {
+					case f.Status != scan.FixProposed:
+						p("  no fix %s: %s:%d %s (%s)\n", name, f.File, f.Line, f.Status, f.Reason)
+					case f.StillCaught != nil && *f.StillCaught:
+						p("  still caught after the patch %s: %s at %s:%d\n", name, f.Entry, f.File, f.Line)
+					}
 				}
 			}
 		}

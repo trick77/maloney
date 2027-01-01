@@ -27,6 +27,11 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
 - Bitbucket-specific code only in `internal/bitbucket`, `config`, `app`; everything else speaks `internal/forge` and
   takes formats and wording from `config`.
 - No secret in logs, the DB, `/readyz` or the status page.
+- Fix proposal = own call + own prompt (`security_fix.txt`, `FixSystemMessage`), never a field of scan or judge: those
+  prompts stay comparable across eval rows. Text only, in the comment and on the status page; never a commit on the
+  report branch, never the `suggestion` fence: Bitbucket anchors suggestions on diff lines only, the report PR changes
+  only the marker file (owner's decision).
+- `hardcoded_secret`: no fix call. A model that read the secret writes no code that is shown.
 - Login = `BACKEND_ADMIN_TOKEN` (required) + optional OIDC, token only while the provider is down. Stateless signed
   cookie (kit's `kit/auth`), no session table, so no revocation; the token derives its key: rotating it logs everyone
   out. Only the status tabs sit behind it; onboarding and webhook keep their own secrets.

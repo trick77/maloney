@@ -58,9 +58,17 @@ func isMutePhrase(s string) bool {
 	return strings.EqualFold(s, MutePhraseDE) || strings.EqualFold(s, MutePhraseEN)
 }
 
+// RotateSecretEN is what a hardcoded secret asks for instead of a patch, in
+// the English comment and on the status page.
+const RotateSecretEN = "Treat this credential as compromised: rotate it, then remove it from the code and the git history."
+
 // texts is one language's fixed wording of the PR and its comments.
 type texts struct {
 	title, category, file, line, lines, view, attack, evidence, proof, masked, mute string
+	// The patch proposal: its label over one line or several, the label of a
+	// hint alone, what closes either, and what stands for both when the
+	// finding is a secret.
+	fixLine, fixLines, fixHint, fixNote, rotate string
 	// The PR description: intro, the capped paragraph for a report over the
 	// comment cap, the cut paragraph for a scan cut at the chunk limit, then
 	// how to mute and what the PR changes.
@@ -85,6 +93,11 @@ func textsOf(lang config.Lang) texts {
 			masked:   "Lines that may hold a secret are masked.",
 			mute: "False positive? Reply to this comment with exactly `%s` to mute the finding. " +
 				"A reason may follow after a colon.",
+			fixLine:  "Suggested change, replaces line %d at commit %s:",
+			fixLines: "Suggested change, replaces lines %d–%d at commit %s:",
+			fixHint:  "How to fix",
+			fixNote:  "Proposed by a model, not tested: review before you apply it.",
+			rotate:   RotateSecretEN,
 			intro: "maloney's daily security scan found %d critical %s in this repository " +
 				"(scanned commit `%s`). Each finding is a comment on this pull request.",
 			capped: "This pull request holds %d of these %d findings. The rest follows in a further pull request " +
@@ -116,6 +129,12 @@ func textsOf(lang config.Lang) texts {
 		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
 		mute: "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet. " +
 			"Nach einem Doppelpunkt kann eine Begründung folgen.",
+		fixLine:  "Vorgeschlagene Änderung, ersetzt Zeile %d im Commit %s:",
+		fixLines: "Vorgeschlagene Änderung, ersetzt Zeilen %d–%d im Commit %s:",
+		fixHint:  "Hinweis zur Behebung",
+		fixNote:  "Vorschlag eines Modells, nicht getestet: vor dem Übernehmen prüfen.",
+		rotate: "Dieses Credential gilt als kompromittiert: rotieren, dann aus dem Code und der Git-History " +
+			"entfernen.",
 		intro: "Der tägliche Security-Scan von maloney hat in diesem Repository %d %s ergeben " +
 			"(gescannter Commit `%s`). Jeder Befund ist ein Kommentar in diesem Pull Request.",
 		capped: "Dieser Pull Request enthält %d dieser %d Befunde. Der Rest folgt in einem weiteren Pull Request, " +
@@ -213,8 +232,14 @@ func markerContent(lang config.Lang, date string) []byte {
 //   - the category and the file are code spans;
 //   - evidence and proof lines are a fenced block whose fence is longer than
 //     any backtick run inside, so no line can close it; lines that may hold a
-//     secret are masked first (maskLine).
-func renderComment(lang config.Lang, f store.Finding, link, commit string) string {
+//     secret are masked first (maskLine);
+//   - a proposed replacement is fenced the same way and never as a
+//     "suggestion", which a forge would offer to apply with a click. It is not
+//     masked: one that looks like a secret is never stored. Its hint goes
+//     through prose.
+//
+// withFix false leaves the proposal and its hint out.
+func renderComment(lang config.Lang, f store.Finding, link, commit string, withFix bool) string {
 	tx := textsOf(lang)
 	var b strings.Builder
 	b.WriteString("**" + prose(strings.Join(strings.Fields(f.Headline), " ")) + "**\n\n")
@@ -234,6 +259,10 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 		b.WriteString(tx.attack + ": " + s + "\n\n")
 	}
 
+	fenced := func(label, body string) {
+		fence := strings.Repeat("`", max(3, longestRun(body, '`')+1))
+		b.WriteString(label + "\n\n" + fence + "\n" + body + "\n" + fence + "\n\n")
+	}
 	masked := false
 	block := func(label string, lines []string) {
 		out, hid := QuotedLines(lines, f.HasSecret)
@@ -241,9 +270,7 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 			return
 		}
 		masked = masked || hid
-		body := strings.Join(out, "\n")
-		fence := strings.Repeat("`", max(3, longestRun(body, '`')+1))
-		b.WriteString(label + "\n\n" + fence + "\n" + body + "\n" + fence + "\n\n")
+		fenced(label, strings.Join(out, "\n"))
 	}
 	block(tx.evidence, f.Evidence)
 	// A critical verdict's reason is always "critical"; its proof is what
@@ -252,8 +279,61 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string) strin
 	if masked {
 		b.WriteString(tx.masked + "\n\n")
 	}
+	switch fix := FixOf(f); {
+	case fix.Kind == FixRotate:
+		b.WriteString(tx.rotate + "\n\n")
+	case !withFix:
+	case fix.Kind == store.FixProposed:
+		label := fmt.Sprintf(tx.fixLine, fix.Line, shortSHA(commit))
+		if fix.EndLine > fix.Line {
+			label = fmt.Sprintf(tx.fixLines, fix.Line, fix.EndLine, shortSHA(commit))
+		}
+		fenced(label, fix.Code)
+		if fix.Hint != "" {
+			b.WriteString(prose(fix.Hint) + "\n\n")
+		}
+		b.WriteString(tx.fixNote + "\n\n")
+	case fix.Kind == store.FixHintOnly:
+		b.WriteString(tx.fixHint + ": " + prose(fix.Hint) + "\n\n" + tx.fixNote + "\n\n")
+	}
 	b.WriteString(fmt.Sprintf(tx.mute, MutePhrase(lang)) + "\n")
 	return b.String()
+}
+
+// FixRotate is the Fix.Kind of a hardcoded secret: no patch revokes one.
+const FixRotate = "rotate"
+
+// Fix is what a reader is shown on how to fix a finding. Its texts are
+// cleaned (scan.Clean), not escaped.
+type Fix struct {
+	// Kind is FixRotate, store.FixProposed, store.FixHintOnly, or "" when there
+	// is nothing to show.
+	Kind string
+	// Code replaces the lines Line to EndLine; store.FixProposed only.
+	Code          string
+	Line, EndLine int
+	// Hint may be "" beside Code.
+	Hint string
+}
+
+// FixOf decides it for the comment and the status page alike.
+func FixOf(f store.Finding) Fix {
+	if f.Category == scan.CategoryHardcodedSecret {
+		return Fix{Kind: FixRotate}
+	}
+	if f.FixStatus == nil {
+		return Fix{}
+	}
+	hint := strings.TrimSpace(scan.Clean(f.FixHint))
+	switch *f.FixStatus {
+	case store.FixProposed:
+		return Fix{Kind: store.FixProposed, Code: scan.Clean(f.FixReplacement), Line: f.FixLine, EndLine: f.FixEndLine, Hint: hint}
+	case store.FixHintOnly:
+		if hint != "" {
+			return Fix{Kind: store.FixHintOnly, Hint: hint}
+		}
+	}
+	return Fix{}
 }
 
 // QuotedLines are a finding's evidence or proof lines as they may be shown to

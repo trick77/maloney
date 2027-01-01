@@ -59,7 +59,11 @@
 {{end}}{{with .Proof}}          <p class="cap">The judge's proof</p>
           <pre>{{.}}</pre>
 {{end}}{{if .Masked}}          <p class="thin">Lines that may hold a secret are masked.</p>
-{{end}}        </div>
+{{end}}{{with .Fix}}{{with .Caption}}          <p class="cap">{{.}}</p>
+{{end}}{{with .Code}}          <pre>{{.}}</pre>
+{{end}}{{with .Text}}          <p>{{.}}</p>
+{{end}}{{range .Notes}}          <p class="thin">{{.}}</p>
+{{end}}{{end}}        </div>
       </details></td>
       <td data-label="Verdict"><div>{{template "pill" .Verdict}}{{with .Reason}}<span class="l2">{{.}}</span>{{end}}<span class="l2 code">{{.Category}}</span></div></td>
       <td data-label="File"><div><span class="code">{{.Project}}/</span><span class="name">{{.Repo}}</span><span class="l2">{{if .URL}}<a href="{{.URL}}" class="code" rel="noopener noreferrer" title="At commit {{.Commit}}">{{.Place}}</a>{{else}}<span class="code">{{.Place}}</span>{{end}}</span></div></td>

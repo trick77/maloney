@@ -523,7 +523,9 @@ func (r *run) reviewers(ctx context.Context, from, to string) []string {
 // the forge refuses every time cannot keep the PR empty. The failed finding
 // stays unreported, for a later call to retry when a slot is free, until
 // the forge refused it store.MaxCommentFailures times (countRefusal): then
-// it is given up and no longer posted.
+// it is given up and no longer posted. A refused comment that carries a patch
+// proposal is posted once more without it, as the proposal may be what the
+// forge refused; only the second answer counts.
 func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) error {
 	slots := r.max - commentCount(held)
 	var failed []error
@@ -552,8 +554,15 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 			return err
 		}
 		link := r.fg.BrowseURL(f.Project, f.Repo, f.File, commit, f.Line)
-		text := renderComment(r.team.Language, f, link, commit)
+		text := renderComment(r.team.Language, f, link, commit, true)
 		id, _, err := r.fg.PostPRComment(ctx, f.Project, f.Repo, *p.PRID, text)
+		fixRejected := false
+		if refusedRequest(err) {
+			if plain := renderComment(r.team.Language, f, link, commit, false); plain != text {
+				id, _, err = r.fg.PostPRComment(ctx, f.Project, f.Repo, *p.PRID, plain)
+				fixRejected = err == nil
+			}
+		}
 		if err != nil {
 			r.log.WarnContext(ctx, "finding_comment_failed", "finding", f.ID, "pr", *p.PRID, logging.Err(err))
 			failed = append(failed, fmt.Errorf("finding %d: %w", f.ID, err))
@@ -566,6 +575,14 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 		commentID := int64(id)
 		if err := store.MarkReported(ctx, r.db, f.ID, p.ID, commentID, r.clock.Now()); err != nil {
 			return err
+		}
+		if fixRejected {
+			// After MarkReported: a crash in between must not post the
+			// comment again.
+			if err := store.MarkFixRejected(ctx, r.db, f.ID); err != nil {
+				return err
+			}
+			r.log.WarnContext(ctx, "finding_fix_rejected", "finding", f.ID, "pr", *p.PRID)
 		}
 		r.log.InfoContext(ctx, "finding_reported", "finding", f.ID, "pr", *p.PRID, "comment", commentID)
 		f.CommentID = &commentID

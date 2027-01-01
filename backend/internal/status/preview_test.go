@@ -108,6 +108,7 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 			spend(back, store.CallScan, 0, nano(1.04))
 			spend(back, store.CallScan, 0, nano(1.07))
 			spend(back, store.CallJudge, 1, nano(0.33))
+			spend(back, store.CallFix, 0, nano(0.12))
 			if back == 4 {
 				spend(back, store.CallJudge, 2, nil)
 			}
@@ -120,6 +121,9 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 		s.day(team, label(back), dayStart(back), store.DayBudgetSpent, dayStart(back).Add(95*time.Minute))
 		spend(back, store.CallScan, 0, nano(0.9+float64(back*7%11)/10))
 		spend(back, store.CallJudge, 1, nano(0.2+float64(back%4)/10))
+		if back%3 == 0 {
+			spend(back, store.CallFix, 0, nano(0.09))
+		}
 	}
 	for i, o := range []llm.Outcome{llm.OutcomeTimedOut, llm.OutcomeTimedOut, llm.OutcomeTimedOut, llm.OutcomeUnparseable,
 		llm.OutcomeUnparseable, llm.OutcomeRateLimited} {
@@ -160,6 +164,7 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.findings(api, team, "PAY", "payment-api", store.FindingMuted, 1)
 	s.findings(api, team, "PAY", "payment-api", store.FindingDroppedValidation, 3)
 	s.findings(api, team, "PAY", "payment-api", store.FindingRepeat, 2)
+	s.fixStates(api, team, "PAY", "payment-api", dayStart(1).Add(81*time.Minute))
 	s.pr(team, "PAY", "payment-api", 1287, dayStart(1).Add(82*time.Minute))
 	_, err := d.DB.ExecContext(t.Context(), `UPDATE findings SET scan_pr_id = (SELECT id FROM prs WHERE pr_id = 1287),
 		comment_id = id, reported_at = created_at WHERE scan_id = ? AND status = ?`, api, store.FindingCritical)

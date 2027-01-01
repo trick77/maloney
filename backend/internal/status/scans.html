@@ -1,7 +1,7 @@
 {{define "day"}}    <tr><th scope="row" title="{{cap .Claimed}}">{{.Day}}</th><td class="end">{{template "pill" .Outcome}}{{with .Why}}<span class="ex">{{.}}</span>{{end}}</td><td class="num budget">{{.Budget}} <span class="of">of {{.Max}}</span></td><td class="num calls">{{.Calls}}</td><td class="num cost">{{.Cost}}{{with .Unpriced}}<span class="un">{{.}}</span>{{end}}</td></tr>
 {{end}}
 
-{{- define "dayhead"}}<thead><tr><th scope="col">Day</th><th scope="col">How the run ended</th><th scope="col" class="num" title="Calls counted against the day's budget (profile, scan)">Budget calls used</th><th scope="col" class="num" title="Every call, judge rounds included">All model calls</th><th scope="col" class="num">Cost</th></tr></thead>{{end}}
+{{- define "dayhead"}}<thead><tr><th scope="col">Day</th><th scope="col">How the run ended</th><th scope="col" class="num" title="Calls counted against the day's budget (profile, scan)">Budget calls used</th><th scope="col" class="num" title="Every call, judge rounds and fix proposals included">All model calls</th><th scope="col" class="num">Cost</th></tr></thead>{{end}}
 
 {{- template "head" .}}{{with .Tab}}{{if .Cover}}
 <section class="coverage">

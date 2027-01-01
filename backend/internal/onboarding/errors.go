@@ -15,14 +15,6 @@ type NoClaim struct{ Msg string }
 
 func (e *NoClaim) Error() string { return e.Msg }
 
-// ProjectTarget is a whole project named on a forge without project targets.
-// Nothing was written. The HTTP layer answers 400.
-type ProjectTarget struct{ Project string }
-
-func (e *ProjectTarget) Error() string {
-	return e.Project + ": on this forge every repository is named, OWNER/repo"
-}
-
 // ForeignHook is a same-named hook pointing at another maloney instance. It
 // is never rewritten, never pruned, never deleted; only reported.
 type ForeignHook struct{ Msg string }

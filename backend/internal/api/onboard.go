@@ -180,7 +180,7 @@ func (d OnboardDeps) serve(w http.ResponseWriter, r *http.Request) {
 	var scopes []config.ProjectScope
 	if body.Projects != nil {
 		var err error
-		if scopes, err = scopesOf(team.Forge, *body.Projects); err != nil {
+		if scopes, err = scopesOf(*body.Projects); err != nil {
 			code := http.StatusUnprocessableEntity
 			var fe *formatError
 			if errors.As(err, &fe) {
@@ -314,18 +314,17 @@ func (e *formatError) Error() string { return e.msg }
 // scopesOf applies the project-scope rules to the JSON path: the key is
 // trimmed and required, each repo is trimmed, blanks are dropped, and a
 // present-but-empty repos list is refused. Keys and slugs must be names on
-// the team's forge (ValidProject, ValidRepo): they become URL path segments
-// and claims.
-func scopesOf(f config.Forge, in []projectScopeView) ([]config.ProjectScope, error) {
-	projectFormat, repoFormat := f.NameFormats()
+// the forge (config.ValidProjectKey, config.ValidRepoSlug): they become URL
+// path segments and claims.
+func scopesOf(in []projectScopeView) ([]config.ProjectScope, error) {
 	out := make([]config.ProjectScope, 0, len(in))
 	for i, p := range in {
 		key := strings.TrimSpace(p.Key)
 		if key == "" {
 			return nil, errors.New("projects[].key must not be empty")
 		}
-		if !f.ValidProject(key) {
-			return nil, &formatError{fmt.Sprintf("projects[%d].key: %s", i, projectFormat)}
+		if !config.ValidProjectKey(key) {
+			return nil, &formatError{fmt.Sprintf("projects[%d].key: %s", i, config.ProjectKeyFormat)}
 		}
 		scope := config.ProjectScope{Key: key}
 		if p.Repos != nil {
@@ -334,8 +333,8 @@ func scopesOf(f config.Forge, in []projectScopeView) ([]config.ProjectScope, err
 				if repo = strings.TrimSpace(repo); repo == "" {
 					continue
 				}
-				if !f.ValidRepo(repo) {
-					return nil, &formatError{fmt.Sprintf("projects[%d].repos[%d]: %s", i, j, repoFormat)}
+				if !config.ValidRepoSlug(repo) {
+					return nil, &formatError{fmt.Sprintf("projects[%d].repos[%d]: %s", i, j, config.RepoSlugFormat)}
 				}
 				repos = append(repos, repo)
 			}
@@ -354,7 +353,6 @@ func scopesOf(f config.Forge, in []projectScopeView) ([]config.ProjectScope, err
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *onboarding.UnknownTarget
 	var noClaim *onboarding.NoClaim
-	var project *onboarding.ProjectTarget
 	var upstream *onboarding.UpstreamError
 	var conflict *onboarding.ClaimConflict
 	switch {
@@ -362,8 +360,6 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteError(w, http.StatusBadRequest, unknown.Error())
 	case errors.As(err, &noClaim):
 		httpx.WriteError(w, http.StatusBadRequest, noClaim.Error())
-	case errors.As(err, &project):
-		httpx.WriteError(w, http.StatusBadRequest, project.Error())
 	case errors.As(err, &upstream):
 		httpx.WriteError(w, http.StatusBadGateway, upstream.Error())
 	case errors.As(err, &conflict):

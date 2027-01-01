@@ -15,12 +15,11 @@ import (
 type AdminClient = forge.Admin
 
 // BotClient is the forge on the team's bot account: it proves the bot can
-// reach a target at all, and accepts what the admin granted it.
+// reach a target at all.
 type BotClient interface {
 	GetProject(ctx context.Context, project string) error
 	RepoInfo(ctx context.Context, project, repo string) (forge.Repo, error)
 	BotUsername() string
-	AcceptAccess(ctx context.Context, project, repo string) error
 }
 
 // ClaimStore is the claims and scan-data side of the store, as the two

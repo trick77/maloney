@@ -50,8 +50,8 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) client(t *testing.T, token string) *bitbucket.Client {
 	t.Helper()
-	c, err := bitbucket.New("t", config.Forge{Kind: config.KindBitbucket, BaseURL: e.srv.URL, Token: token,
-		Username: BotUser}, slog.New(slog.DiscardHandler))
+	c, err := bitbucket.New("t", config.Forge{BaseURL: e.srv.URL, Token: token, Username: BotUser},
+		slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,22 @@ func TestReposAndGit(t *testing.T) {
 	}
 	if _, err := e.f.Commit(SeedProject, "nope", "x", nil); err == nil {
 		t.Error("commit to an unknown repo went through")
+	}
+}
+
+func TestGitBasicAuth(t *testing.T) {
+	e := newEnv(t)
+	host := strings.TrimPrefix(e.srv.URL, "http://")
+	clone := func(token string) error {
+		_, err := gittest.Run(gittest.Bin(t), t.TempDir(), nil, []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS="},
+			"clone", "-q", "http://"+BotUser+":"+token+"@"+host+"/scm/shop/"+SeedClean+".git", "out")
+		return err
+	}
+	if err := clone(BotToken); err != nil {
+		t.Errorf("clone = %v", err)
+	}
+	if err := clone("wrong"); err == nil {
+		t.Error("clone with an unknown token went through")
 	}
 }
 

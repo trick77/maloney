@@ -546,6 +546,70 @@ func repeatIn(t *testing.T, db *sql.DB, commit string, of int64, line int, evide
 	return ids.Kept[0]
 }
 
+// A flaw posted once a later scan found it again carries the judged row's
+// proposal when the file is still the same blob, and none when it is not or not
+// known to be: the comment names the repeat's commit. A refusal marks the row
+// the proposal is stored on.
+func TestUnreportedCriticalCarriesTheFix(t *testing.T) {
+	for name, tc := range map[string]struct {
+		judged, repeat *string
+		carried        bool
+	}{
+		"same blob":      {ptr("o1"), ptr("o1"), true},
+		"another blob":   {ptr("o1"), ptr("o2"), false},
+		"repeat unknown": {ptr("o1"), nil, false},
+		"judged unknown": {nil, ptr("o1"), false},
+		"both unknown":   {nil, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, first, crit := reportFixture(t)
+			ctx := t.Context()
+			call := FixCall(CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &first, Day: "2026-12-14"}, llm.OutcomeOK, llm.CallCost{})
+			if err := CommitFix(ctx, db, call, crit[0], FindingFix{Status: FixProposed, Reason: "why", Line: 3, EndLine: 4,
+				Replacement: "a\nb", Hint: "h"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := EndScan(ctx, db, first, ScanCompleted, "", t0); err != nil {
+				t.Fatal(err)
+			}
+			again := repeatIn(t, db, "c2", crit[0], 7, "x1")
+			exec(t, db, `UPDATE findings SET file_oid = ? WHERE id = ?`, tc.judged, crit[0])
+			exec(t, db, `UPDATE findings SET file_oid = ? WHERE id = ?`, tc.repeat, again)
+			repeat := func() Finding {
+				t.Helper()
+				got, err := UnreportedCritical(ctx, db, "a", "P", "r", nextCommit)
+				if err != nil || !slices.Equal(findingIDs(got), []int64{crit[1], again}) || got[0].FixStatus != nil {
+					t.Fatalf("to report = %+v, %v", got, err)
+				}
+				return got[1]
+			}
+			f := repeat()
+			if !tc.carried {
+				if f.FixStatus != nil || f.FixReason != nil || f.FixReplacement != "" || f.FixHint != "" || f.FixLine != 0 || f.FixEndLine != 0 {
+					t.Errorf("carried the fix of another version: %+v", f)
+				}
+				return
+			}
+			if f.FixStatus == nil || *f.FixStatus != FixProposed || *f.FixReason != "why" || f.FixLine != 3 || f.FixEndLine != 4 ||
+				f.FixReplacement != "a\nb" || f.FixHint != "h" || f.Line != 7 {
+				t.Errorf("repeat = %+v, want the judged row's fix", f)
+			}
+			if err := MarkFixRejected(ctx, db, again); err != nil {
+				t.Fatal(err)
+			}
+			if r := row(t, db, crit[0]).FixReason; r == nil || *r != FixReasonCommentRejected {
+				t.Errorf("the judged row's reason = %v, want it rejected", r)
+			}
+			if r := row(t, db, again).FixReason; r != nil {
+				t.Errorf("the repeat was marked %q", *r)
+			}
+			if r := repeat().FixReason; r == nil || *r != FixReasonCommentRejected {
+				t.Errorf("reported next with reason %v, want it rejected", r)
+			}
+		})
+	}
+}
+
 // What the repo has to post outlives the scan that found it: a critical
 // finding a later scan did not find again is still to post, until one finds
 // it fixed; one found again is posted once, as the newest scan saw it.

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -59,6 +61,9 @@ const (
 	FixNoop          = "noop"
 	FixEmpty         = "empty"
 	FixSecretInText  = "secret_in_text"
+	// FixMalformed: no raw code, but the prompt's line numbers, diff markers or a
+	// code fence with it.
+	FixMalformed = "malformed"
 )
 
 // Fix is a validated patch proposal. Line, EndLine and Replacement are set
@@ -185,7 +190,7 @@ func ProposeFix(ctx context.Context, client Asker, req FixRequest) FixResult {
 		return failed(llm.OutcomeUnparseable, cost, nil)
 	}
 	return FixResult{Asked: true, Outcome: llm.OutcomeOK, Cost: cost,
-		Fix: ValidateFix(a.line, a.endLine, a.replacement, a.hint, shownText(shown))}
+		Fix: ValidateFix(a.line, a.endLine, a.replacement, a.hint, req.Finding.File, shownText(shown))}
 }
 
 // fixWindows is what the fix prompt shows of the finding's file: all of it
@@ -193,19 +198,19 @@ func ProposeFix(ctx context.Context, client Asker, req FixRequest) FixResult {
 // with the most context that fits, at last those lines alone
 // (floorContext). Nil when not even they fit.
 func fixWindows(req FixRequest) []ShownFile {
-	path, cost := req.Finding.File, chunk.RenderedCost(req.Count)
+	file, cost := req.Finding.File, chunk.RenderedCost(req.Count)
 	lines := splitLines(req.Content)
 	if len(lines) == 0 {
 		return nil
 	}
-	if cost.File(path, req.Content) <= req.Budget {
-		return []ShownFile{{File: chunk.File{Path: path, Content: req.Content, StartLine: 1}}}
+	if cost.File(file, req.Content) <= req.Budget {
+		return []ShownFile{{File: chunk.File{Path: file, Content: req.Content, StartLine: 1}}}
 	}
 	// nil when the windows at k context lines do not fit.
 	at := func(k int) []ShownFile {
 		var out []ShownFile
 		total := 0
-		for _, w := range spanWindows(path, lines, candidateSpans(req.Finding, lines, k)) {
+		for _, w := range spanWindows(file, lines, candidateSpans(req.Finding, lines, k)) {
 			f := ShownFile{File: w}
 			out = append(out, f)
 			total += shownCost(f, cost, req.Count)
@@ -270,14 +275,14 @@ func parseFix(content string) (fixAnswer, bool) {
 		replacement: *raw.Replacement, hint: *raw.Hint}, true
 }
 
-// ValidateFix checks an answer bluntly against the lines the model saw (line
-// number to exact text, no newline). A refused replacement still leaves its
+// ValidateFix checks an answer bluntly against the lines of file the model saw
+// (line number to exact text, no newline). A refused replacement still leaves its
 // hint; a hint with a secret in it takes everything down, since whoever
 // repeats one in prose is not trusted with the code either.
 //
 // The replacement is never repaired: code moved to another range or
 // re-indented by us would be a patch nobody wrote.
-func ValidateFix(line, endLine int, replacement, hint string, shown map[int]string) Fix {
+func ValidateFix(line, endLine int, replacement, hint, file string, shown map[int]string) Fix {
 	hint = strings.Join(strings.Fields(Clean(hint)), " ")
 	// Before the cut: half a key left at its end no longer looks like one.
 	if ProseSecretLike(hint) {
@@ -296,7 +301,7 @@ func ValidateFix(line, endLine int, replacement, hint string, shown map[int]stri
 		}
 		return Fix{Status: FixHintOnly, Reason: FixNoReplacement, Hint: hint}
 	}
-	if reason := refuseFix(line, endLine, replacement, shown); reason != "" {
+	if reason := refuseFix(line, endLine, replacement, file, shown); reason != "" {
 		if hint == "" {
 			return Fix{Status: FixNone, Reason: reason}
 		}
@@ -306,7 +311,7 @@ func ValidateFix(line, endLine int, replacement, hint string, shown map[int]stri
 }
 
 // refuseFix is the first reason a replacement is not proposed, "" for none.
-func refuseFix(line, endLine int, replacement string, shown map[int]string) string {
+func refuseFix(line, endLine int, replacement, file string, shown map[int]string) string {
 	lines := strings.Split(replacement, "\n")
 	code := nonBlank(lines)
 	if len(code) == 0 {
@@ -324,15 +329,97 @@ func refuseFix(line, endLine int, replacement string, shown map[int]string) stri
 		old = append(old, text)
 	}
 	switch {
+	case malformed(code, old):
+		return FixMalformed
 	case len(lines) > MaxFixLines || len(replacement) > MaxFixBytes:
 		return FixTooLong
-	// As a whole too: a key on one line, its literal on the next (HasSecret).
-	case AnySecretLike(lines...) || SecretLike(replacement):
+	case secretInCode(file, shown[line-1], replacement, shown[endLine+1]):
 		return FixSecretInText
 	case slices.Equal(code, nonBlank(old)):
 		return FixNoop
 	}
 	return ""
+}
+
+// fenceRE is a code fence's line, with a language or without.
+var fenceRE = regexp.MustCompile("^\\s*(?:`{3,}|~{3,})\\s*[\\w+#.-]*\\s*$")
+
+// bareGutterRE is the gutter of an empty line that lost its trailing spaces.
+var bareGutterRE = regexp.MustCompile(`^\s*[0-9]+\s*$`)
+
+// malformed reports a replacement, its non-blank lines, that is not raw code: it
+// starts or ends with a code fence, every line has the prompt's line number
+// (gutterRE), or it is a diff. Never repaired, see ValidateFix.
+func malformed(code, old []string) bool {
+	if fenceRE.MatchString(code[0]) || fenceRE.MatchString(code[len(code)-1]) {
+		return true
+	}
+	numbered := slices.ContainsFunc(code, gutterRE.MatchString)
+	for _, l := range code {
+		numbered = numbered && (gutterRE.MatchString(l) || bareGutterRE.MatchString(l))
+	}
+	return numbered || diffLike(code) && !diffLike(old)
+}
+
+// diffLike reports lines that all start as a diff's do, one of them added. A
+// `+` in the first column only: an expression goes on with an indented one, and
+// a list in YAML has `-` alone.
+func diffLike(lines []string) bool {
+	added := false
+	for _, l := range lines {
+		if l == "" {
+			continue
+		}
+		if !strings.ContainsRune("+- ", rune(l[0])) {
+			return false
+		}
+		added = added || l[0] == '+'
+	}
+	return added
+}
+
+// secretInCode reports whether the replacement holds a secret (codeSecrets),
+// read with the lines right before and after the range: a key out there gives
+// its literal in here away. A secret those lines hold by themselves is not the
+// replacement's.
+func secretInCode(file, before, replacement, after string) bool {
+	text := before + "\n" + replacement + "\n" + after
+	if unquotedSecret(file, text) {
+		return true
+	}
+	from, to := len(before)+1, len(before)+1+len(replacement)
+	return len(codeSecrets(replacement)) > 0 || slices.ContainsFunc(codeSecrets(text), func(at [2]int) bool {
+		return at[0] < to && at[1] > from
+	})
+}
+
+// FixWithheld reports whether no fix is asked for the finding: a hardcoded
+// secret has to be revoked, which no patch does, and evidence that may hold a
+// secret would show the model the secret in the very lines it is to rewrite.
+// Judged as a replacement in that file is, each line and all together, not by
+// HasSecret: made for masking, that takes a class name for a secret, and the
+// finding would go without its fix.
+func FixWithheld(f Finding) bool {
+	secret := func(s string) bool { return unquotedSecret(f.File, s) || len(codeSecrets(s)) > 0 }
+	return f.Category == CategoryHardcodedSecret || slices.ContainsFunc(f.Evidence, secret) ||
+		secret(strings.Join(f.Evidence, "\n"))
+}
+
+// unquotedSecret is SecretLike for a file whose values go unquoted, where
+// `password: hash` may be the password; false for any other.
+func unquotedSecret(file, text string) bool {
+	return unquotedValues(file) && SecretLike(text)
+}
+
+// unquotedExts are the files that give a key its value without quotes.
+var unquotedExts = []string{".cfg", ".conf", ".config", ".env", ".ini", ".properties", ".sh", ".bash", ".yaml", ".yml"}
+
+// unquotedValues reports a configuration file or a script of unquotedExts, or
+// one known by its name.
+func unquotedValues(file string) bool {
+	name := strings.ToLower(path.Base(file))
+	return slices.Contains(unquotedExts, path.Ext(name)) || strings.HasPrefix(name, ".env") ||
+		strings.HasPrefix(name, "dockerfile") || strings.HasPrefix(name, "containerfile")
 }
 
 // nonBlank is the lines that are not blank, as they are: indentation is code

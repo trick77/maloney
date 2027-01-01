@@ -31,7 +31,8 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
   prompts stay comparable across eval rows. Text only, in the comment and on the status page; never a commit on the
   report branch, never the `suggestion` fence: Bitbucket anchors suggestions on diff lines only, the report PR changes
   only the marker file (owner's decision).
-- `hardcoded_secret`: no fix call. A model that read the secret writes no code that is shown.
+- `hardcoded_secret`: no fix call, nor for a finding whose evidence may hold a secret. A model that read the
+  secret writes no code that is shown.
 - Login = `BACKEND_ADMIN_TOKEN` (required) + optional OIDC, token only while the provider is down. Stateless signed
   cookie (kit's `kit/auth`), no session table, so no revocation; the token derives its key: rotating it logs everyone
   out. Only the status tabs sit behind it; onboarding and webhook keep their own secrets.

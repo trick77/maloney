@@ -255,8 +255,8 @@ type Sample struct {
 	// FillerUnjudged counts the Filler without a verdict.
 	FillerUnjudged int `json:",omitempty"`
 	// Fixes are what came of the fix call per finding rated critical in the
-	// case's files, a hardcoded secret left out. Fix sums those calls, Rescan the
-	// scans of the patched case.
+	// case's files, the withheld left out (scan.FixWithheld). Fix sums those
+	// calls, Rescan the scans of the patched case.
 	Fixes  []FixOutcome `json:",omitempty"`
 	Fix    *CallStat    `json:",omitempty"`
 	Rescan *CallStat    `json:",omitempty"`

@@ -215,7 +215,7 @@ func fixOf(t *testing.T, db *sql.DB, id int64) (status, reason *string, line, en
 }
 
 // Asked for a fix are the scan's own critical findings without a fix status,
-// hardcoded secrets left out, oldest first.
+// has_secret or not, oldest first.
 func TestFixCandidates(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
@@ -233,8 +233,8 @@ func TestFixCandidates(t *testing.T) {
 		with(func(f *Finding) { f.Status = FindingNotCritical }),
 		with(func(f *Finding) { f.Status = FindingMuted }),
 		with(func(f *Finding) { f.Status = FindingUnjudged }),
-		with(func(f *Finding) { f.Category = scan.CategoryHardcodedSecret }),
 		with(func(f *Finding) { f.ScanID = 2 }),
+		with(func(f *Finding) { f.HasSecret = true }),
 		critical, // gets a fix status below
 		critical,
 	})
@@ -242,7 +242,7 @@ func TestFixCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(t, db, `UPDATE findings SET fix_status = 'failed' WHERE id = ?`, ids[7])
-	want := []int64{ids[0], ids[8]}
+	want := []int64{ids[0], ids[6], ids[8]}
 	if got, err := FixCandidates(ctx, db, 1); err != nil || !slices.Equal(findingIDs(got), want) {
 		t.Errorf("candidates = %v, %v; want %v", findingIDs(got), err, want)
 	}
@@ -323,8 +323,8 @@ func TestCommitFix(t *testing.T) {
 	}
 
 	// A second answer is paid for, so its call is kept, but changes nothing.
-	if err := CommitFix(ctx, db, call, critical[0], FindingFix{Status: FixNone}); err != nil {
-		t.Fatal(err)
+	if err := CommitFix(ctx, db, call, critical[0], FindingFix{Status: FixNone}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a second commit = %v, want ErrNotFound", err)
 	}
 	calls(2)
 	check("after a second commit", row(t, db, critical[0]))
@@ -338,17 +338,57 @@ func TestCommitFix(t *testing.T) {
 	}
 }
 
+// A purge frees the ids: a proposal written for a finding that is gone lands on
+// no other team's, no other scan's and on none that is not critical now. Its
+// call is kept.
+func TestFixOfAnotherFinding(t *testing.T) {
+	db, scanID, critical := reportFixture(t)
+	ctx := t.Context()
+	site := CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &scanID, Day: "2026-12-14"}
+	otherScan := scanID + 1
+	sites := map[string]func(*CallSite){
+		"team":    func(s *CallSite) { s.TeamSlug = "b" },
+		"project": func(s *CallSite) { s.Project = "Q" },
+		"repo":    func(s *CallSite) { s.Repo = "q" },
+		"scan":    func(s *CallSite) { s.ScanID = &otherScan },
+		"no scan": func(s *CallSite) { s.ScanID = nil },
+		"status":  func(*CallSite) {},
+	}
+	for name, change := range sites {
+		s, id := site, critical[0]
+		change(&s)
+		if name == "status" {
+			id = critical[1]
+			exec(t, db, `UPDATE findings SET status = ? WHERE id = ?`, FindingMuted, id)
+		}
+		if err := CommitFix(ctx, db, FixCall(s, llm.OutcomeOK, llm.CallCost{}), id, FindingFix{Status: FixNone}); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: CommitFix = %v, want ErrNotFound", name, err)
+		}
+		if err := SkipFix(ctx, db, s, []int64{id}, FixReasonLimit); err != nil {
+			t.Errorf("%s: SkipFix = %v", name, err)
+		}
+		if f := row(t, db, id); f.FixStatus != nil {
+			t.Errorf("%s: the fix landed on %+v", name, f)
+		}
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM calls WHERE kind = 'fix'`).Scan(&n); err != nil || n != len(sites) {
+		t.Errorf("fix calls stored = %d, %v; want %d", n, err, len(sites))
+	}
+}
+
 func TestSkipFix(t *testing.T) {
 	db, scanID, critical := reportFixture(t)
 	ctx := t.Context()
+	site := CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &scanID}
 	exec(t, db, `UPDATE findings SET fix_status = ?, fix_hint = 'x' WHERE id = ?`, FixHintOnly, critical[0])
-	if err := SkipFix(ctx, db, nil, FixReasonLimit); err != nil {
+	if err := SkipFix(ctx, db, site, nil, FixReasonLimit); err != nil {
 		t.Errorf("skipping none: %v", err)
 	}
 	if got, err := FixCandidates(ctx, db, scanID); err != nil || !slices.Equal(findingIDs(got), critical[1:]) {
 		t.Errorf("candidates after skipping none = %v, %v", findingIDs(got), err)
 	}
-	if err := SkipFix(ctx, db, critical, FixReasonDayCost); err != nil {
+	if err := SkipFix(ctx, db, site, critical, FixReasonDayCost); err != nil {
 		t.Fatal(err)
 	}
 	if f := row(t, db, critical[0]); *f.FixStatus != FixHintOnly || f.FixReason != nil || f.FixHint != "x" {

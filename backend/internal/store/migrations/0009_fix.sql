@@ -71,8 +71,9 @@ CREATE INDEX calls_day_idx ON calls (team_slug, day);
 -- scan. fix_status NULL: never asked. fix_line, fix_end_line (the lines to
 -- replace) and fix_replacement only with proposed, fix_hint (what to do, in
 -- words) with proposed or hint_only. fix_reason says why there is less than a
--- proposal: a validation reason, a call outcome, fix_limit or day_cost_limit;
--- or comment_rejected, when the forge refused the comment that carried it.
+-- proposal: a validation reason, a call outcome, or for skipped fix_limit,
+-- day_cost_limit, model_unavailable, unreadable or too_large; or
+-- comment_rejected, when the forge refused the comment that carried it.
 ALTER TABLE findings ADD COLUMN fix_status TEXT
     CHECK (fix_status IN ('proposed', 'hint_only', 'none', 'failed', 'skipped'));
 ALTER TABLE findings ADD COLUMN fix_reason TEXT;

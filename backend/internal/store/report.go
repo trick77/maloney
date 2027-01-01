@@ -216,8 +216,12 @@ func FailComment(ctx context.Context, q Querier, findingID int64) (int, error) {
 // given-up one takes the flaw's turn with it, as a sibling repeat would be
 // refused the same way, until a later scan's repeat, with a count of its own,
 // takes its place.
+//
+// The patch proposal is the judged row's, asked for once: a repeat carries it
+// when its file is the same blob (FileOID), where the lines it replaces are the
+// same at the repeat's commit, which its comment names. Else it has none.
 func UnreportedCritical(ctx context.Context, q Querier, team, project, repo, commit string) ([]Finding, error) {
-	return queryFindings(ctx, q, findingSelect+`
+	fs, err := queryFindings(ctx, q, findingSelect+`
 		WHERE f.comment_failures < ?7 AND f.id IN (
 		    SELECT `+flawSeen+` FROM findings o
 		    WHERE o.team_slug = ?1 AND o.project_key = ?2 AND o.repo_slug = ?3 AND o.status = ?4 AND o.resolved_at IS NULL
@@ -227,6 +231,43 @@ func UnreportedCritical(ctx context.Context, q Querier, team, project, repo, com
 		      AND NOT EXISTS (`+flawMutes+`)
 		      AND (`+flawPostedAt+`) IS NOT ?9)
 		ORDER BY f.id`, team, project, repo, FindingCritical, PROpening, PROpen, MaxCommentFailures, ScanCompleted, commit)
+	if err != nil {
+		return nil, err
+	}
+	return fs, carryFixes(ctx, q, fs)
+}
+
+// carryFixes fills the fix fields of the repeats among fs from the judged row
+// they name, as UnreportedCritical says.
+func carryFixes(ctx context.Context, q Querier, fs []Finding) error {
+	var ids []int64
+	for _, f := range fs {
+		if f.RepeatOf != nil {
+			ids = append(ids, *f.RepeatOf)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	judged, err := queryFindings(ctx, q, findingSelect+` WHERE f.id IN (SELECT value FROM json_each(?))`, idList(ids))
+	if err != nil {
+		return err
+	}
+	byID := map[int64]Finding{}
+	for _, j := range judged {
+		byID[j.ID] = j
+	}
+	for i := range fs {
+		f := &fs[i]
+		if f.RepeatOf == nil || f.FileOID == nil {
+			continue
+		}
+		if j := byID[*f.RepeatOf]; j.FileOID != nil && *j.FileOID == *f.FileOID {
+			f.FixStatus, f.FixReason, f.FixLine, f.FixEndLine = j.FixStatus, j.FixReason, j.FixLine, j.FixEndLine
+			f.FixReplacement, f.FixHint = j.FixReplacement, j.FixHint
+		}
+	}
+	return nil
 }
 
 // flawPostedAt selects the commit of the scan whose report last posted the flaw

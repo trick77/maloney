@@ -211,11 +211,13 @@ func (s seeder) reported(team, project, repo, category, status string, n int, at
 }
 
 // fixed records the fix call for the finding id, a tenth of a cent, and what
-// it came to.
+// it came to; the call is the finding's scan's.
 func (s seeder) fixed(id int64, team, project, repo string, at time.Time, fix store.FindingFix) {
 	s.t.Helper()
 	cost := llm.CallCost{Answered: true, Profile: "gpt-5.5", NanoUSD: nano(0.001)}
-	s.must(store.CommitFix(s.t.Context(), s.db, store.CallOf(store.CallSite{TeamSlug: team, Project: project, Repo: repo,
+	var scanID int64
+	s.must(s.db.QueryRowContext(s.t.Context(), `SELECT scan_id FROM findings WHERE id = ?`, id).Scan(&scanID))
+	s.must(store.CommitFix(s.t.Context(), s.db, store.CallOf(store.CallSite{TeamSlug: team, Project: project, Repo: repo, ScanID: &scanID,
 		Day: at.Format(time.DateOnly), Kind: store.CallFix}, llm.OutcomeOK, cost), id, fix))
 }
 
@@ -251,7 +253,8 @@ func (s seeder) fixStates(scanID int64, team, project, repo string, at time.Time
 	skipped := add(store.Finding{File: "internal/hook/fetch.go", Line: 19, EndLine: 19, Category: "ssrf",
 		Headline: "The callback URL is fetched unchecked", Explanation: "Any host a caller names is requested from inside the network.",
 		Evidence: []string{"http.Get(cb.URL)"}})
-	s.must(store.SkipFix(s.t.Context(), s.db, []int64{skipped}, store.FixReasonDayCost))
+	s.must(store.SkipFix(s.t.Context(), s.db, store.CallSite{TeamSlug: team, Project: project, Repo: repo, ScanID: &scanID},
+		[]int64{skipped}, store.FixReasonDayCost))
 	add(store.Finding{File: "config/prod.yaml", Line: 7, EndLine: 7, Category: "hardcoded_secret", HasSecret: true,
 		Headline: "Database password in the production config", Explanation: "Everyone who can read the repository can log in.",
 		Evidence: []string{"password: example"}})

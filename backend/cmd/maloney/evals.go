@@ -63,7 +63,7 @@ func runEvalsOn(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if !given {
 		*samples = 5
 		if set == evals.SetReal {
-			*samples = 3 // five are so near -max-calls that the run may die there, paid for
+			*samples = 3 // five need more than -max-calls, four so nearly that the run may die there, paid for
 		}
 	}
 	limits := evals.Limits{Calls: *maxCalls}

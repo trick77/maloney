@@ -438,7 +438,7 @@ func TestRecord_real(t *testing.T) {
 	tt := r.Totals
 	tt.Dropped = nil
 	want := Totals{Cases: 4, Chunks: 4, Seeded: 2, Caught: 2, CriticalExpected: 2, CriticalCaught: 2, Outside: 1, OutsideLocated: 1,
-		Alone: 3, AloneAgree: 2, Fixed: 1, FixedAloneCritical: 1}
+		Alone: 3, AloneAgree: 2, FixAsked: 2, Fixed: 1, FixedAloneCritical: 1}
 	if !reflect.DeepEqual(tt, want) {
 		t.Errorf("totals %+v, want %+v", tt, want)
 	}

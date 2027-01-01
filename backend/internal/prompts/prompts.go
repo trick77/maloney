@@ -44,8 +44,19 @@ var SecurityJudge string
 //go:embed security_profile.txt
 var SecurityProfile string
 
-// Placeholders of the security scan, judge and profile templates.
+// SecurityFix asks for a patch proposal for one critical finding, on the
+// finding's own file; it never rates the finding again. Placeholders as in
+// SecurityScan; {fix_file} is the last.
+//
+//go:embed security_fix.txt
+var SecurityFix string
+
+// Placeholders of the security scan, judge, profile and fix templates.
 const (
+	FixLanguages    = "{fix_languages}"
+	FixProfile      = "{fix_profile}"
+	FixFinding      = "{fix_finding}"
+	FixFile         = "{fix_file}"
 	ProfileRepo     = "{profile_repo}"
 	ProfileFiles    = "{profile_files}"
 	ScanNotesRules  = "{scan_notes_rules}"

@@ -59,7 +59,7 @@ func shownFiles(prompt string) []string {
 // answers by response_format.json_schema.name: a fixed repo profile, a scan
 // reporting every flawLine of the shown files, a judge rating every
 // candidate critical with its evidence as proof unless its file no longer
-// has the flaw (verdicts).
+// has the flaw (verdicts), a fix marking the finding's line as fixed.
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		writeError(w, http.StatusUnauthorized, "missing key")
@@ -155,6 +155,8 @@ func answer(schema, prompt string, blind bool) (string, error) {
 		v = map[string]any{"findings": found}
 	case scan.JudgeSchemaName:
 		v = map[string]any{"verdicts": verdicts(prompt), "needs": []any{}}
+	case scan.FixSchemaName:
+		v = fix(prompt)
 	default:
 		return "", fmt.Errorf("unknown response schema %q", schema)
 	}
@@ -200,6 +202,29 @@ func findings(prompt string) []any {
 		})
 	}
 	return out
+}
+
+// fix proposes the finding's first line again with a comment behind it: no
+// real fix, but one the validation takes. Only a hint when the prompt shows
+// no such line.
+func fix(prompt string) map[string]any {
+	hintOnly := map[string]any{"line": 0, "end_line": 0, "replacement": "",
+		"hint": "Validate the input before it is used."}
+	_, input, _ := strings.Cut(prompt, "\n## Finding\n")
+	raw, file, _ := strings.Cut(strings.TrimSpace(input), "\n")
+	var f struct {
+		Line int `json:"line"`
+	}
+	if json.Unmarshal([]byte(raw), &f) != nil || f.Line < 1 {
+		return hintOnly
+	}
+	for _, line := range strings.Split(file, "\n") {
+		if g := numbered.FindStringSubmatch(line); g != nil && g[1] == strconv.Itoa(f.Line) {
+			return map[string]any{"line": f.Line, "end_line": f.Line, "replacement": g[2] + " // fixed",
+				"hint": "Bind the value as a query parameter instead of concatenating it."}
+		}
+	}
+	return hintOnly
 }
 
 // verdicts rates every candidate line of the judge prompt critical, its

@@ -495,6 +495,14 @@ func TestModel(t *testing.T) {
 	if f.File != FlawFile || f.Line != FlawLine || f.Category != "injection" || f.Evidence[0] != Flaw {
 		t.Errorf("finding = %+v", f)
 	}
+	fixed := scan.ProposeFix(ctx, c, scan.FixRequest{Finding: f, Content: apiHandlers, Budget: 1 << 20,
+		Count: func(s string) int { return len(s) }})
+	if fixed.Err != nil || fixed.Fix.Status != scan.FixProposed || fixed.Fix.Line != FlawLine || fixed.Fix.Replacement != Flaw+" // fixed" {
+		t.Errorf("fix = %+v", fixed)
+	}
+	if got := fix("no finding"); got["line"] != 0 || got["hint"] == "" {
+		t.Errorf("fix without a finding = %v, want a hint alone", got)
+	}
 	if v := verdicts(`{"id":1,"evidence":["a"]}` + "\nnoise\n{\"id\":"); len(v) != 1 {
 		t.Errorf("verdicts = %v", v)
 	}

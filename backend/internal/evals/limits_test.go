@@ -39,21 +39,35 @@ func TestEstimateCalls(t *testing.T) {
 	}
 }
 
-// The estimate is no more than what the newest unpadded stored run made on its
-// cases.
+// The estimate, less a judge call for each scan of a seeded case that asked no
+// judge as it kept nothing, is no more than what the newest unpadded stored run
+// made on its cases.
 func TestEstimateCalls_storedRun(t *testing.T) {
 	t.Parallel()
 	runs := storedRuns(t)
 	r := runs[slices.IndexFunc(runs, func(r StoredRun) bool { return r.Pad == nil })]
 	var cases []Case
+	unasked := 0
 	for _, c := range corpus(t) {
-		if slices.ContainsFunc(r.Cases, func(of CaseResult) bool { return of.Case == c.Name }) {
-			cases = append(cases, c)
+		i := slices.IndexFunc(r.Cases, func(of CaseResult) bool { return of.Case == c.Name })
+		if i < 0 {
+			continue
+		}
+		cases = append(cases, c)
+		if c.Control() {
+			continue
+		}
+		for _, ch := range r.Cases[i].Chunks {
+			for _, s := range ch.Samples {
+				if s.Judge == nil || s.Judge.Calls == 0 {
+					unasked++
+				}
+			}
 		}
 	}
 	scans := len(cases) * r.Samples
-	if got, made := EstimateCalls(cases, r.Samples), r.Spent().Calls; got <= scans || got > made {
-		t.Errorf("%d calls estimated for %d scans, run %s made %d", got, scans, r.ID, made)
+	if got, made := EstimateCalls(cases, r.Samples), r.Spent().Calls; got <= scans || got-unasked > made {
+		t.Errorf("%d calls estimated for %d scans, %d seeded ones without a judge, run %s made %d", got, scans, unasked, r.ID, made)
 	}
 }
 

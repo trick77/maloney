@@ -2,10 +2,15 @@ package run
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"slices"
 
 	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/chunk"
+	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -25,11 +30,15 @@ const (
 )
 
 // proposeFixes asks the model for a patch proposal for each critical finding
-// of the scan that has none yet, one call each, and stores what came of it. A
-// proposal is an extra to the report: a failed call or an unreadable file
+// of the scan that has none yet and may have one (scan.FixWithheld), one call
+// each, and stores what came of it. A proposal is an extra to the report: a failed call or an unreadable file
 // leaves its finding without one, is no failure at the cursor, is not retried
-// and ends neither the scan nor the day. Only ctx ending and the store return
-// an error.
+// and ends neither the scan nor the day. Only ctx ending, a scan purged
+// meanwhile (vanished) and the store return an error.
+//
+// A call that failed for a reason that is not its finding's (ofFinding) is the
+// last: with the gateway down each further one would hold the report back by
+// the call timeout.
 //
 // At most store.MaxFixCalls a scan, counted in the ledger, so a restart does
 // not start over. The day's call cap does not hold them back: it paces
@@ -41,6 +50,8 @@ func (w *dayWork) proposeFixes(ctx context.Context, sr *scanRun) error {
 	r, s := w.r, sr.scan
 	db := r.d.DB
 	cands, err := store.FixCandidates(ctx, db, s.ID)
+	// No status for these: nothing is missing that the page would explain.
+	cands = slices.DeleteFunc(cands, func(f store.Finding) bool { return scan.FixWithheld(store.ScanFindingOf(f)) })
 	if err != nil || len(cands) == 0 {
 		return err
 	}
@@ -91,7 +102,14 @@ func (w *dayWork) proposeFixes(ctx context.Context, sr *scanRun) error {
 		}
 		fix := store.FindingFix{Status: res.Fix.Status, Reason: res.Fix.Reason, Line: res.Fix.Line,
 			EndLine: res.Fix.EndLine, Replacement: res.Fix.Replacement, Hint: res.Fix.Hint}
-		if err := store.CommitFix(context.WithoutCancel(ctx), db, call, f.ID, fix); err != nil {
+		if err := store.CommitFix(context.WithoutCancel(ctx), db, call, f.ID, fix); errors.Is(err, store.ErrNotFound) {
+			// The call is recorded. Purged, the scan ends here: the repo's code
+			// goes to the model no more. Else the finding alone is no longer the
+			// one asked for, muted say.
+			if gone, gerr := w.scanGone(ctx, s); gerr != nil || gone {
+				return errors.Join(err, gerr)
+			}
+		} else if err != nil {
 			w.keepCalls(ctx, s.ID, call)
 			return err
 		}
@@ -100,8 +118,42 @@ func (w *dayWork) proposeFixes(ctx context.Context, sr *scanRun) error {
 		// Never the hint or the replacement: model text, written from code.
 		r.log.InfoContext(ctx, "fix_proposed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "finding", f.ID,
 			"status", fix.Status, "reason", fix.Reason, "outcome", res.Outcome.String())
+		if !ofFinding(res.Outcome, res.Err) {
+			if i+1 == len(cands) {
+				return nil
+			}
+			return w.skipFixes(ctx, s, cands[i+1:], store.FixReasonModelUnavailable)
+		}
 	}
 	return nil
+}
+
+// scanGone reports whether s was purged meanwhile. Its id may be another
+// scan's by now.
+func (w *dayWork) scanGone(ctx context.Context, s *store.Scan) (bool, error) {
+	now, err := store.GetScan(ctx, w.r.d.DB, s.ID)
+	if err != nil {
+		return false, err
+	}
+	return now == nil || now.TeamSlug != s.TeamSlug || now.Project != s.Project || now.Repo != s.Repo ||
+		!now.StartedAt.Equal(s.StartedAt), nil
+}
+
+// ofFinding reports whether a fix call ended by what it asked for, so that the
+// next finding's may end otherwise: an answer, usable or not, a prompt over the
+// model's limit, or one the endpoint refused as it is (a 400 or 422 that is no
+// budget cap, as of a content filter). A timeout, a rate limit, a refused key, a
+// spent budget, a 5xx or a broken connection awaits the next call as well.
+func ofFinding(o llm.Outcome, err error) bool {
+	switch o {
+	case llm.OutcomeOK, llm.OutcomeUnparseable, llm.OutcomeTooLarge:
+		return true
+	case llm.OutcomeError:
+		var api *llmwire.APIError
+		return countsAsFailure(o, err) && errors.As(err, &api) &&
+			(api.StatusCode == http.StatusBadRequest || api.StatusCode == http.StatusUnprocessableEntity)
+	}
+	return false
 }
 
 // overDayCost reports whether the day's spend reached its limit. spent names
@@ -122,7 +174,7 @@ func (w *dayWork) skipFixes(ctx context.Context, s *store.Scan, fs []store.Findi
 	for _, f := range fs {
 		ids = append(ids, f.ID)
 	}
-	if err := store.SkipFix(ctx, w.r.d.DB, ids, reason); err != nil {
+	if err := store.SkipFix(ctx, w.r.d.DB, w.callSite(s), ids, reason); err != nil {
 		return err
 	}
 	w.r.log.InfoContext(ctx, "fix_skipped", "project", s.Project, "repo", s.Repo, "scan", s.ID, "findings", len(ids),

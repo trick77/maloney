@@ -59,6 +59,9 @@ const (
 	FixReasonLimit = "fix_limit"
 	// FixReasonDayCost: the day's spend limit was reached.
 	FixReasonDayCost = "day_cost_limit"
+	// FixReasonModelUnavailable: a fix call before it in the scan failed for a
+	// reason that is not its finding's.
+	FixReasonModelUnavailable = "model_unavailable"
 	// FixReasonCommentRejected: the forge refused the comment that carried
 	// the proposal (MarkFixRejected).
 	FixReasonCommentRejected = "comment_rejected"

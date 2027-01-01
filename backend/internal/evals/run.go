@@ -332,7 +332,8 @@ func runSample(ctx context.Context, opt Options, c Case, ch shownChunk) Sample {
 
 // proposeFixes asks for a patch proposal for each finding in the case's files
 // the judge rated critical, one call each, and records on s what came of it. As
-// in production a hardcoded secret gets none. s is score's for ans and judged.
+// in production a withheld one (scan.FixWithheld) gets none. s is score's for
+// ans and judged.
 func proposeFixes(ctx context.Context, opt Options, c Case, ch shownChunk, ans scan.Answer, judged []scan.JudgedCandidate, s *Sample) {
 	kept := s.Kept // the findings in the case's files, in ans' order
 	for i, f := range ans.Kept {
@@ -341,7 +342,7 @@ func proposeFixes(ctx context.Context, opt Options, c Case, ch shownChunk, ans s
 		}
 		entry := kept[0].Matched
 		kept = kept[1:]
-		if judged[i].Verdict != scan.VerdictCritical || f.Category == scan.CategoryHardcodedSecret {
+		if judged[i].Verdict != scan.VerdictCritical || scan.FixWithheld(f) {
 			continue
 		}
 		at := slices.IndexFunc(c.Files, func(of File) bool { return of.Path == f.File })
@@ -404,17 +405,18 @@ func patched(c Case, at int, fix scan.Fix) Case {
 
 // movedLines is where lines are once fix is applied: below the replaced ones
 // they move by what the patch adds or takes away. A range that overlaps them
-// stays where it starts; its end moves along when it lies at or behind the end
-// of the replaced lines.
+// covers the whole replacement too: its code may stand anywhere in there now,
+// and a patch that only pushed the flaw away would pass for one that removed it.
 func movedLines(lines [2]int, fix scan.Fix) [2]int {
-	delta := strings.Count(fix.Replacement, "\n") - (fix.EndLine - fix.Line)
+	last := fix.Line + strings.Count(fix.Replacement, "\n") // of the replacement
+	delta := last - fix.EndLine
 	switch {
 	case lines[0] > fix.EndLine:
 		return [2]int{lines[0] + delta, lines[1] + delta}
-	case lines[1] >= fix.EndLine:
-		return [2]int{lines[0], max(lines[0], lines[1]+delta)}
+	case lines[1] < fix.Line:
+		return lines
 	}
-	return lines
+	return [2]int{min(lines[0], fix.Line), max(last, lines[1]+delta)}
 }
 
 // judgeAlone rates the case's own claims in ch, the case unpadded.

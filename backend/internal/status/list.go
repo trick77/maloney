@@ -171,7 +171,7 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 		v.Reason = reasonText(*r)
 	}
 	if l.Verdict == store.FindingCritical {
-		v.Fix = fixOf(f)
+		v.Fix = fixOf(l)
 	}
 
 	v.Place = oneLine(f.File) + ":" + strconv.Itoa(l.Seen.Line)
@@ -230,9 +230,13 @@ type fixView struct {
 	Notes               []string
 }
 
-// fixOf shows what the finding's PR comment shows (report.FixOf), and why it
-// holds less than a proposal, which the comment leaves out.
-func fixOf(f store.Finding) fixView {
+// fixOf shows the judged row's proposal, as the PR comment does
+// (report.FixOf), and why it holds less than one, which the comment leaves out.
+// The comment drops a proposal written for another version of the file than the
+// one it names; here it stays, without its line numbers: they would be read
+// against the place beside it, which is the latest sighting's.
+func fixOf(l store.ListedFinding) fixView {
+	f := l.Finding
 	why := ""
 	if r := f.FixReason; r != nil {
 		why = fixReasonText(*r)
@@ -246,7 +250,13 @@ func fixOf(f store.Finding) fixView {
 		return fixView{Caption: "How to fix", Text: report.RotateSecretEN}
 	case store.FixProposed:
 		v = fixView{Caption: fmt.Sprintf("Suggested change, replaces line %d", fix.Line), Code: fix.Code, Text: fix.Hint}
-		if fix.EndLine > fix.Line {
+		switch {
+		case !l.FixInPlace:
+			v.Caption = "Suggested change, written for an earlier version of this file"
+			if l.JudgedCommitID != "" {
+				v.Caption += " (commit " + shortSHA(l.JudgedCommitID) + ")"
+			}
+		case fix.EndLine > fix.Line:
 			v.Caption = fmt.Sprintf("Suggested change, replaces lines %d–%d", fix.Line, fix.EndLine)
 		}
 		v.Notes = append(v.Notes, "Proposed by a model, not tested.")

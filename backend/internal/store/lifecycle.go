@@ -64,6 +64,11 @@ type ListedFinding struct {
 	Verdict string
 	// Seen is where a scan last found it.
 	Seen Sighting
+	// JudgedCommitID is the commit the judged row's scan read, which the line
+	// numbers of its patch proposal are of, "" when that scan is gone. FixInPlace:
+	// they hold at Seen too, as that is the judged row itself or the same blob.
+	JudgedCommitID string
+	FixInPlace     bool
 	// Report is its last report, nil when it was never posted.
 	Report *ReportedIn
 	// Mute is the newest mute that silences it, nil unless muted.
@@ -116,15 +121,16 @@ func ListFindings(ctx context.Context, q Querier, f FindingFilter) ([]ListedFind
 	var at []refs
 	err = eachRow(ctx, q, "list findings", func(rows *sql.Rows) error {
 		var id, scanID int64
-		var state, verdict, commit string
+		var state, verdict, commit, judgedCommit string
+		var inPlace bool
 		var line, endLine int
 		var prRow, comment, mute *int64
 		var posted *string
 		if err := rows.Scan(&id, &state, &verdict, &scanID, &commit, &line, &endLine, &prRow, &comment, &posted,
-			&mute); err != nil {
+			&mute, &judgedCommit, &inPlace); err != nil {
 			return err
 		}
-		out = append(out, ListedFinding{State: state, Verdict: verdict,
+		out = append(out, ListedFinding{State: state, Verdict: verdict, JudgedCommitID: judgedCommit, FixInPlace: inPlace,
 			Seen: Sighting{ScanID: scanID, CommitID: commit, Line: line, EndLine: endLine}})
 		at = append(at, refs{id: id, prRow: prRow, comment: comment, mute: mute, at: posted})
 		return nil
@@ -144,10 +150,13 @@ func ListFindings(ctx context.Context, q Querier, f FindingFilter) ([]ListedFind
 		                   ELSE ?11 END AS state
 		    FROM flaws)
 		SELECT l.id, l.state, l.verdict, seen.scan_id, coalesce(s.commit_id, ''), seen.line, seen.end_line,
-		       posted.scan_pr_id, posted.comment_id, posted.reported_at, l.mute_id
+		       posted.scan_pr_id, posted.comment_id, posted.reported_at, l.mute_id,
+		       coalesce(js.commit_id, ''), seen.id = judged.id OR coalesce(seen.file_oid = judged.file_oid, 0)
 		FROM listed l
 		JOIN findings seen ON seen.id = l.seen_id
+		JOIN findings judged ON judged.id = l.id
 		LEFT JOIN scans s ON s.id = seen.scan_id
+		LEFT JOIN scans js ON js.id = judged.scan_id
 		LEFT JOIN findings posted ON posted.id = l.posted_id
 		WHERE (?4 = '[]' OR l.state IN (SELECT value FROM json_each(?4)))
 		  AND (?5 = '[]' OR l.verdict IN (SELECT value FROM json_each(?5)))

@@ -465,9 +465,12 @@ type fakeModel struct {
 	failProfiles int
 	// failJudges fails that many judge calls before answering again.
 	failJudges int
-	// failFixes fails that many fix calls before answering again; garbleFixes
-	// answers that many with prose instead of the object.
+	// failFixes fails that many fix calls, as fixOutcome with fixErr, before
+	// answering again; garbleFixes answers that many with prose instead of the
+	// object.
 	failFixes, garbleFixes int
+	fixOutcome             llm.Outcome
+	fixErr                 error
 	// onFix runs before the n-th fix call (1-based) answers.
 	onFix func(n int)
 	// onScan runs before the n-th scan call (1-based) answers.
@@ -604,7 +607,7 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 			onFix(nthFix)
 		}
 		if fail {
-			return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("fix timed out")
+			return "", llm.CallCost{}, m.fixOutcome, m.fixErr
 		}
 		if garble {
 			return "I cannot help with that.", cost, llm.OutcomeOK, nil

@@ -295,6 +295,42 @@ func TestFindingsListFix(t *testing.T) {
 	}
 }
 
+// Beside a place at a later commit the proposal's line numbers stand only when
+// the file is the same there.
+func TestFindingsListFixSeenLater(t *testing.T) {
+	const numbered, earlier = "Suggested change, replaces lines 42–44</p>", "Suggested change, written for an earlier version of this file"
+	o1, o2 := "o1", "o2"
+	for name, tc := range map[string]struct {
+		judged, seen *string
+		scanGone     bool
+		want         string
+	}{
+		"same blob":               {&o1, &o1, false, numbered},
+		"another blob":            {&o1, &o2, false, earlier + " (commit a1b2c3d4e5)</p>"},
+		"unknown":                 {nil, nil, false, earlier + " (commit a1b2c3d4e5)</p>"},
+		"another blob, scan gone": {&o1, &o2, true, earlier + "</p>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, s := statsDeps(t)
+			first := s.ended("alpha", "PAY", "api", listCommit, store.ScanCompleted, "", t0, t0)
+			id := s.flaw(first, store.FindingCritical, "critical", t0, store.Finding{Headline: "Flaw", FileOID: tc.judged})
+			s.fixed(id, "alpha", "PAY", "api", t0, store.FindingFix{Status: store.FixProposed, Line: 42, EndLine: 44, Replacement: "fixedCode()"})
+			later := s.ended("alpha", "PAY", "api", "ffff000011112222", store.ScanCompleted, "", t0, t0)
+			s.flaw(later, store.FindingRepeat, "", t0, store.Finding{Headline: "Flaw", FileOID: tc.seen, RepeatOf: &id,
+				File: "src/pay.go", Line: 90, EndLine: 90})
+			if tc.scanGone {
+				_, err := s.db.ExecContext(t.Context(), `DELETE FROM scans WHERE id = ?`, first)
+				s.must(err)
+			}
+			_, list := cutAt(t, page(t, d, "/findings?team=alpha"))
+			wantAll(t, list, "src/pay.go:90", "<pre>fixedCode()</pre>", `<p class="cap">`+tc.want)
+			if tc.want != numbered && strings.Contains(list, "42") {
+				t.Errorf("names a line of the earlier version: %s", list)
+			}
+		})
+	}
+}
+
 // Every text a model or a reviewer wrote is shown as text: no element, no
 // link, no reordering character of theirs reaches the page.
 func TestFindingsListIsInert(t *testing.T) {

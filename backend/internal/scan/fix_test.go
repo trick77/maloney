@@ -51,13 +51,127 @@ func TestValidateFix(t *testing.T) {
 		"noop":            {1, 4, "def f(q):\n\n    run(q)\n    return 1\n", hint, hintOnly(FixNoop)},
 		"re-indented":     {2, 2, "        run(q)", hint, Fix{Status: FixProposed, Line: 2, EndLine: 2, Replacement: "        run(q)", Hint: hint}},
 	} {
-		if got := ValidateFix(c.line, c.end, c.replacement, c.hint, shown); got != c.want {
+		if got := ValidateFix(c.line, c.end, c.replacement, c.hint, "a.py", shown); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", name, got, c.want)
 		}
 	}
-	got := ValidateFix(0, 0, "", strings.Repeat("ä ", MaxFixHint), shown)
+	got := ValidateFix(0, 0, "", strings.Repeat("ä ", MaxFixHint), "a.py", shown)
 	if n := len([]rune(got.Hint)); got.Status != FixHintOnly || n == 0 || n > MaxFixHint {
 		t.Errorf("long hint: %d runes, %+v", n, got)
+	}
+}
+
+// Plain code is no secret, a literal is: what a patch may hold, by file.
+func TestValidateFixSecrets(t *testing.T) {
+	random := "q7Rz2" + "Lm9Xv4" + "Tb8Wc1Kd6Np3"
+	for _, c := range []struct {
+		file, before, replacement, after string
+		secret                           bool
+	}{
+		{"A.java", "", "new ObjectInputStream(new ByteArrayInputStream(data))", "", false},
+		{"a.py", "", "password = settings.DB_PASSWORD", "", false},
+		{"a.ts", "", "password: req.body.password,", "", false},
+		{"a.ts", "", "password: hash,", "", false},
+		{"a.ts", "", "token: string,", "", false},
+		{"a.py", "", `password = os.environ["DB_PASSWORD"]`, "", false},
+		{"a.ts", "", `const secret = process.env.JWT_SECRET ?? "";`, "", false},
+		{"a.py", "", `password = ""`, "", false},
+		{"a.py", "", `password = "<password>"`, "", false},
+		{"a.py", "", `password = "change-me"`, "", false},
+		{"a.ts", "", "token: `${req.token}`,", "", false},
+		{"a.py", "", `token = f"{scheme}{value}"`, "", false},
+		{"a.ts", "", `token_type: "bearer",`, "", false},
+		{"a.ts", "", `password: "Enter your password",`, "", false},
+		{"A.java", "", `q = "SELECT 1 WHERE token = '" + token + "'";`, "", false},
+		{"A.java", "", `q = "SELECT 1 WHERE token='"+token+"'";`, "", false},
+		{"a.html", "", `<input type="password" name="current">`, "", false},
+		{"A.java", "", `Class.forName("ByteArrayInputStreamFactoryImpl")`, "", false},
+		{"A.java", "", "AES256GcmB64KeyV2Decoder9x(data)", "", false},
+		{"a.py", "", `password = "hunter2pass"`, "", true},
+		{"a.py", "", `password = 'hunter2pass'`, "", true},
+		{"a.py", "", `password = """hunter2pass"""`, "", true},
+		{"a.py", "", `password: str = "hunter2pass"`, "", true},
+		{"a.go", "", `const password string = "hunter2pass"`, "", true},
+		{"a.go", "", `password := "hunter2pass"`, "", true},
+		{"a.go", "", "apiKey = `hunter2pass`", "", true},
+		{"a.rb", "", `{ :password => "hunter2pass" }`, "", true},
+		{"a.py", "", `cfg["token"] = b"hunter2pass"`, "", true},
+		{"a.ts", "", "\"x-api-key\": \"hunter2pass\",", "", true},
+		{"a.sql", "", "password: '${DB_PASSWORD:-hunter2pass}'", "", true},
+		{"a.go", "", `sign("` + random + `", body)`, "", true},
+		{"a.go", "", `sign("` + random, "", true},
+		{"a.go", "", "AKIA" + "ABCDEFGHIJKLMNOP", "", true},
+		// The neighbours: a key out there gives the literal away, a secret of
+		// their own is not the patch's.
+		{"A.java", "String dbPassword =", `    "hunter2pass" + req.getParameter("x");`, "", true},
+		{"A.java", "String name =", `    "hunter2pass" + req.getParameter("x");`, "", false},
+		{"a.py", "", `password = \`, `    "hunter2pass"`, false},
+		{"a.py", "", `password =`, `    "hunter2pass"`, true},
+		{"a.py", `password = "hunter2pass"`, "run(quote(q))", `token = "hunter2pass"`, false},
+		// Unquoted, a value and an identifier look the same: the file decides.
+		{"app.yaml", "", "password: hunter2pass", "", true},
+		{"app.yaml", "password:", "  hunter2pass", "", true},
+		{"conf/db.properties", "", "db.password=hunter2pass", "", true},
+		{"Dockerfile.prod", "", "DB_PASSWORD=hunter2pass", "", true},
+		{"app.yaml", "", "password: ${DB_PASSWORD}", "", false},
+	} {
+		shown := map[int]string{1: c.before, 2: "old", 3: c.after}
+		got := ValidateFix(2, 2, c.replacement, "h", c.file, shown)
+		if want := map[bool]string{true: FixSecretInText}[c.secret]; got.Reason != want || (got.Status == FixProposed) == c.secret {
+			t.Errorf("%s: %q after %q: %+v, want secret %v", c.file, c.replacement, c.before, got, c.secret)
+		}
+	}
+}
+
+// Withheld is the fix of a hardcoded secret and of evidence that holds a secret
+// by the rule for a replacement in that file, not by the one for masking.
+func TestFixWithheld(t *testing.T) {
+	for _, c := range []struct {
+		file, category string
+		evidence       []string
+		want           bool
+	}{
+		{"A.java", "unsafe_deserialization", []string{"new ObjectInputStream(new ByteArrayInputStream(data))"}, false},
+		{"a.ts", "injection", []string{"password: hash,"}, false},
+		{"a.go", "injection", nil, false},
+		{"a.go", CategoryHardcodedSecret, []string{"run(q)"}, true},
+		{"A.java", "injection", []string{"run(q);", `String dbPassword = "hunter2pass";`}, true},
+		{"A.java", "injection", []string{"String dbPassword =", `    "hunter2pass";`}, true},
+		{"app.yaml", "unsafe_config", []string{"password: hunter2pass"}, true},
+		{"app.yaml", "unsafe_config", []string{"password:", "  hunter2pass"}, true},
+		{"app.yaml", "unsafe_config", []string{"password: ${DB_PASSWORD}"}, false},
+	} {
+		if got := FixWithheld(Finding{File: c.file, Category: c.category, Evidence: c.evidence}); got != c.want {
+			t.Errorf("%s, %s, %q: %v, want %v", c.file, c.category, c.evidence, got, c.want)
+		}
+	}
+}
+
+// What the prompt put around the code, or a model likes to, is no code.
+func TestValidateFixMalformed(t *testing.T) {
+	shown := map[int]string{1: "a(", 2: "b", 3: "+c)"}
+	for replacement, want := range map[string]string{
+		"   42  run(q)":                    FixMalformed,
+		"   42  run(q)\n\n   43\n   44  }": FixMalformed,
+		"```python\nrun(q)\n```":           FixMalformed,
+		"```\nrun(q)":                      FixMalformed,
+		"run(q)\n~~~":                      FixMalformed,
+		"-run(q)\n+run(quote(q))":          FixMalformed,
+		"+    run(quote(q))":               FixMalformed,
+		"   42  run(q)\nrun(q)":            "",
+		"42":                               "",
+		"    + \" WHERE id = ?\"":          "",
+		"- a\n- b":                         "",
+		"x = '```'":                        "",
+	} {
+		got := ValidateFix(1, 2, replacement, "h", "a.py", shown)
+		if got.Reason != want || (got.Status == FixProposed) != (want == "") {
+			t.Errorf("%q: %+v, want reason %q", replacement, got, want)
+		}
+	}
+	// Code that starts so itself.
+	if got := ValidateFix(3, 3, "+d)", "h", "a.js", shown); got.Status != FixProposed {
+		t.Errorf("a line that began with + before: %+v", got)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/trick77/ship/kit/waittest"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/maloney/internal/config"
 	"github.com/trick77/maloney/internal/llm"
@@ -108,33 +109,91 @@ func TestFixProposed(t *testing.T) {
 	}
 }
 
-// A fix call without a usable answer costs its finding the proposal, nothing
-// else: the next finding is asked for, the scan completes without a failure
-// at its cursor, the day ends as any other.
+// A fix call without a usable answer costs its finding the proposal; the scan
+// completes without a failure at its cursor and is reported, the day ends as
+// any other. What the finding's own prompt or answer brought about leaves the
+// next finding its call; anything else would meet that one too, and ends them.
 func TestFixCallFailed(t *testing.T) {
+	api := func(status int, message string) error { return &llmwire.APIError{StatusCode: status, Message: message} }
 	for name, c := range map[string]struct {
-		set     func(*fakeModel)
+		garble  bool
 		outcome llm.Outcome
+		err     error
+		goesOn  bool
 	}{
-		"failed":      {func(m *fakeModel) { m.failFixes = 1 }, llm.OutcomeTimedOut},
-		"unparseable": {func(m *fakeModel) { m.garbleFixes = 1 }, llm.OutcomeUnparseable},
+		"unparseable":  {garble: true, outcome: llm.OutcomeUnparseable, goesOn: true},
+		"too large":    {outcome: llm.OutcomeTooLarge, err: api(413, "too long"), goesOn: true},
+		"refused":      {outcome: llm.OutcomeError, err: api(400, "content filter"), goesOn: true},
+		"timed out":    {outcome: llm.OutcomeTimedOut, err: llmwire.ErrCallCap},
+		"rate limited": {outcome: llm.OutcomeRateLimited, err: llmwire.ErrRateLimited},
+		"key refused":  {outcome: llm.OutcomeError, err: llmwire.ErrAuth},
+		"key budget":   {outcome: llm.OutcomeError, err: api(400, "Budget has been exceeded")},
+		"gateway down": {outcome: llm.OutcomeError, err: api(502, "bad gateway")},
+		"no transport": {outcome: llm.OutcomeError, err: errors.New("connection refused")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := fixEnv(t, 20)
-			c.set(e.model)
-			e.addRepo("PRJ", "a", goFiles(2))
+			if c.garble {
+				e.model.garbleFixes = 1
+			} else {
+				e.model.failFixes, e.model.fixOutcome, e.model.fixErr = 1, c.outcome, c.err
+			}
+			e.addRepo("PRJ", "a", goFiles(5))
 
 			e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
 			s := e.wantCompleted("a")
-			e.wantFixCalls(2)
-			fs := e.findings(s.ID)
-			if len(fs) != 2 || fixOf(fs[0]) != store.FixFailed+"/"+c.outcome.String() || fixOf(fs[1]) != store.FixProposed {
-				t.Errorf("fixes = %v, want the first failed as %s, the second proposed", e.fixCounts(s.ID), c.outcome)
+			calls, rest := 1, store.FixSkipped+"/"+store.FixReasonModelUnavailable
+			if c.goesOn {
+				calls, rest = 5, store.FixProposed
+			}
+			e.wantFixCalls(calls)
+			failed := store.FixFailed + "/" + c.outcome.String()
+			if got := e.fixCounts(s.ID); fixOf(e.findings(s.ID)[0]) != failed || got[failed] != 1 || got[rest] != 4 {
+				t.Errorf("fixes = %v, want the first %s, the other 4 %s", got, failed, rest)
 			}
 			if got := e.dayOutcome("t1", day1); got != store.DayNothingToScan {
 				t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
 			}
 		})
+	}
+}
+
+// The scan's rows are purged during its first fix call: that call stays in the
+// ledger once, none follows, and the scan ends as on a purge at any other time.
+func TestFixPurged(t *testing.T) {
+	e := fixEnv(t, 20)
+	e.addRepo("OPS", "a", goFiles(3))
+	e.addRepo("PRJ", "b", map[string]string{"clean.go": "package main\n"})
+	e.claim("t1", whole("OPS"))
+	e.model.onFix = func(int) { e.unclaim(t.Context(), "t1", true, whole("OPS")) }
+
+	e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
+	e.wantFixCalls(1)
+	if got := e.scannedRepos("t1"); !equalRepos(got, "b") || e.hasClone("t1", "OPS", "a") {
+		t.Errorf("scans = %v, want b alone and a's clone gone", got)
+	}
+	if got := e.dayOutcome("t1", day1); got != store.DayNothingToScan {
+		t.Errorf("outcome = %q, want %q", got, store.DayNothingToScan)
+	}
+}
+
+// A finding muted during its fix call gets no proposal and costs no other its
+// own.
+func TestFixOfMuted(t *testing.T) {
+	e := fixEnv(t, 20)
+	e.addRepo("PRJ", "a", goFiles(3))
+	e.model.onFix = func(n int) {
+		if n == 1 {
+			if _, err := e.db.ExecContext(t.Context(), `UPDATE findings SET status = 'muted' WHERE file = 'f01.go'`); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
+	s := e.wantCompleted("a")
+	e.wantFixCalls(3)
+	if got := e.fixCounts(s.ID); got[""] != 1 || got[store.FixProposed] != 2 {
+		t.Errorf("fixes = %v, want 2 proposed, none for the muted one", got)
 	}
 }
 
@@ -167,6 +226,33 @@ func TestFixOnlyNewCritical(t *testing.T) {
 	fs := e.findings(e.wantCompleted("a").ID)
 	if len(fs) != 1 || fs[0].RepeatOf == nil || fixOf(fs[0]) != "" {
 		t.Errorf("day 2's findings = %+v, want one repeat without a fix", fs)
+	}
+}
+
+// Evidence that holds a secret leaves its finding without a call and a status;
+// a class name that only masking takes for one does not.
+func TestFixWithheld(t *testing.T) {
+	e := fixEnv(t, 20)
+	e.scan.ChunkTokens = 100 * fixShare
+	java := func(line string) string { return "class A {\n\n  void f() {\n    " + line + " // VULN\n  }\n}\n" }
+	e.addRepo("PRJ", "a", map[string]string{
+		"Read.java": java("new ObjectInputStream(new ByteArrayInputStream(data));"),
+		"Db.java":   java(`String dbPassword = "Winter2026!prod";`),
+	})
+
+	e.runDay(e.runner(), team("t1", whole("PRJ")), day1)
+	s := e.wantCompleted("a")
+	e.wantFixCalls(1)
+	fs := e.findings(s.ID)
+	if len(fs) != 2 {
+		t.Fatalf("findings = %+v, want 2", fs)
+	}
+	for _, f := range fs {
+		want := map[string]string{"Read.java": store.FixProposed}[f.File]
+		if f.Status != store.FindingCritical || !f.HasSecret || f.Category == scan.CategoryHardcodedSecret || fixOf(f) != want {
+			t.Errorf("%s (%s) = %s, masked %t, fix %q; want critical, masked, fix %q", f.File, f.Category, f.Status,
+				f.HasSecret, fixOf(f), want)
+		}
 	}
 }
 

@@ -90,6 +90,8 @@ func TestRun_fixes(t *testing.T) {
 	longer := patch(2, 2, strings.TrimSuffix(strings.Repeat("added\n", 21), "\n"))
 	moved := at(31, "injection")
 	moved.Evidence = []string{"line 11"}
+	inside := at(22, "injection")
+	inside.Evidence = []string{"line 11"}
 	for _, tc := range []struct {
 		name   string
 		asker  fixAsker
@@ -101,6 +103,10 @@ func TestRun_fixes(t *testing.T) {
 			FixOutcome{Entry: "crit", Status: scan.FixProposed, StillCaught: &no},
 			Totals{FixAsked: 1, FixProposed: 1, FixChecked: 1}, 2},
 		{"caught again, further down", fixAsker{found: crit, fix: longer, again: []scan.Finding{moved}},
+			FixOutcome{Entry: "crit", Status: scan.FixProposed, StillCaught: &yes},
+			Totals{FixAsked: 1, FixProposed: 1, FixChecked: 1, FixStillCaught: 1}, 2},
+		{"caught again, inside a longer replacement", fixAsker{found: crit, fix: patch(10, 12, strings.Repeat("added\n", 12)+"line 11\nadded\nadded"),
+			again: []scan.Finding{inside}},
 			FixOutcome{Entry: "crit", Status: scan.FixProposed, StillCaught: &yes},
 			Totals{FixAsked: 1, FixProposed: 1, FixChecked: 1, FixStillCaught: 1}, 2},
 		{"another category at its place", fixAsker{found: crit, fix: patch(1, 1, "safe()"), again: []scan.Finding{at(11, "xss")}},
@@ -128,6 +134,8 @@ func TestRun_fixes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, before := critToy(), critToy()
+			// Its first line alone: the rest of the range is the patch's to move.
+			c.Expected[0].Lines[1], before.Expected[0].Lines[1] = 10, 10
 			tc.asker.of = critToy()
 			r, err := Run(t.Context(), options(tc.asker), []Case{c})
 			if err != nil {
@@ -200,16 +208,29 @@ func TestStoredRun_fixTotals(t *testing.T) {
 
 func TestRun_noFixForSecret(t *testing.T) {
 	t.Parallel()
-	c := critToy()
-	c.Expected[0].Category = scan.CategoryHardcodedSecret
-	asked := &recorder{Asker: fixAsker{of: c, found: []scan.Finding{at(11, scan.CategoryHardcodedSecret)}, fix: patch(11, 11, "safe()")}}
-	r, err := Run(t.Context(), options(asked), []Case{c})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := r.Cases[0].Chunks[0].Samples[0]
-	if len(s.CriticalCaught) != 1 || len(asked.fixes) != 0 || s.Fixes != nil || s.Fix != nil || !r.FixMeasured {
-		t.Errorf("%d fix calls, sample %+v", len(asked.fixes), s)
+	for _, tc := range []struct {
+		category, line string
+		calls          int
+	}{
+		{scan.CategoryHardcodedSecret, "line 11", 0},
+		{"injection", `password = "hunter2pass"`, 0},
+		// Masked, but no secret.
+		{"injection", "new ObjectInputStream(new ByteArrayInputStream(data))", 1},
+	} {
+		c := critToy()
+		c.Files[0].Content = strings.Replace(c.Files[0].Content, "line 11\n", tc.line+"\n", 1)
+		c.Expected[0].Category = tc.category
+		f := at(11, tc.category)
+		f.Evidence = []string{tc.line}
+		asked := &recorder{Asker: fixAsker{of: c, found: []scan.Finding{f}, fix: patch(11, 11, "safe()")}}
+		r, err := Run(t.Context(), options(asked), []Case{c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := r.Cases[0].Chunks[0].Samples[0]
+		if len(s.CriticalCaught) != 1 || len(asked.fixes) != tc.calls || len(s.Fixes) != tc.calls || (s.Fix != nil) != (tc.calls > 0) || !r.FixMeasured {
+			t.Errorf("%s, %s: %d fix calls, want %d; sample %+v", tc.category, tc.line, len(asked.fixes), tc.calls, s)
+		}
 	}
 }
 
@@ -292,8 +313,10 @@ func TestMovedLines(t *testing.T) {
 		{[2]int{13, 14}, [2]int{15, 16}, [2]int{11, 12}},
 		{[2]int{10, 12}, [2]int{10, 14}, [2]int{10, 10}},
 		{[2]int{8, 20}, [2]int{8, 22}, [2]int{8, 18}},
-		{[2]int{9, 11}, [2]int{9, 11}, [2]int{9, 11}},
-		{[2]int{12, 12}, [2]int{12, 14}, [2]int{12, 12}},
+		{[2]int{9, 11}, [2]int{9, 14}, [2]int{9, 10}},
+		{[2]int{10, 10}, [2]int{10, 14}, [2]int{10, 10}},
+		{[2]int{12, 12}, [2]int{10, 14}, [2]int{10, 10}},
+		{[2]int{12, 20}, [2]int{10, 22}, [2]int{10, 18}},
 	} {
 		if got := movedLines(tc.lines, longer); got != tc.longer {
 			t.Errorf("%v, longer: %v, want %v", tc.lines, got, tc.longer)

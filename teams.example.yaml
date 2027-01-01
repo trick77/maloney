@@ -15,8 +15,8 @@
 # like a secret); it is never built or tested, so review it before applying it. It is a plain code block, not a
 # suggestion Bitbucket can apply: the report PR does not change that file. There is no switch, it is always on: at most
 # one extra model call per critical finding on the team's key, at most 20 per scan, none once the day's USD limit is
-# reached. A hardcoded secret gets no such call but the advice to rotate it. The team notes above are not shown to this
-# call.
+# reached. A hardcoded secret gets no such call but the advice to rotate it, a finding whose quoted lines may hold a
+# secret gets none either. The team notes above are not shown to this call.
 teams:
   - slug: payments                  # [a-z0-9][a-z0-9-]*; the webhook path segment and the DB key
     projects:                       # optional: without it the team holds only what it claims through POST /onboard;

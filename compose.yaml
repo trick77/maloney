@@ -1,6 +1,3 @@
-# The bitbucket mode's stack (teams, Bitbucket Data Center); for the github mode
-# see compose.github.yaml.
-#
 # One maloney service. Bitbucket must reach it for the
 # webhook (put it behind your reverse proxy); the scans themselves are outbound
 # only.
@@ -72,9 +69,6 @@ services:
       # change here needs only the port mapping below to follow.
       BACKEND_ADDR: ":8080"
       BACKEND_LOG_LEVEL: "${BACKEND_LOG_LEVEL:-info}"
-      # From .env; unset means bitbucket. With github the start aborts over
-      # BACKEND_TEAMS_CONFIG below: that mode's stack is compose.github.yaml.
-      BACKEND_MODE: "${BACKEND_MODE:-}"
       BACKEND_TEAMS_CONFIG: /config/teams.yaml
       # Empty fallbacks: config.Load treats unset and blank alike and applies
       # its own default, so this file restates no value.

@@ -1,7 +1,5 @@
 # One block per team. Secrets are never written here: each *_env key names the
 # environment variable that holds the value. Unknown keys disable the team.
-# These names belong to the github mode and abort the start here, so give a team's secret another one:
-# BACKEND_GITHUB_TOKEN, BACKEND_REPOS_CONFIG, BACKEND_LLM_MODEL, BACKEND_LLM_API_KEY, BACKEND_LLM_REASONING_EFFORT.
 #
 # A scanned repository can hold .maloney/context.md on its default branch: up to 2000 characters (the rest is cut) on
 # what the code does not show, such as what is exposed, what stands in front of the service, which directories are

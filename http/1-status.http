@@ -3,7 +3,6 @@
 # commit secret or token.
 #   {{secret}}  the team's webhook secret (from the maloney admin): authenticates every call
 #   {{token}}   your own access token with admin on the targets, NOT the team bot's token (it has no admin)
-# On GitHub every target is a repository, OWNER/repo; there are no whole projects.
 
 ### Status of everything the team holds: ownership, bot write access, webhook state, stray repo hooks. No writes.
 POST {{host}}/onboard/{{team}}

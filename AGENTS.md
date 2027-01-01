@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Daily security scan of Bitbucket Data Center 10.x (on-prem) and github.com repos.
+Daily security scan of Bitbucket Data Center 10.x (on-prem) repos.
 Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, plumbing from ship's kit.
 
 ## Commands
@@ -18,24 +18,16 @@ Go module in `backend/`, SQLite (`ncruces/go-sqlite3`, pure Go) under `/data`, p
 ## Rules
 
 - Env vars `BACKEND_*` only, all in `config.go`; invalid values abort the boot naming the variable.
-- Two modes, strictly apart (`BACKEND_MODE`): `bitbucket` = teams, `github` = repo list, no team support, owner's
-  decision. A `github:` block in `teams.yaml` disables its team; never bring it back.
-- github mode never writes to the forge: no PR, comment, webhook, onboarding. Read-only token, findings only on the
-  status page. Why: a PR comment on a public repo publishes an unfixed flaw. Price accepted: no mute, no PR as work
-  item. No write path there without the owner.
-- github mode = one implicit team, slug `github`: DB key + clone dir of every install. Never change it, findings would
-  be orphaned. No team word in its UI or docs.
-- One data dir per mode. Switching modes on an existing one: not supported, no migration.
-- bitbucket mode, `teams.yaml`: secrets as env var names, never values. Unknown key or bad value disables that team
-  only, logged `team_disabled` with `team` and `reason`; file faults (unparseable, duplicate slug, two teams claiming
-  one repo on one server) abort. github mode: every config fault aborts, nothing is left to run without its one team.
-- Every team log line carries the `team` attr, github mode too.
-- Forge-specific code only in `internal/bitbucket`, `internal/github`, `config`, `app`; everything else speaks
-  `internal/forge`.
+- `teams.yaml`: secrets as env var names, never values. Unknown key or bad value disables that team only, logged
+  `team_disabled` with `team` and `reason`; file faults (unparseable, duplicate slug, two teams claiming one repo on
+  one server) abort.
+- Every team log line carries the `team` attr.
+- Bitbucket-specific code only in `internal/bitbucket`, `config`, `app`; everything else speaks `internal/forge` and
+  takes formats and wording from `config`.
 - No secret in logs, the DB, `/readyz` or the status page.
 - Login = `BACKEND_ADMIN_TOKEN` (required) + optional OIDC, token only while the provider is down. Stateless signed
   cookie (kit's `kit/auth`), no session table, so no revocation; the token derives its key: rotating it logs everyone
-  out. Only the status tabs sit behind it; onboarding and webhook (bitbucket mode only) keep their own secrets.
+  out. Only the status tabs sit behind it; onboarding and webhook keep their own secrets.
 - DB: read `docs/schema.md` first, regenerate per its header; `model.go` comments feed it too. Fields of
   table-bound types are not in it: nothing checks a field against a column. Never edit an applied migration.
 - Tests: real SQLite file in `t.TempDir()`, never `:memory:`. Wait on events (`kit/waittest`), never sleeps.

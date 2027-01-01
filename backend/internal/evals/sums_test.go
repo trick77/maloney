@@ -184,10 +184,14 @@ func TestSpent(t *testing.T) {
 	if len(kinds) != 3 || nano != 0 || calls != 0 || all.Runs != 0 || all.Unpriced != 0 {
 		t.Errorf("kinds %+v do not add up to all", kinds)
 	}
-	r := Report{Cases: []CaseResult{{JudgeAlone: &CallStat{Calls: 1, NanoUSD: 5},
+	r := Report{Cases: []CaseResult{{JudgeAlone: &CallStat{Calls: 1, NanoUSD: 5}, JudgeRecheck: &CallStat{Calls: 4, NanoUSD: 9},
 		Chunks: []ChunkResult{{Samples: []Sample{{Scan: CallStat{Calls: 2, NanoUSD: 7, Unpriced: 1}}}}}}}}
-	if got := r.Spent(); got.Calls != 3 || got.NanoUSD != 12 || got.Unpriced != 1 {
+	if got := r.Spent(); got.Calls != 7 || got.NanoUSD != 21 || got.Unpriced != 1 {
 		t.Errorf("got %+v", got)
+	}
+	steps := r.Steps()
+	if last := steps[len(steps)-1]; len(steps) != 4 || last.Name != "recheck" || last.Sum.Calls != 4 || last.Sum.NanoUSD != 9 {
+		t.Errorf("steps %+v, want the recheck last", steps)
 	}
 }
 

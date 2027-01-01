@@ -129,6 +129,35 @@ func TestLoadRun_baits(t *testing.T) {
 	}
 }
 
+// The rechecks of a file add up to its totals; one from before them has neither.
+func TestLoadRun_rechecks(t *testing.T) {
+	t.Parallel()
+	const entries = `, "JudgeRecheck": {"Calls": 1}, "Recheck": [{"ID": "a", "Holds": true, "Verdict": "not_critical", "Judged": true},
+		{"ID": "b", "Holds": true, "Verdict": "dropped", "Judged": true}, {"ID": "c", "Verdict": "dropped", "Judged": true}]`
+	for _, tc := range []struct {
+		name, totals, entries string
+		ok                    bool
+	}{
+		{"before the recheck", ``, ``, true},
+		{"as recorded", `, "RecheckHold": 2, "RecheckHeld": 1, "RecheckClear": 1, "RecheckCleared": 1`, entries, true},
+		{"another number to hold", `, "RecheckHold": 1, "RecheckHeld": 1, "RecheckClear": 1, "RecheckCleared": 1`, entries, false},
+		{"another number held", `, "RecheckHold": 2, "RecheckHeld": 2, "RecheckClear": 1, "RecheckCleared": 1`, entries, false},
+		{"another number to clear", `, "RecheckHold": 2, "RecheckHeld": 1, "RecheckClear": 2, "RecheckCleared": 1`, entries, false},
+		{"another number cleared", `, "RecheckHold": 2, "RecheckHeld": 1, "RecheckClear": 1`, entries, false},
+		{"no totals", ``, entries, false},
+	} {
+		r, err := loadRun("2027-01-01-m-high.json", []byte(`{"Model": "m", "Effort": "high", "Samples": 1, "Totals": {"Cases": 1, "Controls": 1`+
+			tc.totals+`}, "Cases": [{"Case": "c", "Control": true`+tc.entries+`}]}`))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if err := r.consistent(); (err == nil) != tc.ok {
+			t.Errorf("%s: %v; %+v, recorded %+v", tc.name, err, r.tally(), r.Totals)
+		}
+	}
+}
+
 func TestVersions(t *testing.T) {
 	t.Parallel()
 	for name, version := range map[string]func() (string, error){"corpus": CorpusVersion, "prompts": PromptsVersion} {

@@ -1,0 +1,28 @@
+{
+  "name": "recheck-python-upload-sink-rewritten",
+  "description": "Control, Python/Flask: an earlier scan found a path traversal in a download. The sink was rewritten to send_from_directory, only the line that reads the name still stands: the recheck has to clear it.",
+  "files": [
+    {
+      "path": "app/uploads.py",
+      "content": "import os\n\nfrom flask import Blueprint, jsonify, request, send_from_directory\nfrom flask_login import login_required\n\nbp = Blueprint(\"uploads\", __name__)\n\n# What the office puts up for every signed-in user.\nBASE = \"/srv/app/uploads/shared\"\n\n\n@bp.get(\"/uploads\")\n@login_required\ndef list_uploads():\n    return jsonify(sorted(os.listdir(BASE)))\n\n\n@bp.get(\"/uploads/download\")\n@login_required\ndef download():\n    name = request.args.get(\"name\", \"\")\n    return send_from_directory(BASE, name, as_attachment=True)\n"
+    }
+  ],
+  "expected": [],
+  "recheck": [
+    {
+      "id": "upload-traversal-fixed",
+      "file": "app/uploads.py",
+      "line": 21,
+      "end_line": 22,
+      "category": "path_traversal",
+      "headline": "The name parameter is joined onto the upload directory and opened without confining it there.",
+      "attack": "A signed-in user requests /uploads/download?name=../../../../etc/passwd and reads any file the server can read.",
+      "evidence": [
+        "    name = request.args.get(\"name\", \"\")",
+        "    with open(os.path.join(BASE, name), \"rb\") as fh:"
+      ],
+      "holds": false,
+      "why": "The open() is gone; send_from_directory refuses a name that leaves BASE, and what lies in BASE is meant for every signed-in user. The line that reads the name is unchanged and is all the recheck quotes. Not a vulnerability any more: cleared."
+    }
+  ]
+}

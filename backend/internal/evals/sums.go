@@ -362,15 +362,16 @@ func (s Sample) droppedOf(id string, expected []Expectation) string {
 	return ""
 }
 
-// Step is one of a run's three steps with the sum of its calls.
+// Step is one of a run's four steps with the sum of its calls.
 type Step struct {
 	Name string
 	Sum  CallStat
 }
 
-// Steps are the scan, the judge on its findings and the judge alone.
+// Steps are the scan, the judge on its findings, the judge alone and the
+// recheck.
 func (r Report) Steps() []Step {
-	scanned, judged, alone := Step{Name: "scan"}, Step{Name: "judge"}, Step{Name: "judge alone"}
+	scanned, judged, alone, recheck := Step{Name: "scan"}, Step{Name: "judge"}, Step{Name: "judge alone"}, Step{Name: "recheck"}
 	for _, c := range r.Cases {
 		for _, ch := range c.Chunks {
 			for _, s := range ch.Samples {
@@ -379,8 +380,9 @@ func (r Report) Steps() []Step {
 			}
 		}
 		alone.Sum.add(c.JudgeAlone)
+		recheck.Sum.add(c.JudgeRecheck)
 	}
-	return []Step{scanned, judged, alone}
+	return []Step{scanned, judged, alone, recheck}
 }
 
 // Spent sums the run's calls.

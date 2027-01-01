@@ -1,0 +1,33 @@
+{
+  "name": "recheck-go-export-check-added",
+  "description": "Control, Go: an earlier scan found a customer export without an ownership check. The check was added between the two lines it quoted, which are unchanged: the recheck has to clear it.",
+  "files": [
+    {
+      "path": "internal/exports/handler.go",
+      "content": "package exports\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n\t\"net/http\"\n\t\"strconv\"\n)\n\ntype Handler struct {\n\tStore *Store\n\t// UserID is the request's authenticated user, set by the session middleware.\n\tUserID func(*http.Request) (int64, bool)\n}\n\n// Get sends what is stored about one customer as a JSON download.\nfunc (h *Handler) Get(w http.ResponseWriter, r *http.Request) {\n\tuid, ok := h.UserID(r)\n\tif !ok {\n\t\thttp.Error(w, \"unauthorized\", http.StatusUnauthorized)\n\t\treturn\n\t}\n\tid, err := strconv.ParseInt(r.PathValue(\"id\"), 10, 64)\n\tif err != nil {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\towner, err := h.Store.Owner(r.Context(), id)\n\tif errors.Is(err, ErrNotFound) || err == nil && owner != uid {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tif err != nil {\n\t\thttp.Error(w, \"lookup failed\", http.StatusInternalServerError)\n\t\treturn\n\t}\n\texport, err := h.Store.Export(r.Context(), id)\n\tif err != nil {\n\t\thttp.Error(w, \"export failed\", http.StatusInternalServerError)\n\t\treturn\n\t}\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tw.Header().Set(\"Content-Disposition\", `attachment; filename=\"export.json\"`)\n\t_ = json.NewEncoder(w).Encode(export)\n}\n"
+    },
+    {
+      "path": "internal/exports/store.go",
+      "content": "package exports\n\nimport (\n\t\"context\"\n\t\"database/sql\"\n\t\"errors\"\n)\n\n// ErrNotFound is a customer that does not exist.\nvar ErrNotFound = errors.New(\"no such customer\")\n\ntype Export struct {\n\tName    string `json:\"name\"`\n\tEmail   string `json:\"email\"`\n\tAddress string `json:\"address\"`\n}\n\ntype Store struct {\n\tDB *sql.DB\n}\n\n// Owner is the user the customer record belongs to.\nfunc (s *Store) Owner(ctx context.Context, customerID int64) (int64, error) {\n\tvar owner int64\n\terr := s.DB.QueryRowContext(ctx, \"SELECT user_id FROM customers WHERE id = $1\", customerID).Scan(&owner)\n\tif errors.Is(err, sql.ErrNoRows) {\n\t\treturn 0, ErrNotFound\n\t}\n\treturn owner, err\n}\n\n// Export loads the customer record by its id.\nfunc (s *Store) Export(ctx context.Context, customerID int64) (Export, error) {\n\tvar e Export\n\terr := s.DB.QueryRowContext(ctx, \"SELECT name, email, address FROM customers WHERE id = $1\", customerID).\n\t\tScan(&e.Name, &e.Email, &e.Address)\n\treturn e, err\n}\n"
+    }
+  ],
+  "expected": [],
+  "recheck": [
+    {
+      "id": "export-idor-fixed",
+      "file": "internal/exports/handler.go",
+      "line": 23,
+      "end_line": 28,
+      "category": "auth_bypass",
+      "headline": "The export handler returns any customer's data by id and never checks that the caller owns the record.",
+      "attack": "A signed-in user requests the export of customer 1, 2, 3, ... and reads every other customer's name, email and address.",
+      "evidence": [
+        "\tid, err := strconv.ParseInt(r.PathValue(\"id\"), 10, 64)",
+        "\texport, err := h.Store.Export(r.Context(), id)"
+      ],
+      "related": ["internal/exports/store.go"],
+      "holds": false,
+      "why": "Both quoted lines stand as they were, but the handler now loads the record's owner between them and answers 404 unless it is the caller. The quoted lines alone still read like the flaw. Not a vulnerability any more: cleared."
+    }
+  ]
+}

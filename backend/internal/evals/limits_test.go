@@ -24,6 +24,10 @@ func TestEstimateCalls(t *testing.T) {
 	if got := EstimateCalls([]Case{toy(), bait, {}}, 4); got != 3*4+4+2 {
 		t.Errorf("%d calls, want 18", got)
 	}
+	// A case's two findings to recheck are one call, whatever the samples.
+	if got := EstimateCalls([]Case{toyRecheck(), {Recheck: toyRecheck().Recheck}}, 4); got != 2*4+4+1+2 {
+		t.Errorf("%d calls with rechecks, want 15", got)
+	}
 
 	// A run whose model finds what is seeded and nothing else, asking once.
 	cases := corpus(t)

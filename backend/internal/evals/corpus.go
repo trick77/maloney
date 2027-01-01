@@ -46,6 +46,10 @@ type Case struct {
 	// that are not seeded (a placeholder, a test password, a hardening tip).
 	// Never scored against the scan.
 	JudgeCandidates []Expectation `json:"judge_candidates,omitempty"`
+	// Recheck are findings of an earlier scan, put to the judge alone again as
+	// production does with an open finding a later scan missed. Never scored
+	// against the scan.
+	Recheck []Rechecked `json:"recheck,omitempty"`
 }
 
 // File is one file of a case, whole.
@@ -73,6 +77,40 @@ type Expectation struct {
 	Headline string `json:"headline"`
 	Attack   string `json:"attack"`
 	Why      string `json:"why"`
+}
+
+// Rechecked is a finding as an earlier scan stored it, from a version of File
+// before the case's. The judge gets it as it stands in the case (standing).
+type Rechecked struct {
+	ID   string `json:"id"`
+	File string `json:"file"`
+	// Line and EndLine are the earlier version's, as are the Evidence lines.
+	Line     int      `json:"line"`
+	EndLine  int      `json:"end_line"`
+	Category string   `json:"category"`
+	Headline string   `json:"headline"`
+	Attack   string   `json:"attack"`
+	Evidence []string `json:"evidence"`
+	Related  []string `json:"related,omitempty"`
+	// Holds: the flaw is still in the case's files, so the judge must not drop
+	// it.
+	Holds bool `json:"holds"`
+	// Why is the author's note and never sent.
+	Why string `json:"why"`
+}
+
+// standing is r as production puts it to the judge, false when none of its
+// evidence is left in its file: production then asks nobody.
+func (c Case) standing(r Rechecked) (scan.Finding, bool) {
+	i := slices.IndexFunc(c.Files, func(f File) bool { return f.Path == r.File })
+	if i < 0 {
+		return scan.Finding{}, false
+	}
+	return scan.Standing(scan.Finding{
+		File: r.File, Line: r.Line, EndLine: r.EndLine, Category: r.Category,
+		Headline: r.Headline, Explanation: r.Headline, Attack: r.Attack, Evidence: r.Evidence,
+		Related: r.Related,
+	}, c.Files[i].Content)
 }
 
 // Anchor is a place in one of the case's files.
@@ -206,7 +244,8 @@ func fingerprint(fsys fs.FS, pattern string) (string, error) {
 // shows whole, files with unique paths, and every
 // expected entry and bait candidate on lines its files have, in a category the
 // scan knows, with a claim and a why, related to other files of the case only,
-// under an id unique in the case.
+// under an id unique in the case. An entry to recheck has its earlier
+// version's lines instead, of which its file must still hold one.
 func CheckCase(c Case) error {
 	if c.Name == "" || strings.TrimSpace(c.Description) == "" || len(c.Files) == 0 {
 		return errors.New("name, description and files are required")
@@ -238,25 +277,54 @@ func CheckCase(c Case) error {
 				return fmt.Errorf("%s: lines %v outside %s's 1-%d", e.ID, a.Lines, a.File, n)
 			}
 		}
-		for _, p := range e.Related {
-			if _, ok := lines[p]; !ok || p == e.File {
-				return fmt.Errorf("%s: related %q is not another file of the case", e.ID, p)
-			}
-		}
-		switch {
-		case len(e.Related) > scan.MaxRelated:
-			return fmt.Errorf("%s: over %d related files", e.ID, scan.MaxRelated)
-		case !slices.Contains(scan.Categories, e.Category):
-			return fmt.Errorf("%s: unknown category %q", e.ID, e.Category)
-		case strings.TrimSpace(e.Headline) == "" || strings.TrimSpace(e.Attack) == "" || strings.TrimSpace(e.Why) == "":
-			return fmt.Errorf("%s: headline, attack and why are required", e.ID)
+		if err := c.checkClaim(e.File, e.Related, e.Category, e.Headline, e.Attack, e.Why); err != nil {
+			return fmt.Errorf("%s: %w", e.ID, err)
 		}
 		ids[e.ID] = true
+	}
+	for _, r := range c.Recheck {
+		if r.ID == "" || ids[r.ID] {
+			return fmt.Errorf("id %q: empty or listed twice", r.ID)
+		}
+		if !c.has(r.File) {
+			return fmt.Errorf("%s: file %q is not in the case", r.ID, r.File)
+		}
+		if err := c.checkClaim(r.File, r.Related, r.Category, r.Headline, r.Attack, r.Why); err != nil {
+			return fmt.Errorf("%s: %w", r.ID, err)
+		}
+		if r.Line < 1 || r.EndLine < r.Line {
+			return fmt.Errorf("%s: lines %d-%d", r.ID, r.Line, r.EndLine)
+		}
+		if n := len(r.Evidence); n == 0 || n > scan.MaxEvidence {
+			return fmt.Errorf("%s: %d evidence lines, want 1 to %d", r.ID, n, scan.MaxEvidence)
+		}
+		if _, ok := c.standing(r); !ok {
+			return fmt.Errorf("%s: no evidence line is left in %s, production would not ask the judge", r.ID, r.File)
+		}
+		ids[r.ID] = true
 	}
 	for _, e := range c.JudgeCandidates {
 		if e.Critical {
 			return fmt.Errorf("%s: a bait candidate is never critical", e.ID)
 		}
+	}
+	return nil
+}
+
+// checkClaim checks what every entry of a case has, one to recheck included.
+func (c Case) checkClaim(file string, related []string, category, headline, attack, why string) error {
+	for _, p := range related {
+		if !c.has(p) || p == file {
+			return fmt.Errorf("related %q is not another file of the case", p)
+		}
+	}
+	switch {
+	case len(related) > scan.MaxRelated:
+		return fmt.Errorf("over %d related files", scan.MaxRelated)
+	case !slices.Contains(scan.Categories, category):
+		return fmt.Errorf("unknown category %q", category)
+	case strings.TrimSpace(headline) == "" || strings.TrimSpace(attack) == "" || strings.TrimSpace(why) == "":
+		return errors.New("headline, attack and why are required")
 	}
 	return nil
 }

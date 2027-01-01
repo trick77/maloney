@@ -447,7 +447,7 @@ func (f *fakeBB) compareCalls() int {
 
 // fakeModel answers the profile with a fixed profile, a scan with one
 // finding per shown line marked VULN, a judge with not_critical for every
-// candidate asked about.
+// candidate asked about, a fix with fixedLine in place of the finding's line.
 type fakeModel struct {
 	mu sync.Mutex
 	// kinds are the schema names of the calls, in order; scanned the files
@@ -465,6 +465,11 @@ type fakeModel struct {
 	failProfiles int
 	// failJudges fails that many judge calls before answering again.
 	failJudges int
+	// failFixes fails that many fix calls before answering again; garbleFixes
+	// answers that many with prose instead of the object.
+	failFixes, garbleFixes int
+	// onFix runs before the n-th fix call (1-based) answers.
+	onFix func(n int)
 	// onScan runs before the n-th scan call (1-based) answers.
 	onScan func(n int)
 	// onProfile runs before a profile call answers.
@@ -472,6 +477,9 @@ type fakeModel struct {
 	// critical makes the judge rate every candidate critical, its evidence
 	// as proof; else not critical.
 	critical bool
+	// minor are the files whose candidates the judge rates not critical all the
+	// same; secrets those whose findings are hardcoded secrets.
+	minor, secrets []string
 	// blind are the files whose VULN lines the scan answers leave out.
 	blind []string
 	// prices are the cost in nano USD of an answered call, by schema name; a
@@ -516,7 +524,19 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		m.failProfiles--
 		fail = true
 	}
-	onScan, onProfile, failOutcome, failErr := m.onScan, m.onProfile, m.failOutcome, m.failErr
+	garble, nthFix := false, 0
+	if schema.Name == scan.FixSchemaName {
+		nthFix = m.count(scan.FixSchemaName)
+		switch {
+		case m.failFixes > 0:
+			m.failFixes--
+			fail = true
+		case m.garbleFixes > 0:
+			m.garbleFixes--
+			garble = true
+		}
+	}
+	onScan, onProfile, onFix, failOutcome, failErr := m.onScan, m.onProfile, m.onFix, m.failOutcome, m.failErr
 	price, priced := m.prices[schema.Name]
 	m.mu.Unlock()
 	if failErr == nil {
@@ -550,6 +570,11 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 		findings = slices.DeleteFunc(findings, func(f any) bool {
 			return slices.Contains(m.blind, f.(map[string]any)["file"].(string))
 		})
+		for _, f := range findings {
+			if f := f.(map[string]any); slices.Contains(m.secrets, f["file"].(string)) {
+				f["category"] = scan.CategoryHardcodedSecret
+			}
+		}
 		m.mu.Unlock()
 		return mustJSON(map[string]any{"findings": findings}), cost, llm.OutcomeOK, nil
 	case scan.JudgeSchemaName:
@@ -562,8 +587,11 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 				id, _ := strconv.Atoi(g[1])
 				v := map[string]any{"id": id, "verdict": scan.VerdictNotCritical, "reason": "limited_impact",
 					"proof": []string{}}
-				var cand struct{ Evidence []string }
-				if m.critical && json.Unmarshal([]byte(line), &cand) == nil {
+				var cand struct {
+					File     string
+					Evidence []string
+				}
+				if m.critical && json.Unmarshal([]byte(line), &cand) == nil && !slices.Contains(m.minor, cand.File) {
 					v = map[string]any{"id": id, "verdict": scan.VerdictCritical, "reason": "critical",
 						"proof": cand.Evidence}
 				}
@@ -571,9 +599,36 @@ func (m *fakeModel) Ask(_ context.Context, _, user string, schema llm.Schema) (s
 			}
 		}
 		return mustJSON(map[string]any{"verdicts": verdicts, "needs": []any{}}), cost, llm.OutcomeOK, nil
+	case scan.FixSchemaName:
+		if onFix != nil {
+			onFix(nthFix)
+		}
+		if fail {
+			return "", llm.CallCost{}, llm.OutcomeTimedOut, errors.New("fix timed out")
+		}
+		if garble {
+			return "I cannot help with that.", cost, llm.OutcomeOK, nil
+		}
+		for line := range strings.Lines(user) {
+			var f struct {
+				File string
+				Line int
+			}
+			if strings.HasPrefix(line, `{"file":`) && json.Unmarshal([]byte(line), &f) == nil {
+				return mustJSON(map[string]any{"line": f.Line, "end_line": f.Line, "replacement": fixedLine,
+					"hint": fixHint}), cost, llm.OutcomeOK, nil
+			}
+		}
+		return "", cost, llm.OutcomeError, errors.New("no finding in the fix prompt")
 	}
 	return "", llm.CallCost{}, llm.OutcomeError, fmt.Errorf("unknown schema %s", schema.Name)
 }
+
+// The fix answer's texts.
+const (
+	fixedLine = "\treturn bind(input)"
+	fixHint   = "Bind the input as a parameter."
+)
 
 // count is the calls of kind so far; m.mu held.
 func (m *fakeModel) count(kind string) int {

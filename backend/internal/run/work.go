@@ -578,12 +578,13 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 }
 
 // complete judges the scan's unjudged findings, puts the open ones it did not
-// find again (notFoundAgain) to the judge once more (recheck), ends the scan
+// find again (notFoundAgain) to the judge once more (recheck), asks for patch
+// proposals for the scan's own critical ones (proposeFixes), ends the scan
 // completed, reports it and deletes its clone. read is the index the cursor
 // stands at, every file before it done; reason the end reason: "" for a scan
 // that reached the end of its list, store.EndChunkLimit for one cut at the
 // chunk cap. A day that ends in here leaves the scan running, and the next
-// one starts over here: what the judge answered is stored, so it is asked only
+// one starts over here: what the model answered is stored, so it is asked only
 // for the rest.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason string) error {
 	r, s := w.r, sr.scan
@@ -599,6 +600,9 @@ func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason st
 		return w.gitFailure(ctx, s, sr.repo, "resolve_read", readErr)
 	}
 	if ended, err := w.recheck(ctx, sr, unseen); err != nil || ended {
+		return err
+	}
+	if err := w.proposeFixes(ctx, sr); err != nil {
 		return err
 	}
 	if err := store.CompleteScan(ctx, r.d.DB, s.ID, reason, r.now()); err != nil {

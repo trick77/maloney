@@ -9,6 +9,14 @@
 # the reason "Team notes" (team_notes). Such a verdict stays when the notes later change or are removed: a finding judged
 # once is not judged again when a later scan finds the same lines.
 # A scan that misses it in a changed file asks the judge only whether the flaw still stands; verdict and reason stay.
+#
+# A critical finding's PR comment and status page entry can carry a suggested change. The model writes it, and only its
+# form is checked (it replaces lines the model was shown, is not too long, changes something, holds nothing that looks
+# like a secret); it is never built or tested, so review it before applying it. It is a plain code block, not a
+# suggestion Bitbucket can apply: the report PR does not change that file. There is no switch, it is always on: at most
+# one extra model call per critical finding on the team's key, at most 20 per scan, none once the day's USD limit is
+# reached. A hardcoded secret gets no such call but the advice to rotate it. The team notes above are not shown to this
+# call.
 teams:
   - slug: payments                  # [a-z0-9][a-z0-9-]*; the webhook path segment and the DB key
     projects:                       # optional: without it the team holds only what it claims through POST /onboard;

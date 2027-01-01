@@ -337,13 +337,8 @@ func (w *dayWork) resumeChecked(ctx context.Context, s *store.Scan) error {
 }
 
 // claims are the team's on its current server: one proved on another says
-// nothing about a project of the same key here. A scan-only team has none: it
-// cannot be onboarded, and a row under its slug, left by a team that could,
-// would have a repo nobody lists read by the model.
+// nothing about a project of the same key here.
 func (w *dayWork) claims(ctx context.Context) ([]config.ProjectScope, error) {
-	if w.team.ScanOnly {
-		return nil, nil
-	}
 	return store.NewClaims(w.r.d.DB).ClaimsOn(ctx, w.team.Slug, w.team.Forge.BaseURL)
 }
 
@@ -633,12 +628,8 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 }
 
 // livePR reports whether the repo has a live report PR, a declined one
-// reopened on the forge included. Never for a scan-only team, without asking
-// the forge: nothing holds its rotation back.
+// reopened on the forge included.
 func (w *dayWork) livePR(ctx context.Context, project, slug string) (bool, error) {
-	if w.team.ScanOnly {
-		return false, nil
-	}
 	pr, err := store.LivePR(ctx, w.r.d.DB, w.team.Slug, project, slug)
 	if err != nil {
 		return false, err

@@ -21,7 +21,6 @@ import (
 
 	"github.com/trick77/maloney/internal/bitbucket"
 	"github.com/trick77/maloney/internal/config"
-	"github.com/trick77/maloney/internal/github"
 	"github.com/trick77/maloney/internal/report"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -46,8 +45,8 @@ const (
 
 var t0 = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
-// fakeBB is the forge's comment endpoint, Bitbucket's or GitHub's: it records
-// each reply and answers with failStatus/failBody while those are set.
+// fakeBB is Bitbucket's comment endpoint: it records each reply and answers
+// with failStatus/failBody while those are set.
 type fakeBB struct {
 	mu         sync.Mutex
 	replies    []reply
@@ -79,14 +78,8 @@ func (f *fakeBB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Parent struct {
 			ID int `json:"id"`
 		} `json:"parent"`
-		// GitHub's names for the same two.
-		Body      string `json:"body"`
-		InReplyTo int    `json:"in_reply_to"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.Body != "" {
-		body.Text, body.Parent.ID = body.Body, body.InReplyTo
-	}
 	f.replies = append(f.replies, reply{Path: r.Method + " " + r.URL.Path, Text: body.Text, Parent: body.Parent.ID})
 	if f.failStatus != 0 {
 		w.WriteHeader(f.failStatus)
@@ -204,9 +197,6 @@ func newHarness(t *testing.T, tweak func(*config.Team)) *harness {
 		DB:       db,
 		Claims:   claims,
 		Forge: func(tm *config.Team) (Forge, error) {
-			if tm.Forge.Kind == config.KindGitHub {
-				return github.New(tm.Slug, tm.Forge, log)
-			}
 			return bitbucket.New(tm.Slug, tm.Forge, log)
 		},
 		Now: func() time.Time { return h.now },
@@ -747,103 +737,6 @@ func TestMuteReplyDeliveredTwiceConfirmsOnce(t *testing.T) {
 	if m, n := h.count(t, "mutes"), h.count(t, "notices"); m != 1 || n != 1 {
 		t.Errorf("mutes = %d, notices = %d, want 1 and 1", m, n)
 	}
-}
-
-// --- GitHub ------------------------------------------------------------------
-
-// GitHub's event names, as X-GitHub-Event carries them.
-const (
-	ghPull    = "pull_request"
-	ghComment = "pull_request_review_comment"
-)
-
-func onGitHub(tm *config.Team) {
-	tm.Forge.Kind = config.KindGitHub
-	tm.Projects = []config.ProjectScope{{Key: "PLAT", Repos: []string{"svc"}}}
-}
-
-// ghPayload is a GitHub delivery on PLAT/svc#42, extra its other fields.
-func ghPayload(action string, merged bool, extra string) []byte {
-	return []byte(fmt.Sprintf(`{"action":%q,"pull_request":{"number":%d,"state":"open","merged":%t},
-		"repository":{"name":"svc","full_name":"PLAT/svc","owner":{"login":"PLAT"}}%s}`, action, testPRID, merged, extra))
-}
-
-func ghReply(id int, author, text string) []byte {
-	return ghPayload("created", false, fmt.Sprintf(
-		`,"comment":{"id":%d,"in_reply_to_id":%d,"body":%q,"user":{"login":%q},"author_association":"COLLABORATOR"}`,
-		id, findingComment, text, author))
-}
-
-func (h *harness) github(t *testing.T, event string, body []byte) *httptest.ResponseRecorder {
-	t.Helper()
-	return h.post(t, testSlug, body, map[string]string{
-		"X-GitHub-Event": event, "X-Hub-Signature-256": signature(body, testSecret)})
-}
-
-// The mute story on GitHub: threads are flat, so the confirmation goes under
-// the finding's comment, not under the reply; a redelivery, a second mute
-// and the bot's own comment coming back post nothing more.
-func TestGitHubMute(t *testing.T) {
-	h := newHarness(t, onGitHub)
-	body := ghReply(7, "Bob", "Fehlalarm")
-	wantBody(t, h.github(t, ghComment, body), 200, ok("muted"))
-	if !h.muted(t) {
-		t.Fatal("finding not muted")
-	}
-	ms, err := store.RepoMutes(t.Context(), h.db, testSlug, "PLAT", "svc")
-	if err != nil || len(ms) != 1 || ms[0].CommentID != 7 || ms[0].MutedBy != "Bob" {
-		t.Errorf("mutes = %+v, %v", ms, err)
-	}
-	want := []reply{{Path: "POST /api/v3/repos/PLAT/svc/pulls/42/comments",
-		Text: confirmation(config.DE), Parent: findingComment}}
-
-	wantBody(t, h.github(t, ghComment, body), 200, ok("muted"))
-	wantBody(t, h.github(t, ghComment, ghReply(8, "carol", "false positive")), 200, ok("muted"))
-	wantBody(t, h.github(t, ghComment, ghReply(9001, testBot, "Fehlalarm")), 200, ignore("own comment"))
-	if got := h.bb.got(); !reflect.DeepEqual(got, want) {
-		t.Errorf("replies = %+v, want %+v", got, want)
-	}
-	if n := h.count(t, "notices"); n != 1 {
-		t.Errorf("notices = %d", n)
-	}
-}
-
-func TestGitHubPRClosed(t *testing.T) {
-	for _, c := range []struct {
-		merged bool
-		state  string
-	}{{true, store.PRMerged}, {false, store.PRDeclined}} {
-		h := newHarness(t, onGitHub)
-		body := ghPayload("closed", c.merged, "")
-		wantBody(t, h.github(t, ghPull, body), 200, ok("pull request "+c.state))
-		if p := h.pr(t); p.State != c.state || p.ClosedAt == nil {
-			t.Errorf("pr = %+v, want %s", p, c.state)
-		}
-		wantBody(t, h.github(t, ghPull, body), 200, ignore("pull request already "+c.state))
-	}
-}
-
-func TestGitHubSignature(t *testing.T) {
-	h := newHarness(t, onGitHub)
-	body := ghReply(7, "bob", "Fehlalarm")
-	for name, c := range map[string]struct {
-		header, value, want string
-	}{
-		"missing":            {"X-Other", "", "X-Hub-Signature-256: sha256=<hex> required"},
-		"only the old one":   {"X-Hub-Signature", signature(body, testSecret), "X-Hub-Signature-256: sha256=<hex> required"},
-		"another secret":     {"X-Hub-Signature-256", signature(body, "pay-secret"), "invalid signature"},
-		"over another event": {"X-Hub-Signature-256", signature(ghPayload("closed", true, ""), testSecret), "invalid signature"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			wantBody(t, h.post(t, testSlug, body, map[string]string{"X-GitHub-Event": ghComment, c.header: c.value}),
-				401, errBody(c.want))
-		})
-	}
-	if h.muted(t) || len(h.bb.got()) != 0 {
-		t.Error("a refused delivery was acted on")
-	}
-	wantBody(t, h.post(t, testSlug, []byte("not json"), map[string]string{"X-GitHub-Event": "ping"}), 200,
-		map[string]any{"status": "ok"})
 }
 
 func TestNoForgeClientIs500(t *testing.T) {

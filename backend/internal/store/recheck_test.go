@@ -113,6 +113,35 @@ func TestCommitRecheck(t *testing.T) {
 	}
 }
 
+// A sighting may carry a secret when the judged row may, though the lines left
+// show none, and when its own lines do.
+func TestCommitRecheckKeepsSecret(t *testing.T) {
+	const key = `apiKey := "ghp_abcdefghijklmnopqrstuvwxyz0123"`
+	db := openTestDB(t)
+	_, ids := judged(t, db, "c1", t0, map[string]string{key: FindingCritical, "cut": FindingCritical,
+		"plain": FindingCritical})
+	exec(t, db, `UPDATE findings SET has_secret = 1 WHERE id = ?`, ids["cut"])
+	exec(t, db, `UPDATE findings SET has_secret = 0 WHERE id = ?`, ids[key])
+	site := recheckSite(t, db)
+	checks := []Recheck{
+		{FindingID: ids["cut"], Held: true, Seen: idor("injection", 21, "cut")},
+		{FindingID: ids[key], Held: true, Seen: idor("injection", 22, key)},
+		{FindingID: ids["plain"], Held: true, Seen: idor("injection", 23, "plain")},
+	}
+	if err := CommitRecheck(t.Context(), db, site, judgeRun(), checks, t0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ScanFindings(t.Context(), db, site.ScanID)
+	if err != nil || len(rows) != len(checks) {
+		t.Fatalf("rows of the scan = %+v, %v; want a sighting per finding", rows, err)
+	}
+	for i, want := range []bool{true, true, false} {
+		if rows[i].HasSecret != want {
+			t.Errorf("sighting %+v: has_secret = %v, want %v", rows[i], rows[i].HasSecret, want)
+		}
+	}
+}
+
 // What was muted or resolved while the judge was asked keeps that, whatever
 // the judge said, and gets no sighting.
 func TestCommitRecheckNoLongerOpen(t *testing.T) {

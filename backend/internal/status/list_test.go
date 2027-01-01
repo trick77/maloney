@@ -141,13 +141,17 @@ func TestFindingsList(t *testing.T) {
 	}
 }
 
-// A finding a completed scan did not find again says so.
+// A finding resolved as not found again, as releases before the recheck did,
+// still says so.
 func TestFindingsListNotFoundAgain(t *testing.T) {
 	d, s := statsDeps(t)
 	id := s.flaw(1, store.FindingCritical, "critical", t0.Add(-48*time.Hour), store.Finding{Headline: "Checked now"})
 	scan, err := store.InsertScan(t.Context(), s.db, newScan("alpha", "PAY", "api", listCommit, 30), t0.Add(-time.Hour))
 	s.must(err)
-	s.must(store.CompleteScan(t.Context(), s.db, scan, "", []int64{id}, t0.Add(-time.Hour)))
+	s.must(store.CompleteScan(t.Context(), s.db, scan, "", t0.Add(-time.Hour)))
+	_, err = s.db.ExecContext(t.Context(), `UPDATE findings SET resolved_at = ?, resolved_scan_id = ?, resolved_reason = ?
+		WHERE id = ?`, t0.Add(-time.Hour).UTC().Format(time.RFC3339), scan, store.ResolvedNotFoundAgain, id)
+	s.must(err)
 	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=resolved"))
 	wantAll(t, list, `<span class="pill on" title="Its file changed, and the scan that read it did not find it again, 2026-12-14 09:00 UTC">`+
 		`Resolved</span><span class="l2">Not found again, 1h ago</span>`)

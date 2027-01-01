@@ -331,9 +331,9 @@ type KnownFile struct {
 	// has to be read again though it did not change. Either a finding of the
 	// scan was never judged, and no later scan judges it; or the scan ended
 	// before it completed and the file has an open finding, which only a
-	// completing scan resolves (CompleteScan). A running scan counts as one
-	// that did not complete, for the scan about to replace it (ReplaceScan);
-	// the running scan itself has no use for it.
+	// completing scan's recheck settles (CommitRecheck). A running scan counts
+	// as one that did not complete, for the scan about to replace it
+	// (ReplaceScan); the running scan itself has no use for it.
 	Unsettled bool
 }
 

@@ -58,7 +58,8 @@ func shownFiles(prompt string) []string {
 // chat is an OpenAI-compatible /chat/completions, streaming or not. It
 // answers by response_format.json_schema.name: a fixed repo profile, a scan
 // reporting every flawLine of the shown files, a judge rating every
-// candidate critical with its evidence as proof.
+// candidate critical with its evidence as proof unless its file no longer
+// has the flaw (verdicts).
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		writeError(w, http.StatusUnauthorized, "missing key")
@@ -202,18 +203,33 @@ func findings(prompt string) []any {
 }
 
 // verdicts rates every candidate line of the judge prompt critical, its
-// evidence as proof.
+// evidence as proof; one whose file the prompt shows without a flaw of its
+// category (findings) is dropped as fixed.
 func verdicts(prompt string) []any {
 	out := []any{}
+	type flaw struct{ file, category string }
+	flaws := map[flaw]bool{}
+	for _, f := range findings(prompt) {
+		m := f.(map[string]any)
+		flaws[flaw{m["file"].(string), m["category"].(string)}] = true
+	}
+	shown := shownFiles(prompt)
 	for _, line := range strings.Split(prompt, "\n") {
 		if !strings.HasPrefix(line, `{"id":`) {
 			continue
 		}
 		var c struct {
 			ID       int      `json:"id"`
+			File     string   `json:"file"`
+			Category string   `json:"category"`
 			Evidence []string `json:"evidence"`
 		}
 		if json.Unmarshal([]byte(line), &c) != nil {
+			continue
+		}
+		if slices.Contains(shown, c.File) && !flaws[flaw{c.File, c.Category}] {
+			out = append(out, map[string]any{"id": c.ID, "verdict": scan.VerdictDropped, "reason": "not_a_vulnerability",
+				"proof": []string{}})
 			continue
 		}
 		out = append(out, map[string]any{"id": c.ID, "verdict": scan.VerdictCritical, "reason": scan.VerdictCritical,

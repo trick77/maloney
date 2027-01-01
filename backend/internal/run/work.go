@@ -577,17 +577,20 @@ func repeatTarget(ids []int64, statusOf map[int64]string) int64 {
 	})
 }
 
-// complete judges the scan's unjudged findings, ends it completed, resolving
-// what it did not find again (notFoundAgain), reports it and deletes its
-// clone. read is the index the cursor stands at, every file before it done;
-// reason the end reason: "" for a scan that reached the end of its list,
-// store.EndChunkLimit for one cut at the chunk cap.
+// complete judges the scan's unjudged findings, puts the open ones it did not
+// find again (notFoundAgain) to the judge once more (recheck), ends the scan
+// completed, reports it and deletes its clone. read is the index the cursor
+// stands at, every file before it done; reason the end reason: "" for a scan
+// that reached the end of its list, store.EndChunkLimit for one cut at the
+// chunk cap. A day that ends in here leaves the scan running, and the next
+// one starts over here: what the judge answered is stored, so it is asked only
+// for the rest.
 func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason string) error {
 	r, s := w.r, sr.scan
 	if ended, err := w.judgeAll(ctx, sr, true); err != nil || ended {
 		return err
 	}
-	fixed, readErr, err := w.notFoundAgain(ctx, sr, read)
+	unseen, readErr, err := w.notFoundAgain(ctx, sr, read)
 	if err != nil {
 		return err
 	}
@@ -595,13 +598,15 @@ func (w *dayWork) complete(ctx context.Context, sr *scanRun, read int, reason st
 		sr.close()
 		return w.gitFailure(ctx, s, sr.repo, "resolve_read", readErr)
 	}
-	if err := store.CompleteScan(ctx, r.d.DB, s.ID, reason, idsOf(fixed), r.now()); err != nil {
+	if ended, err := w.recheck(ctx, sr, unseen); err != nil || ended {
+		return err
+	}
+	if err := store.CompleteScan(ctx, r.d.DB, s.ID, reason, r.now()); err != nil {
 		return err
 	}
 	w.worked = true
 	r.log.InfoContext(ctx, "scan_completed", "project", s.Project, "repo", s.Repo, "scan", s.ID, "reason", reason,
 		"chunks", s.ChunksScanned)
-	w.logResolved(ctx, s, fixed, store.ResolvedNotFoundAgain)
 	sr.close()
 	w.removeClone(ctx, sr.repo)
 	return w.report(ctx, s, nil)
@@ -789,25 +794,36 @@ func (w *dayWork) currentHead(ctx context.Context, project, slug string) (head s
 	return head, found, err
 }
 
-// judgeAll judges the scan's unjudged findings with scan.Judge, run after
-// run: the candidates a run left unjudged (not shown, or after a failed
-// call) go to the next. A run that shows nothing means the first candidate
-// files fit no call; the first file's candidates then move to the back, so
-// files beyond the judge's file cap get their turn, until every file was in
-// front once without progress. A failed call ends the judging of the day;
-// at the scan's end (final) it is a failure at the cursor (judgeFailure). A
-// read error (a broken reader, a neighbour that cannot be read) is a failure
-// at the cursor too (gitFailure): before the MaxFailures-th it stops the day
-// and the next start opens a fresh tree; the MaxFailures-th abandons the scan,
-// and ended reports that.
+// judgeAll judges the scan's unjudged findings (judgeRuns), at the scan's end
+// (final) or at a day's.
 func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended bool, err error) {
-	r, s := w.r, sr.scan
-	db := r.d.DB
-	rows, err := store.ScanFindings(ctx, db, s.ID, store.FindingUnjudged)
+	db := w.r.d.DB
+	rows, err := store.ScanFindings(ctx, db, sr.scan.ID, store.FindingUnjudged)
 	if err != nil || len(rows) == 0 {
 		return false, err
 	}
 	cands, rowOf := store.CandidatesOf(rows)
+	site := w.callSite(sr.scan)
+	return w.judgeRuns(ctx, sr, cands, final, "judge_left_unfit", func(run scan.JudgeRun) error {
+		return store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf)
+	})
+}
+
+// judgeRuns judges the candidates with scan.Judge, run after run: the
+// candidates a run left unjudged (not shown, or after a failed call) go to
+// the next. commit stores a run that made a call, on a shutdown too. A run
+// that shows nothing means the first candidate files fit no call; the first
+// file's candidates then move to the back, so files beyond the judge's file
+// cap get their turn, until every file was in front once without progress
+// (logged as event unfit). A failed call ends the judging of the day; at the
+// scan's end (final) it is a failure at the cursor (judgeFailure). A read
+// error (a broken reader, a neighbour that cannot be read) is a failure at the
+// cursor too (gitFailure): before the MaxFailures-th it stops the day and the
+// next start opens a fresh tree; the MaxFailures-th abandons the scan, and
+// ended reports that.
+func (w *dayWork) judgeRuns(ctx context.Context, sr *scanRun, cands []scan.Candidate, final bool, unfit string,
+	commit func(run scan.JudgeRun) error) (ended bool, err error) {
+	r, s := w.r, sr.scan
 	deps := scan.JudgeDeps{Asker: w.asker, Plan: sr.plan, Read: chunk.SourceReader(sr.tree), Count: r.count}
 	profile := storedProfile(s)
 	site := w.callSite(s)
@@ -817,7 +833,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended 
 		run := r.judge(ctx, deps, scan.JudgeRequest{Candidates: pending, Profile: profile, Notes: sr.notes,
 			Ecosystems: sr.plan.Ecosystems(candidateFiles(pending)), Budget: r.d.Scan.ChunkTokens})
 		if len(run.Calls) > 0 {
-			if err := store.CommitJudgeRun(context.WithoutCancel(ctx), db, site, run, rowOf); err != nil {
+			if err := commit(run); err != nil {
 				w.keepCalls(ctx, s.ID, store.JudgeCalls(site, run)...)
 				return false, err
 			}
@@ -845,7 +861,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended 
 		if len(run.Calls) == 0 || len(left) >= len(pending) {
 			stalls++
 			if stalls >= len(candidateFiles(pending)) {
-				r.log.WarnContext(ctx, "judge_left_unfit", "project", s.Project, "repo", s.Repo, "scan", s.ID,
+				r.log.WarnContext(ctx, unfit, "project", s.Project, "repo", s.Repo, "scan", s.ID,
 					"unjudged", len(pending))
 				return false, nil
 			}
@@ -859,7 +875,7 @@ func (w *dayWork) judgeAll(ctx context.Context, sr *scanRun, final bool) (ended 
 }
 
 // judgeFailure records a failed judge call at the scan's end as a failure at
-// the cursor (FailChunk without a call row: CommitJudgeRun wrote it), unless
+// the cursor (FailChunk without a call row: the run's commit wrote it), unless
 // it does not count (countsAsFailure), and ends the day as a model failure;
 // the scan stays running at the end of its order, so the next start judges
 // again. The MaxFailures-th in a row lets the scan complete with those

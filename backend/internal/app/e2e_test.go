@@ -385,9 +385,9 @@ func TestFindingLifecycle(t *testing.T) {
 // A fix that touches none of the quoted lines, over the fakes: a missing owner
 // check is reported and its PR declined. While its file stays as it is, no scan
 // reads it, so it stays open, and it is posted again. Once the
-// check stands between the two quoted lines, the scan that does not find it
-// again resolves it and posts nothing; the check gone, it is open and posted
-// again.
+// check stands between the two quoted lines, the scan does not find it again,
+// the judge, asked once more, clears it, and nothing is posted; the check gone,
+// it is open and posted again.
 func TestFixBetweenQuotedLines(t *testing.T) {
 	ctx := t.Context()
 	e := newE2E(t)
@@ -459,10 +459,10 @@ func TestFixBetweenQuotedLines(t *testing.T) {
 
 	commit(file, source(read+"\tif !owns(r, id) {\n\t\treturn Invoice{}, errForbidden\n\t}\n"+use))
 	f := runDay(3, 2)
-	if f.State != store.StateResolved || f.Finding.ResolvedReason == nil || *f.Finding.ResolvedReason != store.ResolvedNotFoundAgain {
-		t.Errorf("day 3: finding = %+v, want resolved, not found again", f)
+	if f.State != store.StateResolved || f.Finding.ResolvedReason == nil || *f.Finding.ResolvedReason != store.ResolvedJudgeCleared {
+		t.Errorf("day 3: finding = %+v, want resolved, cleared by the judge", f)
 	}
-	if html := statusPage(t, e.a, "/findings?team=e2e&state=resolved"); !strings.Contains(html, "Not found again") {
+	if html := statusPage(t, e.a, "/findings?team=e2e&state=resolved"); !strings.Contains(html, "Cleared by the judge") {
 		t.Error("the findings tab does not say how it was resolved")
 	}
 

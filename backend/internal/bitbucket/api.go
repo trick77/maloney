@@ -163,9 +163,6 @@ func (c *Client) RepoInfo(ctx context.Context, project, repo string) (forge.Repo
 	return r.repo(), nil
 }
 
-// AcceptAccess does nothing: Bitbucket grants access without an invitation.
-func (c *Client) AcceptAccess(context.Context, string, string) error { return nil }
-
 // CloneURL is the repository's HTTP(S) clone URL (forge.Repo.CloneURL), or
 // forge.ErrNoHTTPClone when Bitbucket names none.
 func (c *Client) CloneURL(ctx context.Context, project, repo string) (string, error) {

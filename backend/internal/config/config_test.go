@@ -407,7 +407,7 @@ func TestLoad(t *testing.T) {
 		p.WebhookSecret != "h1" || p.APIKey != "k1" || p.ReasoningEffort != "medium" {
 		t.Errorf("payments = %+v", p)
 	}
-	if p.Forge != (Forge{Kind: KindBitbucket, BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
+	if p.Forge != (Forge{BaseURL: "https://bitbucket.example.com", Token: "t1", Username: "maloney"}) {
 		t.Errorf("forge = %+v", p.Forge)
 	}
 	if len(p.Projects) != 2 || p.Projects[0].Key != "PAY" || p.Projects[0].Repos != nil ||
@@ -594,21 +594,22 @@ func TestLoadKeepsWhatADisabledBlockHolds(t *testing.T) {
 	}
 	h := c.Held[0]
 	want := []ProjectScope{{Key: "PAY"}, {Key: "CORE", Repos: []string{"ledger"}}}
-	if h.Slug != "pay" || h.Forge != (Forge{Kind: KindBitbucket, BaseURL: "https://bitbucket.example.com"}) ||
+	if h.Slug != "pay" || h.Forge != (Forge{BaseURL: "https://bitbucket.example.com"}) ||
 		!reflect.DeepEqual(h.Projects, want) {
 		t.Errorf("held = %+v, projects %+v", h, h.Projects)
 	}
 }
 
-// A `github:` block, alone or beside a `bitbucket:` one, disables its team
-// with that one reason and holds nothing; the other teams load.
-func TestLoadDisablesAGitHubBlock(t *testing.T) {
+// A block with an unknown key, instead of `bitbucket:` or beside it, disables
+// its team only. Beside a `bitbucket:` that parses the team keeps its
+// projects.
+func TestLoadDisablesABlockWithAnUnknownKey(t *testing.T) {
 	const bb = "    bitbucket: {url: https://bitbucket.example.com, token_env: WEB_BB_TOKEN, username: bot}\n"
-	const gh = "    github: {token_env: WEB_BB_TOKEN, username: octo-bot}\n"
+	const unknown = "    github: {token_env: WEB_BB_TOKEN, username: bot}\n"
 	const rest = "    webhook_secret_env: WEB_HOOK\n    model: mimo-v2.6-pro\n"
 	body := "teams:\n" +
-		"  - slug: gh\n    projects: [{key: octo-org, repos: [.github]}]\n" + gh + rest +
-		"  - slug: both\n    projects: [{key: ACME, repos: [api]}]\n" + bb + gh + rest +
+		"  - slug: alone\n    projects: [{key: ALONE}]\n" + unknown + rest +
+		"  - slug: both\n    projects: [{key: BOTH, repos: [api]}]\n" + bb + unknown + rest +
 		"  - slug: ok\n    projects: [{key: ACME, repos: [api]}]\n" + bb + rest
 	env := map[string]string{EnvTeamsConfig: writeTeams(t, body)}
 	for k, v := range validEnv {
@@ -618,15 +619,39 @@ func TestLoadDisablesAGitHubBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Teams) != 1 || c.Teams[0].Slug != "ok" || len(c.Held) != 0 {
-		t.Fatalf("teams = %v, held = %v", c.Teams, c.Held)
+	if len(c.Teams) != 1 || c.Teams[0].Slug != "ok" {
+		t.Fatalf("teams = %v", c.Teams)
 	}
-	if c.Teams[0].ScanOnly {
-		t.Error("a teams.yaml team is scan-only")
+	if len(c.Held) != 1 || c.Held[0].Slug != "both" {
+		t.Errorf("held = %v, want only both", c.Held)
 	}
-	const reason = "github: GitHub repositories need BACKEND_MODE=github and are listed in the file BACKEND_REPOS_CONFIG names"
-	if want := map[string]string{"gh": reason, "both": reason}; !reflect.DeepEqual(c.Disabled, want) {
+	const reason = "github: Extra inputs are not permitted"
+	want := map[string]string{"alone": reason + "; bitbucket: Field required", "both": reason}
+	if !reflect.DeepEqual(c.Disabled, want) {
 		t.Errorf("disabled = %v, want %v", c.Disabled, want)
+	}
+}
+
+// A variable the instance does not read changes nothing and is no fault.
+func TestLoadIgnoresUnreadVariables(t *testing.T) {
+	env := map[string]string{EnvTeamsConfig: writeTeams(t, validTeams)}
+	for k, v := range validEnv {
+		env[k] = v
+	}
+	want, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["BACKEND_MODE"] = "github"
+	env["BACKEND_LLM_MODEL"] = "no-such-model"
+	env["BACKEND_GITHUB_TOKEN"] = "x"
+	env["BACKEND_REPOS_CONFIG"] = "/nope/repos.yaml"
+	got, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Teams) != 2 || !reflect.DeepEqual(got, want) {
+		t.Errorf("config = %+v, want %+v", got, want)
 	}
 }
 
@@ -684,9 +709,6 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 		{"exclude_repos not list", map[string]string{"exclude_repos": "x"}, "exclude_repos: Input should be a valid list"},
 		{"exclude_repos bad glob", map[string]string{"exclude_repos": `["a[", ok]`}, "exclude_repos.0: Value error, not a valid glob"},
 		{"bitbucket missing", map[string]string{"bitbucket": ""}, "bitbucket: Field required"},
-		{"github", map[string]string{"bitbucket": "", "github": "{token_env: WEB_BB_TOKEN, username: bot}"}, "github: GitHub repositories need BACKEND_MODE=github"},
-		{"bitbucket and github", map[string]string{"github": "{token_env: WEB_BB_TOKEN, username: bot}"}, "github: GitHub repositories need BACKEND_MODE=github"},
-		{"github not mapping", map[string]string{"github": "x"}, "github: GitHub repositories need BACKEND_MODE=github"},
 		{"bitbucket not mapping", map[string]string{"bitbucket": "x"}, "bitbucket: Input should be a valid dictionary"},
 		{"bitbucket unknown key", map[string]string{"bitbucket": "{url: https://b.example.com, token_env: WEB_BB_TOKEN, username: bot, token: x}"}, "bitbucket.token: Extra inputs"},
 		{"bitbucket url missing", map[string]string{"bitbucket": "{token_env: WEB_BB_TOKEN, username: bot}"}, "bitbucket.url: Field required"},
@@ -729,7 +751,7 @@ func TestLoadTeamsBlockErrors(t *testing.T) {
 			var b strings.Builder
 			b.WriteString("teams:\n" + good)
 			first := true
-			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "github", "webhook_secret_env",
+			for _, k := range []string{"slug", "projects", "exclude_repos", "bitbucket", "webhook_secret_env",
 				"model", "api_key_env", "reasoning_effort", "language", "security_scan", "name", "model: m\n    model"} {
 				v, ok := kv[k]
 				if !ok {
@@ -819,7 +841,7 @@ func TestValidNames(t *testing.T) {
 			t.Errorf("key %q refused", k)
 		}
 	}
-	for _, k := range []string{"", "1PAY", "_PAY", "~jdoe", "X/../PAY", "PAY-2", "PAY ", "PAY%2F", strings.Repeat("A", 129)} {
+	for _, k := range []string{"", "1PAY", "_PAY", "~jdoe", "X/../PAY", "PAY-2", "octo-org", "PAY ", "PAY%2F", strings.Repeat("A", 129)} {
 		if ValidProjectKey(k) {
 			t.Errorf("key %q accepted", k)
 		}
@@ -836,74 +858,27 @@ func TestValidNames(t *testing.T) {
 	}
 }
 
-func TestForgeNames(t *testing.T) {
-	bb, gh := Forge{Kind: KindBitbucket}, Forge{Kind: KindGitHub}
-	for _, tc := range []struct {
-		what string
-		f    Forge
-		name string
-		want bool
-	}{
-		{"project", bb, "PAY_2", true},
-		{"project", bb, "octo-org", false},
-		{"project", Forge{}, "PAY_2", true},
-		{"project", Forge{}, "octo-org", false},
-		{"project", gh, "octo-org", true},
-		{"project", gh, "1st", true},
-		{"project", gh, strings.Repeat("a", 39), true},
-		{"project", gh, strings.Repeat("a", 40), false},
-		{"project", gh, "", false},
-		{"project", gh, "-octo", false},
-		{"project", gh, "PAY_2", false},
-		{"project", gh, "a/b", false},
-		{"project", gh, "..", false},
-		{"repo", bb, "my.repo-1_x", true},
-		{"repo", bb, ".github", false},
-		{"repo", Forge{}, ".github", false},
-		{"repo", gh, ".github", true},
-		{"repo", gh, "my.repo-1_x", true},
-		{"repo", gh, strings.Repeat("a", 100), true},
-		{"repo", gh, strings.Repeat("a", 101), false},
-		{"repo", gh, "", false},
-		{"repo", gh, ".", false},
-		{"repo", gh, "..", false},
-		{"repo", gh, "a/b", false},
-		{"repo", gh, "a b", false},
-	} {
-		valid := tc.f.ValidProject
-		if tc.what == "repo" {
-			valid = tc.f.ValidRepo
-		}
-		if got := valid(tc.name); got != tc.want {
-			t.Errorf("kind %q: %s %q valid = %v, want %v", tc.f.Kind, tc.what, tc.name, got, tc.want)
-		}
-	}
-	if !bb.WholeProjects() || !(Forge{}).WholeProjects() || gh.WholeProjects() {
-		t.Error("whole projects are Bitbucket's alone")
-	}
-	if bb.ProjectNoun() != "Bitbucket project" || (Forge{}).ProjectNoun() != "Bitbucket project" || gh.ProjectNoun() != "GitHub owner" {
-		t.Errorf("nouns %q, %q, %q", bb.ProjectNoun(), (Forge{}).ProjectNoun(), gh.ProjectNoun())
+func TestProjectNoun(t *testing.T) {
+	if got := (Forge{}).ProjectNoun(); got != "Bitbucket project" {
+		t.Errorf("noun %q", got)
 	}
 }
 
 func TestPRURL(t *testing.T) {
-	for _, tc := range []struct{ kind, base, project, repo, want string }{
-		{KindBitbucket, "https://bb.example/ctx/", "P", "a b",
+	for _, tc := range []struct{ base, project, repo, want string }{
+		{"https://bb.example/ctx/", "P", "a b",
 			"https://bb.example/ctx/projects/P/repos/a%20b/pull-requests/7/overview"},
-		{"", "https://bb.example", "P", "r", "https://bb.example/projects/P/repos/r/pull-requests/7/overview"},
-		{KindBitbucket, "https://u:p@bb.example?x=1#f", "P", "a b",
+		{"https://bb.example", "P", "r", "https://bb.example/projects/P/repos/r/pull-requests/7/overview"},
+		{"https://u:p@bb.example?x=1#f", "P", "a b",
 			"https://bb.example/projects/P/repos/a%20b/pull-requests/7/overview"},
 		// A key or slug never adds a path segment.
-		{KindBitbucket, "https://bb.example/ctx", "X/", "a b",
+		{"https://bb.example/ctx", "X/", "a b",
 			"https://bb.example/ctx/projects/X%2F/repos/a%20b/pull-requests/7/overview"},
-		{KindBitbucket, "not a url", "P", "r", ""},
-		{KindBitbucket, "://", "P", "r", ""},
-		{KindGitHub, "https://github.com", "octo-org", "my.repo", "https://github.com/octo-org/my.repo/pull/7"},
-		{KindGitHub, "https://u:p@ghe.example/ctx?x=1#f", "o/x", "a b", "https://ghe.example/ctx/o%2Fx/a%20b/pull/7"},
-		{KindGitHub, "not a url", "o", "r", ""},
+		{"not a url", "P", "r", ""},
+		{"://", "P", "r", ""},
 	} {
-		if got := (Forge{Kind: tc.kind, BaseURL: tc.base}).PRURL(tc.project, tc.repo, 7); got != tc.want {
-			t.Errorf("PRURL(%q, %q) = %q, want %q", tc.kind, tc.base, got, tc.want)
+		if got := (Forge{BaseURL: tc.base}).PRURL(tc.project, tc.repo, 7); got != tc.want {
+			t.Errorf("PRURL(%q) = %q, want %q", tc.base, got, tc.want)
 		}
 	}
 }

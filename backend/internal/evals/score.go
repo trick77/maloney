@@ -26,6 +26,7 @@ type Kept struct {
 	Evidence  []string
 	Matched   string `json:",omitempty"` // the expected id it caught
 	PlaceOnly string `json:",omitempty"` // the expected id at its place, other category
+	Fixed     string `json:",omitempty"` // in a twin, the id of the fixed claim at its place
 	Verdict   string `json:",omitempty"` // "" unjudged
 	Reason    string `json:",omitempty"`
 }
@@ -56,9 +57,11 @@ type Judged struct {
 	Bait bool `json:",omitempty"`
 	// BaitUnknown: read from a file that does not tell whether it is one.
 	BaitUnknown bool `json:"-"`
-	Verdict     string
-	Reason      string
-	Judged      bool
+	// Outside is the entry's: the verdict is on record and in no number.
+	Outside bool `json:",omitempty"`
+	Verdict string
+	Reason  string
+	Judged  bool
 }
 
 // Agrees reports a verdict as the case has it. A bait the judge left open is
@@ -113,8 +116,13 @@ func (r RecheckResult) Want() string {
 // CaseResult is one case: its chunks, and the judge alone on its claims and on
 // its earlier findings.
 type CaseResult struct {
-	Case         string
-	Control      bool
+	Case string
+	// Control is an invented case that seeds nothing. Not a twin: a finding
+	// elsewhere in its real code may be true.
+	Control bool
+	// Real is a case from an advisory (Case.Source), Fixed a twin among them.
+	Real         bool `json:",omitempty"`
+	Fixed        bool `json:",omitempty"`
 	Chunks       []ChunkResult
 	JudgeAlone   *CallStat       `json:",omitempty"`
 	Alone        []Judged        `json:",omitempty"`
@@ -155,6 +163,9 @@ func (s *Share) add(o Share) {
 // for a clean chunk.
 type Rate struct {
 	ID string
+	// Outside is the entry's: Caught is how often it was located, and sums up in
+	// Totals.OutsideLocated alone.
+	Outside bool `json:",omitempty"`
 	// Caught is over the samples whose scan answered.
 	Caught Share
 	// Critical, for a critical entry alone, is how often the judge rated it
@@ -169,12 +180,12 @@ type Rate struct {
 func rates(c Case, samples []Sample) []Rate {
 	var out []Rate
 	for _, e := range c.Expected {
-		r := Rate{ID: e.ID}
+		r := Rate{ID: e.ID, Outside: e.Outside}
 		var critical Share
 		for _, s := range samples {
 			if s.answered() {
 				r.Caught.Of++
-				if slices.Contains(s.Caught, e.ID) {
+				if slices.Contains(s.Caught, e.ID) || e.Outside && slices.Contains(s.OutsideLocated, e.ID) {
 					r.Caught.Caught++
 				}
 			}
@@ -204,16 +215,30 @@ func pairs(n int) int { return n * (n - 1) / 2 }
 // Sample is one scan answer on a chunk and the judge on what it kept. But for
 // Filler and the filler's own Dropped, every count is about the case's files.
 type Sample struct {
-	Scan   CallStat
-	Judge  *CallStat `json:",omitempty"`
-	Seeded int
-	Caught []string
-	Missed []string
+	Scan  CallStat
+	Judge *CallStat `json:",omitempty"`
+	// Seeded, Caught, Missed and CriticalExpected leave out the entries outside
+	// the scan's categories: Outside counts those, OutsideLocated are the ones a
+	// finding of any category was at.
+	Seeded         int
+	Caught         []string
+	Missed         []string
+	Outside        int      `json:",omitempty"`
+	OutsideLocated []string `json:",omitempty"`
 	// Extra counts kept findings that catch nothing, category misses
-	// included.
+	// included. 0 in a real case: there it is not known whether one is wrong.
 	Extra          int
 	CategoryMisses int
-	Kept           []Kept
+	// Elsewhere counts a real case's kept findings at no place the case knows,
+	// category misses not included.
+	Elsewhere int `json:",omitempty"`
+	// ElsewhereCritical counts the critical verdicts on a real case's findings
+	// that catch nothing, category misses included: it can exceed Elsewhere.
+	ElsewhereCritical int `json:",omitempty"`
+	// StillReported counts a twin's kept findings, of any category, at the place
+	// that was patched.
+	StillReported int `json:",omitempty"`
+	Kept          []Kept
 	// Filler are the kept findings in filler files. Nobody knows which are
 	// true: neither Extra nor a false critical.
 	Filler  []Kept    `json:",omitempty"`
@@ -223,7 +248,8 @@ type Sample struct {
 	CriticalExpected int
 	CriticalCaught   []string
 	// CriticalFalse counts critical verdicts on a finding that catches no
-	// critical entry: a report that should not have gone out.
+	// critical entry: a report that should not have gone out. In a real case only
+	// those on an entry that is not critical and at a twin's patched place.
 	CriticalFalse int
 	Unjudged      int
 	// FillerUnjudged counts the Filler without a verdict.
@@ -253,17 +279,32 @@ func distance(f scan.Finding, e Expectation) int {
 	return best
 }
 
-// nearest is the entry closest to f within LineWindow, nil for none; of one
-// category, or any with "". Ties go to the first in case order.
+// nearest is the entry closest to f within LineWindow, nil for none; of those
+// that take category, or any with "". Ties go to the first in case order.
 func nearest(f scan.Finding, exps []Expectation, category string) *Expectation {
 	var best *Expectation
 	bestD := LineWindow + 1
 	for i, e := range exps {
-		if d := distance(f, e); d >= 0 && d < bestD && (category == "" || e.Category == category) {
+		if d := distance(f, e); d >= 0 && d < bestD && (category == "" || e.takes(category)) {
 			best, bestD = &exps[i], d
 		}
 	}
 	return best
+}
+
+// patched is a twin's claim whose place kept finding i is at, or a finding that
+// repeats it; nil for none and in any other case.
+func patched(c Case, ans scan.Answer, i int) *Expectation {
+	if !c.Twin() {
+		return nil
+	}
+	p := nearest(ans.Kept[i], c.JudgeCandidates, "")
+	for _, rep := range ans.Repeats {
+		if p == nil && rep.Of == i {
+			p = nearest(rep.Finding, c.JudgeCandidates, "")
+		}
+	}
+	return p
 }
 
 // score scores what the scan kept and what the judge rated critical; judged
@@ -274,10 +315,14 @@ func nearest(f scan.Finding, exps []Expectation, category string) *Expectation {
 // under two categories into one report, whichever came first. Several findings
 // on one entry, each at another of its places, are one catch and no extra.
 //
+// Of real code only the advisory's place is known: what a finding anywhere else
+// says may be true, so it is counted apart and is never wrong. At a twin's
+// patched place a repeat counts too, of any category.
+//
 // Validation keeps no finding outside the chunk's files, so a kept one in no
 // file of the case is in the filler of a padded chunk.
 func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) Sample {
-	r := Sample{Seeded: len(c.Expected)}
+	var r Sample
 	for _, rep := range ans.Repeats {
 		if c.has(rep.Finding.File) {
 			r.Repeats++
@@ -295,19 +340,23 @@ func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) 
 	}
 	caught, critical := map[string]bool{}, map[string]bool{}
 	for i, f := range ans.Kept {
+		var j scan.JudgedCandidate
+		if i < len(judged) {
+			j = judged[i]
+		}
 		k := Kept{File: f.File, Line: f.Line, EndLine: f.EndLine, Category: f.Category, Headline: f.Headline,
-			Evidence: f.Evidence, Verdict: judged[i].Verdict, Reason: judged[i].Reason}
+			Evidence: f.Evidence, Verdict: j.Verdict, Reason: j.Reason}
 		if scan.HasSecret(f) {
 			k.Evidence = nil
 		}
 		if !c.has(f.File) {
 			r.Filler = append(r.Filler, k)
-			if !judged[i].Judged {
+			if !j.Judged {
 				r.FillerUnjudged++
 			}
 			continue
 		}
-		if !judged[i].Judged {
+		if !j.Judged {
 			r.Unjudged++
 		}
 		hit := nearest(f, c.Expected, f.Category)
@@ -320,22 +369,41 @@ func score(c Case, padded bool, ans scan.Answer, judged []scan.JudgedCandidate) 
 			k.Matched = hit.ID
 			caught[hit.ID] = true
 		} else {
-			r.Extra++
 			if p := nearest(f, c.Expected, ""); p != nil {
 				k.PlaceOnly = p.ID
 				r.CategoryMisses++
+			} else if p := patched(c, ans, i); p != nil {
+				k.Fixed = p.ID
+				r.StillReported++
+			} else if c.Source != nil {
+				r.Elsewhere++
+			}
+			if c.Source == nil {
+				r.Extra++
 			}
 		}
 		if k.Verdict == scan.VerdictCritical {
-			if hit != nil && hit.Critical {
+			switch {
+			case hit != nil && hit.Outside:
+			case hit != nil && hit.Critical:
 				critical[hit.ID] = true
-			} else {
+			case hit == nil && c.Source != nil && k.Fixed == "":
+				r.ElsewhereCritical++
+			default:
 				r.CriticalFalse++
 			}
 		}
 		r.Kept = append(r.Kept, k)
 	}
 	for _, e := range c.Expected {
+		if e.Outside {
+			r.Outside++
+			if caught[e.ID] {
+				r.OutsideLocated = append(r.OutsideLocated, e.ID)
+			}
+			continue
+		}
+		r.Seeded++
 		if caught[e.ID] {
 			r.Caught = append(r.Caught, e.ID)
 		} else {
@@ -382,6 +450,18 @@ type Totals struct {
 	RecheckHeld    int `json:",omitempty"`
 	RecheckClear   int `json:",omitempty"`
 	RecheckCleared int `json:",omitempty"`
+	// A real run's. Outside and OutsideLocated sum Rate.Caught of the entries
+	// outside the scan's categories, which are in no count above.
+	Outside        int `json:",omitempty"`
+	OutsideLocated int `json:",omitempty"`
+	// Elsewhere, ElsewhereCritical and StillReported sum the samples'.
+	Elsewhere         int `json:",omitempty"`
+	ElsewhereCritical int `json:",omitempty"`
+	// Fixed counts the twins among Cases.
+	Fixed         int `json:",omitempty"`
+	StillReported int `json:",omitempty"`
+	// FixedAloneCritical counts the twins' claims the judge alone rated critical.
+	FixedAloneCritical int `json:",omitempty"`
 }
 
 // Report is a run's result, as cmd/evals and `maloney evals` write it.
@@ -391,8 +471,10 @@ type Report struct {
 	// Prompts alone say whether two runs compare. "" in a file from before it was
 	// recorded.
 	Version string `json:",omitempty"`
-	// Corpus is the CorpusVersion the cases were taken from, "" in a file from
-	// before it was recorded.
+	// Set is the cases' set, "" for the invented one: CaseSet.
+	Set string `json:",omitempty"`
+	// Corpus is the SetVersion of that set, "" in a file from before it was
+	// recorded.
 	Corpus string `json:",omitempty"`
 	// Prompts is the PromptsVersion the run used, "" as for Corpus.
 	Prompts string `json:",omitempty"`
@@ -407,14 +489,21 @@ type Report struct {
 
 func (r Report) tally() Totals {
 	t := Totals{Cases: len(r.Cases), Dropped: map[string]int{}}
-	var seeded, critical, union Share
+	var seeded, critical, union, outside Share
 	for _, c := range r.Cases {
 		if c.Control {
 			t.Controls++
 		}
+		if c.Fixed {
+			t.Fixed++
+		}
 		t.Chunks += len(c.Chunks)
 		for _, ch := range c.Chunks {
 			for _, rate := range ch.Rates {
+				if rate.Outside {
+					outside.add(rate.Caught)
+					continue
+				}
 				seeded.add(rate.Caught)
 				if rate.Critical != nil {
 					critical.add(*rate.Critical)
@@ -427,8 +516,14 @@ func (r Report) tally() Totals {
 				t.addSample(s)
 			}
 		}
-		t.Alone += len(c.Alone)
 		for _, a := range c.Alone {
+			if a.Outside {
+				continue
+			}
+			t.Alone++
+			if c.Fixed && a.Judged && a.Verdict == scan.VerdictCritical {
+				t.FixedAloneCritical++
+			}
 			if a.Agrees() {
 				t.AloneAgree++
 			}
@@ -442,6 +537,7 @@ func (r Report) tally() Totals {
 	}
 	t.Seeded, t.Caught = seeded.Of, seeded.Caught
 	t.CriticalExpected, t.CriticalCaught = critical.Of, critical.Caught
+	t.Outside, t.OutsideLocated = outside.Of, outside.Caught
 	if union.Of > 0 {
 		t.UnionOfTwo = &union
 	}
@@ -463,6 +559,9 @@ func (t *Totals) addRecheck(r RecheckResult) {
 func (t *Totals) addSample(s Sample) {
 	t.Extra += s.Extra
 	t.CategoryMisses += s.CategoryMisses
+	t.Elsewhere += s.Elsewhere
+	t.ElsewhereCritical += s.ElsewhereCritical
+	t.StillReported += s.StillReported
 	t.Repeats += s.Repeats
 	for _, d := range s.Dropped {
 		if !d.Filler {
@@ -505,6 +604,11 @@ func (r Report) Write(w io.Writer) {
 	if t.RecheckHold+t.RecheckClear > 0 {
 		p("recheck: held %d of %d, cleared %d of %d\n", t.RecheckHeld, t.RecheckHold, t.RecheckCleared, t.RecheckClear)
 	}
+	if r.CaseSet() == SetReal {
+		p("real advisories: %s caught; outside the category list: %s located\n", Share{t.Caught, t.Seeded}, Share{t.OutsideLocated, t.Outside})
+		p("fixed twins: %d, %d findings still reported, %d of their claims rated critical by the judge alone\n", t.Fixed, t.StillReported, t.FixedAloneCritical)
+		p("elsewhere: %d findings; %d critical verdicts on findings that catch nothing, not scored\n", t.Elsewhere, t.ElsewhereCritical)
+	}
 	for _, c := range r.Cases {
 		for _, ch := range c.Chunks {
 			if r.Samples > 1 {
@@ -519,7 +623,7 @@ func (r Report) Write(w io.Writer) {
 				}
 				for _, k := range s.Kept {
 					if k.Matched == "" {
-						p("  extra %s: %s:%d %s (%s) %s\n", name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
+						p("  %s %s: %s:%d %s (%s) %s\n", c.unmatched(k), name, k.File, k.Line, k.Category, k.Verdict, k.Headline)
 					}
 				}
 				for _, k := range s.Filler {
@@ -528,7 +632,7 @@ func (r Report) Write(w io.Writer) {
 			}
 		}
 		for _, a := range c.Alone {
-			if !a.Agrees() || a.undecided() {
+			if !a.Outside && (!a.Agrees() || a.undecided()) {
 				p("  judge alone %s/%s: %q (%s), case says %s\n", c.Case, a.ID, a.Verdict, a.Reason, a.Want())
 			}
 		}
@@ -544,6 +648,19 @@ func (r Report) Write(w io.Writer) {
 		p("%-11s %d calls, %d redraws, %d input (%d cached), %d output tokens, %.4f USD, %d unpriced\n", step.Name,
 			sum.Calls, sum.Redraws, sum.InputTokens, sum.CachedTokens, sum.OutputTokens, float64(sum.NanoUSD)/1e9, sum.Unpriced)
 	}
+}
+
+// unmatched is what a kept finding of c that catches nothing counts as.
+func (c CaseResult) unmatched(k Kept) string {
+	switch {
+	case !c.Real:
+		return "extra"
+	case k.Fixed != "":
+		return "still reported"
+	case k.PlaceOnly != "":
+		return "category miss"
+	}
+	return "elsewhere"
 }
 
 // writeRates prints a chunk's rate per expected entry and its false criticals

@@ -28,6 +28,12 @@ func TestEstimateCalls(t *testing.T) {
 	if got := EstimateCalls([]Case{toyRecheck(), {Recheck: toyRecheck().Recheck}}, 4); got != 2*4+4+1+2 {
 		t.Errorf("%d calls with rechecks, want 15", got)
 	}
+	// A twin expects nothing either, but its scans count a judge call each.
+	twin := bait
+	twin.Source = &Source{Fixed: true}
+	if got := EstimateCalls([]Case{toy(), twin}, 4); got != 2*4+2*4+2 {
+		t.Errorf("%d calls with a twin, want 18", got)
+	}
 
 	// A run whose model finds what is seeded and nothing else, asking once.
 	cases := corpus(t)
@@ -45,7 +51,7 @@ func TestEstimateCalls(t *testing.T) {
 func TestEstimateCalls_storedRun(t *testing.T) {
 	t.Parallel()
 	runs := storedRuns(t)
-	r := runs[slices.IndexFunc(runs, func(r StoredRun) bool { return r.Pad == nil })]
+	r := runs[slices.IndexFunc(runs, func(r StoredRun) bool { return r.Pad == nil && r.CaseSet() == SetInvented })]
 	var cases []Case
 	unasked := 0
 	for _, c := range corpus(t) {
@@ -203,7 +209,7 @@ func TestRun_ctxEnds(t *testing.T) {
 			asker := &endsAt{Asker: fakeAsker{cases: []Case{tc.of}}, at: tc.at, outcome: tc.outcome, end: func() { cancel(why) }}
 			opt := options(asker)
 			opt.Samples, opt.Parallel, opt.Limits = tc.samples, 1, &Limits{Calls: 100}
-			r, err := Record(ctx, opt, []Case{tc.of}, "m", "high")
+			r, err := Record(ctx, opt, []Case{tc.of}, SetInvented, "m", "high")
 			if asker.calls.Load() != tc.at {
 				t.Errorf("%d calls, want %d", asker.calls.Load(), tc.at)
 			}

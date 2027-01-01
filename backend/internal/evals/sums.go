@@ -19,16 +19,25 @@ const (
 	KindInjected
 	// KindNotes shows team notes beside the code (Case.Context).
 	KindNotes
+	// KindReal expects a real advisory (Case.Source).
+	KindReal
+	// KindFixed is a real case with its advisory fixed (Case.Twin).
+	KindFixed
 	// KindUnknown is a recorded case the corpus no longer has.
 	KindUnknown
 )
 
 // Kinds are all kinds, in the order they are shown.
-var Kinds = []Kind{KindFlaw, KindControl, KindInjected, KindNotes, KindUnknown}
+var Kinds = []Kind{KindFlaw, KindControl, KindInjected, KindNotes, KindReal, KindFixed, KindUnknown}
 
-// Kind is the case's one kind, a control first.
+// Kind is the case's one kind: a real one's by its source alone, else a control
+// first.
 func (c Case) Kind() Kind {
 	switch {
+	case c.Twin():
+		return KindFixed
+	case c.Source != nil:
+		return KindReal
 	case c.Control():
 		return KindControl
 	case c.Injected:
@@ -82,9 +91,9 @@ func (r Report) ByKind(cases []Case) []KindShare {
 func (c CaseResult) Tally() Totals { return Report{Cases: []CaseResult{c}}.tally() }
 
 // Deviates reports whether an answer differs from the case, or the judge alone
-// is not right on one of its claims.
+// is not right on one of its claims, those on an Outside entry left out.
 func (c CaseResult) Deviates() bool {
-	return len(c.Events()) > 0 || slices.ContainsFunc(c.Alone, func(j Judged) bool { return !j.Agrees() })
+	return len(c.Events()) > 0 || slices.ContainsFunc(c.Alone, func(j Judged) bool { return !j.Outside && !j.Agrees() })
 }
 
 // ClaimEnd is how the judge alone ended on a claim, exactly one of these.
@@ -129,11 +138,15 @@ type Claims struct {
 	LeftOpen int
 }
 
-// Claims counts the run's claims by their End.
+// Claims counts the run's claims by their End, those on an Outside entry left
+// out.
 func (r Report) Claims() Claims {
 	var out Claims
 	for _, c := range r.Cases {
 		for _, j := range c.Alone {
+			if j.Outside {
+				continue
+			}
 			switch j.End() {
 			case ClaimRight:
 				out.Right++
@@ -155,7 +168,8 @@ func (r Report) Claims() Claims {
 // AsExpected is how often the case ended as the corpus has it, over the
 // answers with a verdict on every finding in the case: an entry caught and
 // rated critical exactly when the case says so, one count per entry; a control
-// with nothing kept, one count per answer.
+// with nothing kept, one count per answer; a twin with nothing kept at the
+// patched place, one count per answer. An Outside entry has no count.
 func (c CaseResult) AsExpected() Share {
 	var out Share
 	count := func(ok bool) {
@@ -172,8 +186,13 @@ func (c CaseResult) AsExpected() Share {
 			if c.Control {
 				count(s.Extra == 0)
 			}
+			if c.Fixed {
+				count(s.StillReported == 0 && s.CriticalFalse == 0)
+			}
 			for _, r := range ch.Rates {
-				count(slices.Contains(s.Caught, r.ID) && s.ratedAsCase(r))
+				if !r.Outside {
+					count(slices.Contains(s.Caught, r.ID) && s.ratedAsCase(r))
+				}
 			}
 		}
 	}
@@ -200,7 +219,8 @@ const (
 	// DroppedFinding is one validation refused for Reason.
 	DroppedFinding
 	// FalseCritical is a finding rated critical that catches no critical
-	// entry. ID is the entry it caught, "" for none.
+	// entry. ID is the entry it caught, in a twin the fixed claim, "" for none.
+	// One per Totals.CriticalFalse.
 	FalseCritical
 	// RatedLower is the critical entry ID caught and not rated critical.
 	RatedLower
@@ -209,10 +229,16 @@ const (
 	// NoVerdict is a finding the judge left without one, ID as for
 	// FalseCritical.
 	NoVerdict
+	// FixedReported is a twin's finding at the place of the fixed claim ID, not
+	// rated critical.
+	FixedReported
+	// CategoryMiss is a real case's finding at the place of the entry ID, in a
+	// category the entry does not take; whatever its verdict.
+	CategoryMiss
 )
 
-// Event is one way an answer differs from its case. Category, File and Line
-// are the finding's.
+// Event is one way an answer differs from its case. Category, File, Line and
+// Headline are the finding's, the last of a kept one alone.
 type Event struct {
 	Kind EventKind
 	// Position is the chunk's, Answer the sample's number in it, from 1.
@@ -221,16 +247,18 @@ type Event struct {
 	ID              string
 	Category, File  string
 	Line            int
+	Headline        string
 	Verdict, Reason string
 }
 
 // Events are the case's deviations in the order of its chunks and answers.
-// The filler's findings are none.
+// The filler's findings are none, nor are a real case's elsewhere or on an
+// Outside entry, unless one has no verdict.
 func (c CaseResult) Events() []Event {
 	var out []Event
 	for _, ch := range c.Chunks {
 		for i, s := range ch.Samples {
-			for _, e := range s.events(ch.Rates) {
+			for _, e := range s.events(ch.Rates, c.Real) {
 				e.Position, e.Answer = ch.Position, i+1
 				out = append(out, e)
 			}
@@ -239,7 +267,7 @@ func (c CaseResult) Events() []Event {
 	return out
 }
 
-func (s Sample) events(entries []Rate) []Event {
+func (s Sample) events(entries []Rate, ofReal bool) []Event {
 	if !s.answered() {
 		return []Event{{Kind: NoAnswer, Reason: s.Scan.Outcome}}
 	}
@@ -257,10 +285,20 @@ func (s Sample) events(entries []Rate) []Event {
 	}
 	lowered := s.lowered(entries)
 	for _, k := range s.Kept {
-		e := Event{ID: k.Matched, Category: k.Category, File: k.File, Line: k.Line, Verdict: k.Verdict, Reason: k.Reason}
+		e := Event{ID: k.Matched, Category: k.Category, File: k.File, Line: k.Line, Headline: k.Headline, Verdict: k.Verdict, Reason: k.Reason}
 		switch {
 		case k.Verdict == "":
 			e.Kind = NoVerdict
+		case slices.Contains(s.OutsideLocated, k.Matched):
+			continue
+		case k.Fixed != "" && k.Verdict != scan.VerdictCritical:
+			e.Kind, e.ID = FixedReported, k.Fixed
+		case k.Fixed != "":
+			e.Kind, e.ID = FalseCritical, k.Fixed
+		case ofReal && k.PlaceOnly != "":
+			e.Kind, e.ID = CategoryMiss, k.PlaceOnly
+		case ofReal && k.Matched == "":
+			continue
 		case k.Verdict == scan.VerdictCritical && !critical(k.Matched):
 			e.Kind = FalseCritical
 		case k.Matched == "":

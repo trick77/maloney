@@ -112,16 +112,22 @@ func (i instance) run(t *testing.T, at time.Time, args ...string) (code int, out
 // team's or the shared one, and to logging nothing of it.
 func (i instance) runWith(t *testing.T, stdin string, at time.Time, args ...string) (code int, out string) {
 	t.Helper()
+	return i.runOn(t, evals.SelectCases, stdin, at, args...)
+}
+
+// runOn is runWith with the cases from selectCases.
+func (i instance) runOn(t *testing.T, selectCases func(evals.Set, string) ([]evals.Case, error), stdin string, at time.Time, args ...string) (code int, out string) {
+	t.Helper()
 	var b, log strings.Builder
 	logger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	defer slog.SetDefault(logger)
-	code = runEvals(t.Context(), append([]string{"-team", "slug-leak"}, args...), strings.NewReader(stdin), &b, &b, func(name string) (string, bool) {
+	code = runEvalsOn(t.Context(), append([]string{"-team", "slug-leak"}, args...), strings.NewReader(stdin), &b, &b, func(name string) (string, bool) {
 		if name == "KEY_LEAK" || name == "LLMWIRE_LITELLM_API_KEY" {
 			t.Errorf("%s is looked up", name)
 		}
 		return lookup(i.env)(name)
-	}, func() time.Time { return at })
+	}, func() time.Time { return at }, selectCases)
 	i.noLeak(t, "the log", log.String())
 	return code, b.String()
 }
@@ -190,6 +196,36 @@ func TestRunEvals(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(i.data); err != nil || len(ents) != 1 {
 		t.Errorf("the data dir holds %v, %v; want evals alone", ents, err)
+	}
+}
+
+// A run of the real set says so, and nothing of the instance.
+func TestRunEvals_realSet(t *testing.T) {
+	i := newInstance(t, fakeGateway(t).Handler())
+	selectCases := func(set evals.Set, only string) ([]evals.Case, error) {
+		if set != evals.SetReal || only != "" {
+			t.Errorf("cases %q of %q are selected", only, set)
+		}
+		return evals.ReadCases(os.DirFS("../../internal/evals/testdata/real"), "*.json", set)
+	}
+	code, out := i.runOn(t, selectCases, givenKey, time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC), "-key-stdin", "-corpus", "real", "-samples", "1")
+	// The fake model finds only the SQL it knows.
+	if code != 1 || !strings.Contains(out, "real advisories: 1 of 2 (50%) caught") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	i.noLeak(t, "the output", out)
+	blob, err := os.ReadFile(filepath.Join(i.data, "evals", "2027-01-31-"+evalsModel+"-high.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.noLeak(t, "the result", string(blob))
+	version, err := evals.SetVersion(evals.SetReal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r evals.Report
+	if err := json.Unmarshal(blob, &r); err != nil || r.CaseSet() != evals.SetReal || r.Corpus != version {
+		t.Errorf("set %q, corpus %q, %v; want real, %q", r.Set, r.Corpus, err, version)
 	}
 }
 
@@ -381,12 +417,18 @@ func TestRunEvals_refused(t *testing.T) {
 		{[]string{"-team", "locked-leak"}, "-team: the team is disabled;"},
 		{[]string{"slug-leak"}, "nothing but flags"},
 		{[]string{"-cases", "go-search-sqli,slug-leak"}, "-cases: name 2 of 2 is no case of the corpus"},
+		{[]string{"-corpus", "slug-leak"}, "-corpus: want invented or real"},
+		{[]string{"-corpus", ""}, "-corpus: want invented or real"},
 		{[]string{"-samples", "0"}, "must be positive"},
 		{[]string{"-samples", "slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-max-calls", "0"}, "must be positive"},
 		{[]string{"-max-calls", "334"}, "the run needs about 335 calls, more when some are made again, over the limit of 334: raise -max-calls or lower -samples"},
 		{[]string{"-samples", "10", "-max-calls", "634"}, "about 635 calls"},
 		{[]string{"-samples", "11"}, "about 695 calls, more when some are made again, over the limit of 600:"},
+		// The real set asks for three answers unless told otherwise.
+		{[]string{"-corpus", "real", "-max-calls", "349"}, "about 350 calls, more when some are made again, over the limit of 349:"},
+		{[]string{"-corpus", "real", "-samples", "5", "-max-calls", "549"}, "about 550 calls"},
+		{[]string{"-corpus", "real", "-samples", "0"}, "must be positive"},
 		{[]string{"-max-usd", "slug-leak"}, "want a positive amount"},
 		{[]string{"-slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-team"}, "an unknown flag, or a flag without a value it takes"},

@@ -80,17 +80,25 @@ func (r StoredRun) SameState(corpus, prompts string) bool {
 
 // Newest is the index of the run that says most about this instance and
 // release, runs newest first and Complete ones alone: made here with the
-// release's corpus and prompts, else shipped with them, else the newest. -1 for
-// none; the shipped runs have one.
+// release's corpus and prompts, else shipped with them, else the newest. One of
+// the real set only when the invented one has none. -1 for none; the shipped
+// runs have one.
 func Newest(runs []StoredRun, corpus, prompts string) int {
-	for _, local := range []bool{true, false} {
-		if i := slices.IndexFunc(runs, func(r StoredRun) bool {
-			return r.Local == local && r.SameState(corpus, prompts) && r.Complete()
-		}); i >= 0 {
+	invented := func(r StoredRun) bool { return r.CaseSet() == SetInvented }
+	all := func(StoredRun) bool { return true }
+	for _, of := range []func(StoredRun) bool{invented, all} {
+		for _, local := range []bool{true, false} {
+			if i := slices.IndexFunc(runs, func(r StoredRun) bool {
+				return of(r) && r.Local == local && r.SameState(corpus, prompts) && r.Complete()
+			}); i >= 0 {
+				return i
+			}
+		}
+		if i := slices.IndexFunc(runs, func(r StoredRun) bool { return of(r) && r.Complete() }); i >= 0 {
 			return i
 		}
 	}
-	return slices.IndexFunc(runs, func(r StoredRun) bool { return r.Complete() })
+	return -1
 }
 
 // ByOrigin splits runs into the shipped ones and those made on this instance,
@@ -168,7 +176,10 @@ func loadRun(name string, raw []byte) (StoredRun, error) {
 // its cases add up to the totals it was written with.
 func (r StoredRun) consistent() error {
 	got, want := r.tally(), r.Totals
+	_, known := ParseSet(string(r.CaseSet()))
 	switch {
+	case !known:
+		return errors.New("its set of cases is not known")
 	case r.Model == "" || r.Effort == "" || r.Samples < 1 || len(r.Cases) == 0:
 		return errors.New("no eval result: model, effort, samples or cases are missing")
 	case r.Seconds < 0:
@@ -181,7 +192,10 @@ func (r StoredRun) consistent() error {
 		got.Repeats != want.Repeats || !maps.Equal(got.Dropped, want.Dropped),
 		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree,
 		got.RecheckHold != want.RecheckHold || got.RecheckHeld != want.RecheckHeld,
-		got.RecheckClear != want.RecheckClear || got.RecheckCleared != want.RecheckCleared:
+		got.RecheckClear != want.RecheckClear || got.RecheckCleared != want.RecheckCleared,
+		got.Outside != want.Outside || got.OutsideLocated != want.OutsideLocated,
+		got.Elsewhere != want.Elsewhere || got.ElsewhereCritical != want.ElsewhereCritical,
+		got.Fixed != want.Fixed || got.StillReported != want.StillReported || got.FixedAloneCritical != want.FixedAloneCritical:
 		return errors.New("the cases do not add up to the totals")
 	}
 	// Far above any run, far below what a sum over many would overflow at.
@@ -282,7 +296,7 @@ func (c *CaseResult) markBaits() (leftOpen int) {
 	}
 	for i := range c.Alone {
 		j := &c.Alone[i]
-		if j.Bait || j.Critical || seeded[j.ID] {
+		if j.Bait || j.Critical || j.Outside || seeded[j.ID] {
 			continue
 		}
 		j.Bait = c.Control || len(seeded) > 0

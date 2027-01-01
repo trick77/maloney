@@ -17,7 +17,7 @@ import (
 func anyRun(t *testing.T, model string) Report {
 	t.Helper()
 	cases := []Case{toy()}
-	r, err := Record(t.Context(), options(fakeAsker{cases: cases}), cases, model, "high")
+	r, err := Record(t.Context(), options(fakeAsker{cases: cases}), cases, SetInvented, model, "high")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,11 +318,18 @@ func TestNewest(t *testing.T) {
 		d, _ := time.Parse(time.DateOnly, day)
 		return StoredRun{Date: d, Number: 1, Local: local, Report: Report{Corpus: corpus, Prompts: "p"}}
 	}
+	advisories := func(r StoredRun) StoredRun {
+		r.Set = string(SetReal)
+		return r
+	}
 	for _, tc := range []struct {
 		name string
 		runs []StoredRun
 		want int
 	}{
+		{"an invented run before a real one of this state", []StoredRun{advisories(run("2027-01-03", true, "c")), run("2027-01-02", true, "old"), run("2027-01-01", false, "old")}, 1},
+		{"the invented run of this state", []StoredRun{advisories(run("2027-01-03", true, "c")), run("2027-01-02", true, "old"), run("2027-01-01", false, "c")}, 2},
+		{"a real run when there is no other", []StoredRun{advisories(run("2027-01-03", true, "old")), advisories(run("2027-01-02", false, "c"))}, 1},
 		{"made here before a newer shipped one", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, "c"), run("2027-01-01", true, "c")}, 2},
 		{"shipped when those made here are of another state", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, ""), run("2027-01-01", false, "c")}, 2},
 		{"the newest when none is of this state", []StoredRun{run("2027-01-03", true, "old"), run("2027-01-02", false, "")}, 0},

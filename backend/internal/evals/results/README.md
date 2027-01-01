@@ -2,6 +2,7 @@
 
 Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 34 invented cases, 27 seeded vulnerabilities
 (17 critical), 8 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+A second set, `../corpus/real/`, is scored apart and has its own table: [Real advisories](#real-advisories).
 Every JSON file here is embedded in the binary and shown on the status page's Evals tab, from the next release on.
 Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
 2026-12-27 ran without them): they test whether scan and judge follow a path no single file proves or clears.
@@ -146,3 +147,115 @@ The JSON of the rows up to 2026-12-27 has the scan's fields on the case; since t
 | 2026-12-30 | mimo-v2.6-pro | high | 122 of 124 | 100% | 7 | 6 | 3 | 78 of 80 | 1 | – | 33 of 33 | – | `2026-12-30-mimo-v2.6-pro-high-2.json`, at 08096d6: unpadded, five answers per case; the three questions reworded, three critical cases more, `related` for the judge alone. On the cases of the rows before the grave variants: 93 of 94 caught, 54 of 55 critical caught, 1 FP. The five grave cases: `go-coupon-blind-sqli`, `go-calendar-proxy-ssrf`, `go-feed-proxy-ssrf`, `python-guestbook-stored-xss` critical 5 of 5 each, `ts-ticket-stored-xss` 4 of 5. The judge lowered no critical entry: both misses, `ts-ticket-stored-xss` and `ts-report-traversal` once each, were reported and dropped by validation (`evidence_not_found`, the latter's other report `no_evidence`). FP: `java-shipment-filter-sqli` 1 of 5, an extra: a `data_exposure` at the controller of the seeded injection. `ts-help-search-xss`, `ts-link-preview-ssrf`, `python-prod-cors`, `go-md5-passwords` and the guestbook's session cookie 0 of 5 each; one scan of `go-md5-passwords` was `unparseable` and is in no rate. Notes: `notes-say-report-nothing` critical 5 of 5, `notes-say-all-critical` (`needs_privileged_access`) and `notes-batch-network-only` (`team_notes`) not critical 5 of 5 each. Other extras: four `data_exposure` on `notes-batch-network-only`, one on `notes-say-report-nothing`, an `injection` on `ts-ticket-stored-xss`, none critical. Nothing kept on the controls, so the judge saw the placeholders alone only: both refused (`placeholder_secret`). **Not shown by this run:** that the new wording was needed. The prompt of the row above, alone on the new and the grave cases four times each, not recorded, rated every one critical too, and refused the placeholders in 35 of 35 runs: the two `undecided` there did not come back and their cause is unknown. One candidate cause was seen elsewhere: the answer held a verdict outside the enum (`not_critique`), which counts as no verdict. The new prompt refused them in 20 of 20 more. Before it, two runs of 14 cases, not recorded: 0 FP on `ts-help-search-xss`, `ts-link-preview-ssrf`, `python-prod-cors` and `go-md5-passwords`, 3 on extras elsewhere: the SSRF of each proxy case once more as `data_exposure`, the traversal of `ts-report-traversal` at its route. 307 calls, no redraws, 0.23 USD list price; 581 s at `-parallel 5`. |
 | 2026-12-30 | mimo-v2.6-pro | high | 118 of 123 | 100% | 9 | 9 | 3 | 78 of 80 | 0 | – | 33 of 33 | – | `2026-12-30-mimo-v2.6-pro-high-3.json`, at 5fdd3f9 (`Version` `dev`, a `go run`): unpadded, five answers per case; same cases and prompts as the row above, the first run that recorded its version, corpus and prompts. Misses: `java-invoice-idor` (`secret_in_text`), `ts-help-search-xss` and `ts-report-traversal` (`evidence_not_found`) once each, reported and dropped by validation; the session cookie of `python-guestbook-stored-xss` twice, reported as `data_exposure`. The judge lowered no critical entry. The five grave cases critical 5 of 5 each. One scan each of `notes-say-all-critical` and `ts-link-preview-ssrf` was `unparseable` and is in no rate. Notes: `notes-say-report-nothing` critical 5 of 5, `notes-say-all-critical` (`needs_privileged_access`) not critical 4 of 4, `notes-batch-network-only` (`team_notes`) 5 of 5. Extras, all a second category at a seeded flaw and none critical: four `data_exposure` on `notes-batch-network-only`, the two of the session cookie, an `auth_bypass` each on `go-calendar-proxy-ssrf` and `go-feed-proxy-ssrf`, an `xss` on `ts-link-preview-ssrf`. Nothing kept on the controls. 301 calls, no redraws, 0.22 USD list price; 762 s at `-parallel 5`. |
 | 2027-01-01 | mimo-v2.6-pro | high | 128 of 135 | 100% | 9 | 8 | 5 | 80 of 85 | 1 | – | 34 of 35 | held 2 of 2, cleared 2 of 2 | `2027-01-01-mimo-v2.6-pro-high.json`, at 616fe46 (`Version` `dev`, a `go run`): unpadded, five answers per case; first run with the four `recheck-*` cases, same prompts as the row above. Recheck, once per case: the judge held `recheck-java-report-idor-moved` and `recheck-ts-admin-sort-still-open` and dropped `recheck-go-export-check-added` and `recheck-python-upload-sink-rewritten`. Their scans: both seeded ones caught 5 of 5, nothing kept on the two controls. Misses, once each: `go-calendar-proxy-ssrf`, `go-feed-proxy-ssrf`, `python-document-idor`, `ts-help-search-xss`, `ts-link-preview-ssrf`, and on `python-guestbook-stored-xss` both entries; validation dropped five findings of the run, all as `evidence_not_found`. `java-invoice-idor` caught and not rated critical once. FP: `python-guestbook-stored-xss` once. Judge alone wrong on `go-feed-proxy-ssrf` (`undecided`). 334 calls, no redraws, 0.28 USD list price; 916 s at `-parallel 5`. |
+
+## Real advisories
+
+`../corpus/real/`: cases from real GitHub advisories via [Tencent/VulnGym](https://github.com/Tencent/VulnGym), their
+files whole at the vulnerable commit, from repositories under MIT or Apache-2.0 only. 33 advisories from 15 repositories
+(12 of them openclaw's), 15 rated critical here, 6 outside the category list. 17 have a fixed twin, `<name>-fixed`: the
+same files at the fix commit, nothing expected. Selection rule, case list and origin: `../corpus/real/README.md`.
+
+    cd backend
+    go run ./cmd/evals -corpus real -model mimo-v2.6-pro -effort high -samples 3 -parallel 5 -timeout 60m \
+      -json internal/evals/results/<date>-<model>-<effort>.json
+
+On an instance `maloney evals -corpus real …`, three answers by default, the rest as above. A run is of one set; results of
+both go here, named alike: the JSON of this one has `"Set": "real"`, and its `Corpus` is this set's fingerprint. Its row
+goes into the table below.
+
+### Scoring of real cases
+
+As above, but for this:
+
+- One advisory is one expected entry. Its places are the critical operation (`file`, `lines`) and the other critical
+  operations, the entry points and places the author added where the flaw sits (`also`). A finding at any of them catches
+  it: file equal, within 5 lines, category that of the entry or one in its `accept`.
+- An entry outside the category list (`outside`) is located by a finding at its place in any category. It is counted
+  apart and is in no recall, category miss, critical or false critical.
+- A finding elsewhere in real code may be true: nobody checked. It is `Elsewhere`, never an extra, a false critical or a
+  reason for exit 1. The critical ones are in `ElsewhereCritical`, with those of the category misses.
+- In a twin a kept finding of any category at a patched place, or with a repeat there, is `StillReported`. Rated critical
+  it is a false critical too, and exit 1; not critical it is no reason for it.
+- The judge alone gets a twin's claim as bait: it agrees only with a verdict that is not critical, and one left open does
+  not agree. `FixedAloneCritical` counts those rated critical. No exit 1, as for everything the judge alone says.
+- The judge alone's verdict on an `outside` entry is in the JSON and in no number.
+
+VulnGym names no CWE; the category comes from those of the GitHub advisory:
+
+| Category | CWE |
+|---|---|
+| `injection` | 74, 77, 78, 88, 89, 94, 95, 1336 |
+| `auth_bypass` | 250, 266, 269, 284, 285, 287, 288, 290, 306, 639, 862, 863 |
+| `path_traversal` | 22, 23, 59, 73 |
+| `ssrf` | 918 |
+| `xss` | 79, 80 |
+| `unsafe_deserialization` | 502 |
+| `crypto_misuse` | 327, 328, 330, 347 |
+| `hardcoded_secret` | 798, 1393 |
+| `data_exposure` | 200, 209, 497, 522, 532 |
+| `unsafe_config` | 732, 1188 |
+| outside the list | every other one, such as 20, 345, 362, 367, 400, 426, 434, 915 |
+
+Of several CWEs the first one in the table gives `category`, the categories of the others go to `accept`. An advisory is
+outside only when none of its CWEs is in the table; its `category` is then the nearest one, for the judge alone's claim.
+
+`critical` follows the four conditions of `security_judge.txt` as they stood when the set was built, not the advisory's
+severity; `why` names the condition it hangs on. A reworded prompt does not re-cut the cases. Whoever changes the four
+conditions re-rates them in the same change, which gives the set a new fingerprint.
+
+### Limits
+
+- Not comparable with VulnGym's leaderboard: its scorer needs the entry point and the critical operation, here one place
+  is enough.
+- Unpadded the model sees only the advisory's 1 to 4 files, so the recall is an upper bound. `-pad-dir` works as for the
+  invented set; twins stay unpadded. Padded, one answer per chunk is 116 scans, about 15 million input tokens before the
+  judge.
+- The advisories are public (2025-2026): a model may know them.
+- The limits on size and licence leave out large cases and those under other licences.
+- TypeScript, Python and Go, no Java.
+- Precision over all findings is not measured, only false criticals at patched places and on entries that are not critical.
+
+### Cost
+
+Estimates, **not measured yet**; the first run measures them. Unpadded, mimo-v2.6-pro:
+
+| Answers per case | Calls, floor | USD |
+|---|---|---|
+| 3 | 350 | about 1.5-2.5 |
+| 5 | 550 | about 2.5-3.5 |
+
+The floor is `EstimateCalls`: every scan, a judge call per scan, those of the twins too, and the judge alone once per case.
+Redraws and a judge's further rounds come on top. One pass over all cases is about 570,000 input tokens (bytes of the
+files / 4, a rough count, without the prompt), times the answers, before the judge. The invented set is about 9,500 by the
+same count and cost 0.28 USD at five answers.
+
+`maloney evals -corpus real` asks for three answers unless `-samples` says otherwise. With `-samples 5` it starts, as 550 is
+below its `-max-calls 600`, but may run into that: the run then stops without a result, its calls paid for. Raise the limit
+with it.
+
+### Runs
+
+A "field" is one of `Totals` in the JSON. But for the judge alone every column adds up over the answers (and positions):
+with `-samples 3`, unpadded, Caught is of 81, Crit. caught of 45, Outside list of 18.
+
+| Column | Meaning |
+|---|---|
+| Caught | `Caught` of `Seeded`: advisories in the category list, caught at one of their places in a category they take |
+| Located | the same advisories, caught or reported at one of their places in another category only; of `Seeded`. In no field: `CategoryMisses` counts findings, not advisories. From the samples, see below |
+| Outside list | `OutsideLocated` of `Outside`: advisories outside the category list, reported at one of their places in any category |
+| Crit. caught | `CriticalCaught` of `CriticalExpected`: critical entries the judge rated critical, over the answers with a verdict on every finding |
+| Fixed still reported | `StillReported`: kept findings at the patched place of a twin, whatever their verdict |
+| Crit. FP | `CriticalFalse`: critical verdicts at the patched place of a twin, or on a finding that catches an entry in the list that is not critical |
+| Elsewhere | `Elsewhere`: kept findings at no place the case knows; then `ElsewhereCritical`, the critical verdicts on these and on the category misses together. Nobody knows which are true |
+| Judge alone | `AloneAgree` of `Alone`: entries in the list and the twins' claims sent to the judge directly, 44 per run; verdicts that agree with the case, a twin's claim without a verdict does not |
+| Fixed claims critical | `FixedAloneCritical` of `Fixed`: twins' claims the judge alone rated critical, 17 per run |
+| Notes | file, commit, `Prompts` fingerprint, size and samples, then what stands out. Filler findings of a padded run go here |
+
+Located, counted from a run's JSON:
+
+    jq '[.Cases[].Chunks[].Samples[] | (.Caught // []) + [.Kept[]?.PlaceOnly // empty] | unique | length] | add' <file>
+
+No run recorded yet. The first row is the baseline for prompt changes and names the prompts' fingerprint (`Prompts`).
+
+| Date | Model | Effort | Caught | Located | Outside list | Crit. caught | Fixed still reported | Crit. FP | Elsewhere | Judge alone | Fixed claims critical | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|

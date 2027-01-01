@@ -20,6 +20,16 @@ func storedRuns(t *testing.T) []StoredRun {
 	return runs
 }
 
+// casesOf are the embedded cases of the run's set.
+func casesOf(t *testing.T, r StoredRun) []Case {
+	t.Helper()
+	cases, err := LoadSet(r.CaseSet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
 // Every committed file is embedded, and loads with what it recorded: its cases
 // add up to the totals it was written with.
 func TestStoredRuns(t *testing.T) {
@@ -71,8 +81,8 @@ func TestStoredRuns_oldest(t *testing.T) {
 // A bait is known without the flag, and one left open is no agreement.
 func TestStoredRuns_baits(t *testing.T) {
 	t.Parallel()
-	cases := corpus(t)
 	for _, r := range storedRuns(t) {
+		cases := casesOf(t, r)
 		for _, c := range r.Cases {
 			known := c.In(cases)
 			if known == nil {

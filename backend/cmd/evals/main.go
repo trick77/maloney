@@ -1,5 +1,6 @@
-// Command evals scores the compiled-in scan and judge prompts on the seeded
-// corpus of internal/evals. It makes paid model calls, through llmwire's own
+// Command evals scores the compiled-in scan and judge prompts on a set of cases
+// of internal/evals: the invented ones, or with -corpus real those of real
+// advisories. It makes paid model calls, through llmwire's own
 // environment: LLMWIRE_<VENDOR>_API_KEY, or the LLMWIRE_LITELLM_* gateway
 // settings. For the developers: a deployed instance has `maloney evals`.
 //
@@ -38,19 +39,22 @@ func main() {
 			return nil, err
 		}
 		return client.Fresh(), nil
-	})
+	}, evals.SelectCases)
 	stop()
 	os.Exit(code)
 }
 
 // dispatch runs one eval and returns the exit code; newClient builds the
-// model client, once every flag has been checked.
-func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newClient func(model, effort string) (scan.Asker, error)) int {
+// model client, once every flag has been checked, and selectCases is
+// evals.SelectCases but for tests.
+func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newClient func(model, effort string) (scan.Asker, error),
+	selectCases func(set evals.Set, only string) ([]evals.Case, error)) int {
 	fl := flag.NewFlagSet("evals", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	model := fl.String("model", "", "llmwire profile id (required)")
 	effort := fl.String("effort", "", "reasoning effort; empty is the model's balanced level")
-	only := fl.String("cases", "", "comma-separated case names; empty is all")
+	corpus := fl.String("corpus", string(evals.SetInvented), "set of cases: invented, or real for those of real advisories")
+	only := fl.String("cases", "", "comma-separated case names of the set; empty is all")
 	padDir := fl.String("pad-dir", "", "pad every seeded case with the tracked files of this git checkout (they go to the model)")
 	chunkTokens := fl.Int("chunk-tokens", config.DefaultChunkTokens, "size of a padded chunk; needs -pad-dir")
 	samples := fl.Int("samples", 1, "answers per chunk; rates are over them")
@@ -77,7 +81,11 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	case *samples < 1:
 		return fail(errors.New("-samples must be at least 1"))
 	}
-	cases, err := evals.SelectCases(*only)
+	set, ok := evals.ParseSet(*corpus)
+	if !ok {
+		return fail(fmt.Errorf("-corpus %q: want invented or real", *corpus))
+	}
+	cases, err := selectCases(set, *only)
 	if err != nil {
 		return fail(err)
 	}
@@ -98,7 +106,7 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	res, err := evals.Record(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
-		Pad: pad, Samples: *samples, Parallel: *parallel, Progress: stdout}, cases, *model, *effort)
+		Pad: pad, Samples: *samples, Parallel: *parallel, Progress: stdout}, cases, set, *model, *effort)
 	if err != nil {
 		return fail(err)
 	}

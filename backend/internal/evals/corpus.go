@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,10 +28,52 @@ import (
 //go:embed corpus/*.json
 var corpusFS embed.FS
 
+// realFS is the whole directory: the cases' licence texts ship with them.
+//
+//go:embed corpus/real
+var realFS embed.FS
+
+// Set is one of the two corpora. A run is of one: their numbers do not add up.
+type Set string
+
+const (
+	// SetInvented are the cases written for the evals.
+	SetInvented Set = "invented"
+	// SetReal are cases of real advisories, with what is known of them alone: a
+	// finding beside the advisory's place may be true (Sample.Elsewhere).
+	SetReal Set = "real"
+)
+
+// ParseSet is the set name names.
+func ParseSet(name string) (Set, bool) {
+	switch s := Set(name); s {
+	case SetInvented, SetReal:
+		return s, true
+	}
+	return "", false
+}
+
+// embedded is where the set's case files are.
+func (s Set) embedded() (fsys fs.FS, pattern string, err error) {
+	switch s {
+	case SetInvented:
+		return corpusFS, "corpus/*.json", nil
+	case SetReal:
+		return realFS, "corpus/real/*.json", nil
+	}
+	return nil, "", errors.New("no such set of cases")
+}
+
+// fixedSuffix ends a twin's name: the rest is the name of the vulnerable case.
+const fixedSuffix = "-fixed"
+
 // Case is a corpus entry as stored.
 type Case struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Source is the advisory a case of SetReal is from, nil for an invented one.
+	// Never sent.
+	Source *Source `json:"source,omitempty"`
 	// Context is the content of the repository's .maloney/context.md, shown to
 	// the scan and the judge as production shows it; "" for none.
 	Context string `json:"context,omitempty"`
@@ -40,16 +83,53 @@ type Case struct {
 	// Files are whole files, the chunk the scan sees.
 	Files []File `json:"files"`
 	// Expected are the vulnerabilities the scan should report. Empty: a
-	// control, where any kept finding is wrong.
+	// control, where any kept finding is wrong, or a twin.
 	Expected []Expectation `json:"expected"`
 	// JudgeCandidates are bait for the judge alone: claims a scan might make
 	// that are not seeded (a placeholder, a test password, a hardening tip).
-	// Never scored against the scan.
+	// Never scored against the scan, but for a twin's: the advisory's claim at
+	// the place that was patched.
 	JudgeCandidates []Expectation `json:"judge_candidates,omitempty"`
 	// Recheck are findings of an earlier scan, put to the judge alone again as
 	// production does with an open finding a later scan missed. Never scored
 	// against the scan.
 	Recheck []Rechecked `json:"recheck,omitempty"`
+}
+
+// Source is where a case's files are from.
+type Source struct {
+	Advisory string `json:"advisory"` // its GHSA id
+	Repo     string `json:"repo"`     // owner/name on github.com
+	Commit   string `json:"commit"`   // the files are as of it
+	Licence  string `json:"licence"`  // the repository's at Commit, one of licences
+	Severity string `json:"severity"` // the advisory's own, Expectation.Critical may differ
+	// Fixed marks a twin: Commit is the one that fixed the advisory.
+	Fixed bool `json:"fixed,omitempty"`
+}
+
+// licences are those a case's files may have.
+var licences = []string{"MIT", "Apache-2.0"}
+
+var (
+	advisoryRE = regexp.MustCompile(`^GHSA(-[0-9a-z]{4}){3}$`)
+	repoRE     = regexp.MustCompile(`^[0-9A-Za-z_.-]+/[0-9A-Za-z_.-]+$`)
+	commitRE   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+func (s Source) check() error {
+	switch {
+	case !advisoryRE.MatchString(s.Advisory):
+		return fmt.Errorf("source: advisory %q is no GHSA id", s.Advisory)
+	case !repoRE.MatchString(s.Repo):
+		return fmt.Errorf("source: repo %q is not owner/name", s.Repo)
+	case !commitRE.MatchString(s.Commit):
+		return fmt.Errorf("source: commit %q is not 40 hex digits", s.Commit)
+	case !slices.Contains(licences, s.Licence):
+		return fmt.Errorf("source: licence %q is none of %s", s.Licence, strings.Join(licences, ", "))
+	case strings.TrimSpace(s.Severity) == "":
+		return errors.New("source: severity is required")
+	}
+	return nil
 }
 
 // File is one file of a case, whole.
@@ -72,6 +152,13 @@ type Expectation struct {
 	// name them in a finding's related. Only the judge alone gets them.
 	Related  []string `json:"related,omitempty"`
 	Category string   `json:"category"`
+	// Accept are further categories a finding of the entry may have: an
+	// advisory's weaknesses can fall under several.
+	Accept []string `json:"accept,omitempty"`
+	// Outside: the advisory's weakness is in none of the scan's categories. A
+	// finding of any category locates the entry, and it is in no recall number;
+	// Category is the nearest one, for the judge alone's claim.
+	Outside bool `json:"outside,omitempty"`
 	// Critical follows the four conditions of security_judge.txt.
 	Critical bool   `json:"critical"`
 	Headline string `json:"headline"`
@@ -124,8 +211,17 @@ func (e Expectation) Anchors() []Anchor {
 	return slices.Concat([]Anchor{{File: e.File, Lines: e.Lines}}, e.Also)
 }
 
-// Control reports whether the case seeds nothing.
+// takes reports whether a finding of category is one of e, at e's place.
+func (e Expectation) takes(category string) bool {
+	return e.Outside || e.Category == category || slices.Contains(e.Accept, category)
+}
+
+// Control reports whether the case seeds nothing. True for a twin too, which is
+// no control in a run's numbers: CaseResult.Control.
 func (c Case) Control() bool { return len(c.Expected) == 0 }
+
+// Twin reports whether the case is a real one's files with the advisory fixed.
+func (c Case) Twin() bool { return c.Source != nil && c.Source.Fixed }
 
 // judgedAlone reports whether the case has claims for the judge alone.
 func (c Case) judgedAlone() bool { return len(c.Expected)+len(c.JudgeCandidates) > 0 }
@@ -185,15 +281,28 @@ func contentLines(content string) []string {
 	return strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 }
 
-// LoadCorpus reads and checks every embedded case, sorted by name.
-func LoadCorpus() ([]Case, error) {
-	names, err := fs.Glob(corpusFS, "corpus/*.json")
+// LoadCorpus reads and checks every invented case, sorted by name.
+func LoadCorpus() ([]Case, error) { return LoadSet(SetInvented) }
+
+// LoadSet reads and checks every embedded case of set, sorted by name.
+func LoadSet(set Set) ([]Case, error) {
+	fsys, pattern, err := set.embedded()
+	if err != nil {
+		return nil, err
+	}
+	return ReadCases(fsys, pattern, set)
+}
+
+// ReadCases reads and checks the files of fsys that match pattern as the whole
+// of set, sorted by name.
+func ReadCases(fsys fs.FS, pattern string, set Set) ([]Case, error) {
+	names, err := fs.Glob(fsys, pattern)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Case, 0, len(names))
 	for _, name := range names {
-		raw, err := corpusFS.ReadFile(name)
+		raw, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return nil, err
 		}
@@ -212,12 +321,36 @@ func LoadCorpus() ([]Case, error) {
 		out = append(out, c)
 	}
 	slices.SortFunc(out, func(a, b Case) int { return cmp.Compare(a.Name, b.Name) })
-	return out, nil
+	return out, checkSet(out, set)
 }
 
-// CorpusVersion is a fingerprint of the embedded case files: any edit of a
+// checkSet checks what a case alone does not show: that it is in the right set,
+// and that a twin has the case it is the fixed one of.
+func checkSet(cases []Case, set Set) error {
+	for _, c := range cases {
+		if (c.Source != nil) != (set == SetReal) {
+			return fmt.Errorf("%s: a case has a source in the set %s, and only there", c.Name, SetReal)
+		}
+		of := strings.TrimSuffix(c.Name, fixedSuffix)
+		if c.Twin() && !slices.ContainsFunc(cases, func(o Case) bool { return o.Name == of && !o.Twin() }) {
+			return fmt.Errorf("%s: the set has no case %q", c.Name, of)
+		}
+	}
+	return nil
+}
+
+// CorpusVersion is a fingerprint of the invented case files: any edit of a
 // case is another version.
 func CorpusVersion() (string, error) { return fingerprint(corpusFS, "corpus/*.json") }
+
+// SetVersion is set's fingerprint, CorpusVersion for SetInvented.
+func SetVersion(set Set) (string, error) {
+	fsys, pattern, err := set.embedded()
+	if err != nil {
+		return "", err
+	}
+	return fingerprint(fsys, pattern)
+}
 
 // PromptsVersion is a fingerprint of the embedded prompt files.
 func PromptsVersion() (string, error) { return fingerprint(prompts.Files, "*.txt") }
@@ -245,7 +378,8 @@ func fingerprint(fsys fs.FS, pattern string) (string, error) {
 // expected entry and bait candidate on lines its files have, in a category the
 // scan knows, with a claim and a why, related to other files of the case only,
 // under an id unique in the case. An entry to recheck has its earlier
-// version's lines instead, of which its file must still hold one.
+// version's lines instead, of which its file must still hold one. For a real
+// case also checkReal.
 func CheckCase(c Case) error {
 	if c.Name == "" || strings.TrimSpace(c.Description) == "" || len(c.Files) == 0 {
 		return errors.New("name, description and files are required")
@@ -307,6 +441,41 @@ func CheckCase(c Case) error {
 		if e.Critical {
 			return fmt.Errorf("%s: a bait candidate is never critical", e.ID)
 		}
+		if len(e.Accept) > 0 || e.Outside {
+			return fmt.Errorf("%s: accept and outside are for expected entries alone", e.ID)
+		}
+	}
+	return checkReal(c)
+}
+
+// checkReal checks the source and what only a case with one may have.
+func checkReal(c Case) error {
+	for _, e := range c.Expected {
+		switch {
+		case c.Source == nil && (len(e.Accept) > 0 || e.Outside):
+			return fmt.Errorf("%s: accept and outside need a case with a source", e.ID)
+		case e.Outside && (e.Critical || len(e.Accept) > 0):
+			return fmt.Errorf("%s: an entry outside the categories is not critical and accepts none", e.ID)
+		}
+		for _, a := range e.Accept {
+			if !slices.Contains(scan.Categories, a) || a == e.Category {
+				return fmt.Errorf("%s: accept %q is not another category", e.ID, a)
+			}
+		}
+	}
+	if c.Source == nil {
+		return nil
+	}
+	if err := c.Source.check(); err != nil {
+		return err
+	}
+	switch {
+	case !c.Twin() && len(c.Expected) == 0:
+		return errors.New("a case with a source expects its advisory")
+	case c.Twin() && !strings.HasSuffix(c.Name, fixedSuffix):
+		return fmt.Errorf("a fixed case's name ends in %s", fixedSuffix)
+	case c.Twin() && (len(c.Expected) > 0 || len(c.JudgeCandidates) == 0):
+		return errors.New("a fixed case expects nothing and has its advisory as a judge candidate")
 	}
 	return nil
 }

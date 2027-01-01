@@ -38,10 +38,10 @@
 <div class="h2"><h2>Run by run</h2><p>A run's date opens its details below.</p></div>
 <div class="panel scroll">
   <table class="t cards runs">
-    <thead><tr><th scope="col">Run</th><th scope="col">Model</th><th scope="col" title="How the cases were shown to the model, and answers per case">Size</th><th scope="col" title="The cases the run had, the release it was made with, and whether that one's corpus and prompts are this one's">Tested</th><th scope="col" class="num" title="Seeded flaws the scan reported">Caught</th><th scope="col" class="num" title="Critical flaws caught and rated critical">Critical</th><th scope="col" class="num" title="Rated critical, not critical in the corpus">False crit.</th><th scope="col" class="num" title="Claims put to the judge directly, without the scan: verdicts that agree with the corpus">Judge right</th><th scope="col" class="num">Calls</th><th scope="col" class="num" title="Input tokens, of them from cache; output tokens">Tokens</th><th scope="col" class="num">$</th><th scope="col" class="num">Time</th></tr></thead>
+    <thead><tr><th scope="col">Run</th><th scope="col">Model</th><th scope="col" title="How the cases were shown to the model, and answers per case">Size</th><th scope="col" title="The cases the run had, the release it was made with, and whether that one's corpus and prompts are this one's">Tested</th><th scope="col" class="num" title="Expected flaws of the scan's categories that it reported">Caught</th><th scope="col" class="num" title="Critical flaws caught and rated critical">Critical</th><th scope="col" class="num" title="Findings rated critical that are known not to be">False crit.</th><th scope="col" class="num" title="Claims put to the judge directly, without the scan: verdicts that agree with the corpus">Judge right</th><th scope="col" class="num">Calls</th><th scope="col" class="num" title="Input tokens, of them from cache; output tokens">Tokens</th><th scope="col" class="num">$</th><th scope="col" class="num">Time</th></tr></thead>
     <tbody>
 {{range .Rows}}    <tr{{if .Current}} class="sel"{{end}}>
-      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}, <a class="file" href="{{.JSON}}" title="Result file {{.File}}">JSON</a></span><span class="l2">{{.Origin}}</span>{{if .Incomplete}}<span class="pill warn">Incomplete</span>{{end}}{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
+      <th scope="row"><a class="name" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Date}}</a><span class="l2">{{.Number}}, <a class="file" href="{{.JSON}}" title="Result file {{.File}}">JSON</a></span><span class="l2">{{.Origin}}</span>{{with .Set}}<span class="pill own">{{.}}</span>{{end}}{{if .Incomplete}}<span class="pill warn">Incomplete</span>{{end}}{{if .Current}}<span class="pill run">Shown below</span>{{end}}</th>
       <td data-label="Model"><span class="code">{{.Model}}</span><span class="l2">{{.Effort}}</span></td>
       <td data-label="Size">{{.Kind}}<span class="l2">{{.Answers}}</span>{{with .Unanswered}}<span class="l2">{{.}}</span>{{end}}</td>
       <td data-label="Tested">{{.Cases}}{{template "tested" .Tested}}</td>
@@ -68,13 +68,14 @@
 {{end}}
 {{with .Run}}<section class="now sect" id="run">
   <div class="hd"><h1>{{.Headline}}</h1><div class="facts">{{range .Pills}}{{template "pill" .}}{{end}}{{range .Facts}}<span>{{template "spans" .}}</span>{{end}}</div></div>
-  <p>The run picked in the table above: how well the prompts found the flaws planted on purpose, case by case. Pick another row there to see that run instead.</p>
+  <p>{{.About}}</p>
 </section>
 
 <div class="h2"><h2>Result</h2></div>
-<div class="panel">
+<div class="panel{{if .Real}} many{{end}}">
   {{template "tiles" .Result}}
-</div>
+</div>{{with .ResultNote}}
+<p class="thin cut">{{.}}</p>{{end}}
 
 <div class="two blocks">
   <section>
@@ -101,16 +102,18 @@
       <td class="flaw"><details>
         <summary><span class="code">{{.Name}}</span>{{with .Description}}<span class="desc">{{.}}</span>{{end}}</summary>
         <div class="more">
-{{range .Texts}}          <p class="cap">{{.Caption}}</p>
+{{with .Source}}          <p class="cap">Origin</p>
+          <ul class="did">{{range .}}<li>{{template "spans" .}}</li>{{end}}</ul>
+{{end}}{{range .Texts}}          <p class="cap">{{.Caption}}</p>
           {{if .Pre}}<pre>{{.Text}}</pre>{{else}}<p>{{.Text}}</p>{{end}}
 {{end}}          <p class="cap">In this run</p>
           <ul class="did">{{range .Happened}}<li>{{template "spans" .}}</li>{{end}}</ul>
 {{range .Files}}          <p class="cap code">{{.Path}}</p>
-          <ol class="src">{{range .Lines}}<li{{if .Hit}} class="hit"{{end}}><span class="n">{{.N}}</span><span>{{.Text}}</span></li>{{end}}</ol>
+          {{with .Note}}<p>{{.}}</p>{{else}}<ol class="src">{{range .Lines}}{{if .Gap}}<li class="gap"><span></span><span>{{.Gap}}</span></li>{{else}}<li{{if .Hit}} class="hit"{{end}}><span class="n">{{.N}}</span><span>{{.Text}}</span></li>{{end}}{{end}}</ol>{{end}}
 {{end}}        </div>
       </details></td>
-      <td data-label="Expected">{{range .Expected}}<div>{{template "pill" .Verdict}}{{with .Category}}<span class="l2 code">{{.}}</span>{{end}}{{if .Place}}<span class="l2 code" title="{{.Title}}">{{.Place}}</span>{{end}}</div>{{else}}<div><span class="pill off">Nothing</span>{{with .Baits}}<span class="l2">{{.}}</span>{{end}}</div>{{end}}</td>
-      <td data-label="Caught">{{if .Expected}}{{template "gauge" .Caught}}{{else}}<span class="na">No flaw</span>{{end}}</td>
+      <td data-label="Expected">{{range .Expected}}<div>{{template "pill" .Verdict}}{{with .Category}}<span class="l2 code">{{.}}</span>{{end}}{{with .Note}}<span class="l2">{{.}}</span>{{end}}{{if .Place}}<span class="l2 code" title="{{.Title}}">{{.Place}}</span>{{end}}</div>{{else}}<div><span class="pill off">Nothing</span>{{with .Baits}}<span class="l2">{{.}}</span>{{end}}</div>{{end}}</td>
+      <td data-label="Caught">{{if .Located.N}}{{template "ratio" .Located}}<span class="l2">Located</span>{{else if .Expected}}{{template "gauge" .Caught}}{{else}}<span class="na">{{.NoFlaw}}</span>{{end}}</td>
       <td data-label="As expected">{{template "gauge" .Expect}}{{with .ExpectNote}}<span class="l2">{{.}}</span>{{end}}</td>
       <td data-label="Beside it">{{range .Beside}}<div><span class="{{.Class}}">{{.Text}}</span>{{with .Detail}}<span class="l2 code">{{.}}</span>{{end}}</div>{{else}}<span class="na">Nothing</span>{{end}}</td>
     </tr>

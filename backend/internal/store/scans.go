@@ -155,16 +155,11 @@ func EndScan(ctx context.Context, q Querier, scanID int64, status, reason string
 	return endScan(ctx, q, scanID, status, reason, now)
 }
 
-// CompleteScan is EndScan with ScanCompleted that also resolves notFound, the
-// open findings the scan did not find again, in the same transaction: a crash
-// leaves no completed scan whose misses were never recorded.
-func CompleteScan(ctx context.Context, db *sql.DB, scanID int64, reason string, notFound []int64, now time.Time) error {
-	return inTx(ctx, db, func(tx *sql.Tx) error {
-		if err := endScan(ctx, tx, scanID, ScanCompleted, reason, now); err != nil {
-			return err
-		}
-		return resolve(ctx, tx, scanID, notFound, ResolvedNotFoundAgain, now)
-	})
+// CompleteScan is EndScan with ScanCompleted. It resolves nothing: the open
+// findings the scan did not find again are settled before it (CommitRecheck),
+// while the scan still runs, so a crash in between leaves it to be resumed.
+func CompleteScan(ctx context.Context, db *sql.DB, scanID int64, reason string, now time.Time) error {
+	return endScan(ctx, db, scanID, ScanCompleted, reason, now)
 }
 
 func endScan(ctx context.Context, q Querier, scanID int64, status, reason string, now time.Time) error {

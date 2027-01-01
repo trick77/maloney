@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,19 +53,22 @@ func CommitRecheck(ctx context.Context, db *sql.DB, site FindingSite, run scan.J
 }
 
 // insertSighting stores a held finding as seen by site's scan, unless it is no
-// longer open.
+// longer open. It may carry a secret when the judged row may, whatever its cut
+// evidence still shows: a report comment is built from the sighting.
 func insertSighting(ctx context.Context, q Querier, site FindingSite, c Recheck) error {
-	var open bool
-	if err := q.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM findings WHERE id = ? AND status IN (?, ?) AND resolved_at IS NULL)`,
-		c.FindingID, FindingCritical, FindingNotCritical).Scan(&open); err != nil {
-		return fmt.Errorf("recheck finding %d: %w", c.FindingID, err)
-	}
-	if !open {
+	var secret bool
+	err := q.QueryRowContext(ctx, `
+		SELECT has_secret FROM findings WHERE id = ? AND status IN (?, ?) AND resolved_at IS NULL`,
+		c.FindingID, FindingCritical, FindingNotCritical).Scan(&secret)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("recheck finding %d: %w", c.FindingID, err)
 	}
 	row := FindingOf(site, c.Seen, FindingRepeat)
 	row.RepeatOf, row.FileOID = &c.FindingID, nonEmpty(site.FileOIDs[c.Seen.File])
-	_, err := insertFinding(ctx, q, row)
+	row.HasSecret = row.HasSecret || secret
+	_, err = insertFinding(ctx, q, row)
 	return err
 }

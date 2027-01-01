@@ -369,42 +369,26 @@ func TestRepeatReopens(t *testing.T) {
 	}
 }
 
-// A completed scan resolves what it did not find again with the reason, in the
-// transaction that ends it; a repeat clears reason and all.
+// CompleteScan ends the scan with its reason, once, and resolves nothing.
 func TestCompleteScan(t *testing.T) {
 	db := openTestDB(t)
 	ctx := t.Context()
-	_, ids := judged(t, db, "c1", t0, map[string]string{"missed": FindingCritical, "muted": FindingCritical})
-	if _, _, err := InsertMute(ctx, db, ids["muted"], 1, 1, "alice", "", t0); err != nil {
-		t.Fatal(err)
-	}
+	_, ids := judged(t, db, "c1", t0, map[string]string{"missed": FindingCritical})
 	second, err := InsertScan(ctx, db, newScan("a", "r", "c2"), t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := t0.Add(time.Hour)
-	if err := CompleteScan(ctx, db, second, EndChunkLimit, []int64{ids["missed"], ids["muted"]}, at); err != nil {
+	if err := CompleteScan(ctx, db, second, EndChunkLimit, at); err != nil {
 		t.Fatal(err)
+	}
+	if err := CompleteScan(ctx, db, second, "", at.Add(time.Hour)); !errors.Is(err, ErrNotFound) {
+		t.Errorf("completing twice = %v, want ErrNotFound", err)
 	}
 	s := mustScan(t)(GetScan(ctx, db, second))
-	if s.Status != ScanCompleted || s.EndReason == nil || *s.EndReason != EndChunkLimit {
-		t.Errorf("scan = %+v, want completed at the chunk limit", s)
-	}
-	got, err := ListFindings(ctx, db, FindingFilter{Team: "a", States: []string{StateResolved}})
-	if err != nil || len(got) != 1 {
-		t.Fatalf("resolved = %+v, %v; want the one not muted", got, err)
-	}
-	if f := got[0].Finding; f.ID != ids["missed"] || *f.ResolvedScanID != second || !f.ResolvedAt.Equal(at) ||
-		*f.ResolvedReason != ResolvedNotFoundAgain {
-		t.Errorf("finding = %+v, want not found again by scan %d", f, second)
-	}
-
-	// Not running any more: neither ended again nor anything resolved.
-	if _, err := reopen(ctx, db, ids["missed"]); err != nil {
-		t.Fatal(err)
-	}
-	if err := CompleteScan(ctx, db, second, "", []int64{ids["missed"]}, at); !errors.Is(err, ErrNotFound) {
-		t.Errorf("completing twice = %v, want ErrNotFound", err)
+	if s.Status != ScanCompleted || s.EndReason == nil || *s.EndReason != EndChunkLimit || s.FinishedAt == nil ||
+		!s.FinishedAt.Equal(at) {
+		t.Errorf("scan = %+v, want completed at the chunk limit at %v", s, at)
 	}
 	if f := row(t, db, ids["missed"]); f.ResolvedAt != nil || f.ResolvedScanID != nil || f.ResolvedReason != nil {
 		t.Errorf("finding = %+v, want open", f)

@@ -505,6 +505,13 @@ func TestModel(t *testing.T) {
 	if len(found) != 1 || found[0].(map[string]any)["file"] != "a.go" || found[0].(map[string]any)["end_line"] != 2 {
 		t.Errorf("findings = %v, want a.go's lines 1 to 2 alone", found)
 	}
+	const cand = `{"id":1,"file":"a.go","category":"auth_bypass","evidence":["x"]}` + "\n## File: a.go\n"
+	for body, want := range map[string]string{FlawIDOR: scan.VerdictCritical,
+		"\t" + idorRead + "\n\tcheck()\n\t" + idorUse + "\n": scan.VerdictDropped} {
+		if v := verdicts(cand + render(body)); len(v) != 1 || v[0].(map[string]any)["verdict"] != want {
+			t.Errorf("verdicts on %q = %v, want %s", body, v, want)
+		}
+	}
 	resp, err := http.Post(e.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)

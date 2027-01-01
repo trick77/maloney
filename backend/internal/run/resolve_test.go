@@ -127,9 +127,10 @@ func TestScanStartResolves(t *testing.T) {
 	}
 }
 
-// A completed scan that did not find an open finding again resolves it only
-// when it read the finding's file whole and the file changed since the finding
-// was last seen; the quoted line stands in every case.
+// A completed scan that did not find an open finding again asks the judge, who
+// here clears whatever it is asked, only when it read the finding's file whole
+// and the file changed since the finding was last seen; the quoted line stands
+// in every case.
 func TestNotFoundAgain(t *testing.T) {
 	touched := vulnFile("f02") + "// checked by the caller now\n"
 	for name, tc := range map[string]struct {
@@ -174,10 +175,13 @@ func TestNotFoundAgain(t *testing.T) {
 			if tc.blind {
 				e.model.blind = []string{"f02.go"}
 			}
-			e.runDay(e.runner(), tm, day2)
+			e.runDay(e.clearing(), tm, day2)
 			second := e.lastScan("t1", "PRJ", "a")
 			if second.Status != store.ScanCompleted {
 				t.Fatalf("scan 2 = %+v, want completed", second)
+			}
+			if asked := e.judgeCalls(second.ID) > 0; asked != tc.want {
+				t.Errorf("judge asked %v, want %v", asked, tc.want)
 			}
 			rows, err := store.FileFindings(t.Context(), e.db, "t1", "PRJ", "a", "f02.go", store.FindingNotCritical)
 			if err != nil || len(rows) != 1 {
@@ -187,9 +191,9 @@ func TestNotFoundAgain(t *testing.T) {
 			if got := f.ResolvedAt != nil; got != tc.want {
 				t.Fatalf("finding = %+v, want resolved %v", f, tc.want)
 			}
-			if tc.want && (*f.ResolvedReason != store.ResolvedNotFoundAgain || *f.ResolvedScanID != second.ID) {
+			if tc.want && (*f.ResolvedReason != store.ResolvedJudgeCleared || *f.ResolvedScanID != second.ID) {
 				t.Errorf("resolved %q by scan %d, want %q by %d", *f.ResolvedReason, *f.ResolvedScanID,
-					store.ResolvedNotFoundAgain, second.ID)
+					store.ResolvedJudgeCleared, second.ID)
 			}
 		})
 	}
@@ -213,7 +217,7 @@ func (e *env) forgetFile(path string) {
 
 // A critical finding stored without a blob id stays open and to post when a
 // scan does not repeat it. Once one did, the repeat's blob id tells a changed
-// file, and the next miss resolves it.
+// file, and the next miss asks the judge, who clears it.
 func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 	const file, day4 = "f02.go", "2026-12-17"
 	e := newEnv(t, 20)
@@ -228,7 +232,7 @@ func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 	scanned := func(day string) ([]store.Finding, bool) {
 		t.Helper()
 		before := len(e.scans("t1"))
-		e.runDay(e.runner(), tm, day)
+		e.runDay(e.clearing(), tm, day)
 		if s := e.lastScan("t1", "PRJ", "a"); len(e.scans("t1")) != before+1 || s.Status != store.ScanCompleted {
 			t.Fatalf("%s: last scan = %+v, want a new one, completed", day, s)
 		}
@@ -264,8 +268,8 @@ func TestNotFoundAgainWithoutBlobID(t *testing.T) {
 	e.commit(repo, file, vulnFile("f02")+"// checked by the caller now\n")
 	e.model.blind = []string{file}
 	rows, post = scanned(day4)
-	if r := rows[0].ResolvedReason; len(rows) != 2 || r == nil || *r != store.ResolvedNotFoundAgain || post {
-		t.Errorf("changed, not repeated: rows = %+v, to post %v; want resolved %q", rows, post, store.ResolvedNotFoundAgain)
+	if r := rows[0].ResolvedReason; len(rows) != 2 || r == nil || *r != store.ResolvedJudgeCleared || post {
+		t.Errorf("changed, not repeated: rows = %+v, to post %v; want resolved %q", rows, post, store.ResolvedJudgeCleared)
 	}
 }
 

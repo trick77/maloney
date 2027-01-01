@@ -84,9 +84,10 @@ func fixedAt(ctx context.Context, read chunk.Reader, open []store.Finding) ([]st
 // files of its list behind the cursor, did not find again although it could
 // have: it read the finding's file whole, the file changed since the finding
 // was last seen, and nothing the scan stored repeats it (missed). A file not
-// on the list was not read, so its findings stay as they are. This is how
-// a fix that leaves the quoted lines standing, a check put between them, gets
-// its finding resolved. readErr is a file that could not be read here.
+// on the list was not read, so its findings stay as they are. The miss alone
+// closes nothing: the judge decides (recheck). This is how a fix that leaves
+// the quoted lines standing, a check put between them, gets its finding
+// resolved. readErr is a file that could not be read here.
 func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out []store.Finding, readErr, err error) {
 	s, db := sr.scan, w.r.d.DB
 	open, err := store.OpenFindings(ctx, db, s.TeamSlug, s.Project, s.Repo)
@@ -128,10 +129,11 @@ func (w *dayWork) notFoundAgain(ctx context.Context, sr *scanRun, read int) (out
 // whose blob id at the scan's commit is oid, though the file changed since a
 // scan last did. rows are all findings stored for the file, oldest first. The
 // scan saw it when a row of its own repeats f or shares a line with it, one
-// dropped in validation included: the model still pointed there. An unchanged
-// file never counts as missed: one answer that differs must not close a flaw.
-// Nor does one whose last sighting has no blob id (a row stored before
-// file_oid): whether it changed is unknown until a scan repeats the finding.
+// dropped in validation included: the model still pointed there; a recheck that
+// held f leaves such a row too. An unchanged file never counts as missed: one
+// answer that differs must not even cost a judge call. Nor does one whose last
+// sighting has no blob id (a row stored before file_oid): whether it changed is
+// unknown until a scan repeats the finding.
 func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) bool {
 	last := f
 	for _, r := range rows {
@@ -154,13 +156,19 @@ func missed(f store.Finding, rows []store.Finding, scanID int64, oid string) boo
 func (w *dayWork) shownWhole(ctx context.Context, sr *scanRun, path string) (bool, error) {
 	content, err := chunk.SourceReader(sr.tree)(ctx, path)
 	switch {
-	case errors.Is(err, gitrepo.ErrNoEntry), errors.Is(err, gitrepo.ErrNotFile), errors.Is(err, gitrepo.ErrFileTooLarge),
-		errors.Is(err, chunk.ErrBinary):
+	case notShown(err):
 		return false, nil
 	case err != nil:
 		return false, err
 	}
 	return chunk.Shown(path, content, w.r.d.Scan.ChunkTokens, chunk.RenderedCost(w.r.count)), nil
+}
+
+// notShown reports whether err is of a file that cannot be shown (gone, no
+// regular file, too large, binary), not of a read that failed.
+func notShown(err error) bool {
+	return errors.Is(err, gitrepo.ErrNoEntry) || errors.Is(err, gitrepo.ErrNotFile) ||
+		errors.Is(err, gitrepo.ErrFileTooLarge) || errors.Is(err, chunk.ErrBinary)
 }
 
 func idsOf(fs []store.Finding) []int64 {
@@ -172,7 +180,7 @@ func idsOf(fs []store.Finding) []int64 {
 }
 
 // logResolved logs each finding the scan resolved, for reason
-// (store.ResolvedGone, store.ResolvedNotFoundAgain).
+// (store.ResolvedGone, store.ResolvedJudgeCleared).
 func (w *dayWork) logResolved(ctx context.Context, s *store.Scan, fixed []store.Finding, reason string) {
 	for _, f := range fixed {
 		w.r.log.InfoContext(ctx, "finding_resolved", "project", s.Project, "repo", s.Repo, "scan", s.ID,

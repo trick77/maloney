@@ -409,7 +409,7 @@ In `internal/store`. KnownFile is a file some scan read.
 | Field | Type | Doc |
 | --- | --- | --- |
 | `ScannedFile` (embedded) | `ScannedFile` |  |
-| `Unsettled` | `bool` | Unsettled: what that scan found in it was not seen through, so the file has to be read again though it did not change. Either a finding of the scan was never judged, and no later scan judges it; or the scan ended before it completed and the file has an open finding, which only a completing scan resolves (CompleteScan). A running scan counts as one that did not complete, for the scan about to replace it (ReplaceScan); the running scan itself has no use for it. |
+| `Unsettled` | `bool` | Unsettled: what that scan found in it was not seen through, so the file has to be read again though it did not change. Either a finding of the scan was never judged, and no later scan judges it; or the scan ended before it completed and the file has an open finding, which only a completing scan's recheck settles (CommitRecheck). A running scan counts as one that did not complete, for the scan about to replace it (ReplaceScan); the running scan itself has no use for it. |
 
 ## Diagram
 

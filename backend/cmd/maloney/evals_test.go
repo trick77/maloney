@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -54,13 +55,21 @@ type instance struct {
 }
 
 // newInstance has gateway answer at a path of its own, and holds every call to
-// the given key.
+// the given key and to an answer generated anew.
 func newInstance(t *testing.T, gateway http.Handler) instance {
 	t.Helper()
 	srv := httptest.NewServer(http.StripPrefix("/gateway-leak", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer "+givenKey {
 			t.Errorf("a call with %q", got)
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read a call: %v", err)
+		}
+		if !strings.Contains(string(body), `"cache":{"no-cache":true}`) {
+			t.Error("a call the gateway may answer from its response cache")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		gateway.ServeHTTP(w, r)
 	})))
 	t.Cleanup(srv.Close)

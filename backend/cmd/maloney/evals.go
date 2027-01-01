@@ -108,7 +108,7 @@ func runEvals(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	started := now()
 	ctx, cancel := context.WithTimeoutCause(ctx, *timeout, fmt.Errorf("the time of -timeout %s is over", *timeout))
 	defer cancel()
-	res, err := evals.Record(ctx, evals.Options{Asker: client, Count: counter.Count, Budget: config.DefaultChunkTokens,
+	res, err := evals.Record(ctx, evals.Options{Asker: client.Fresh(), Count: counter.Count, Budget: config.DefaultChunkTokens,
 		Samples: *samples, Parallel: *parallel, Progress: stdout, Limits: &limits}, cases, team.Model, team.ReasoningEffort)
 	if err != nil {
 		return fail(fmt.Errorf("%w; no result stored", err))

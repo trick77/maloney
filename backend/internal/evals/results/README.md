@@ -29,6 +29,9 @@ unpadded, once per case, in a call of its own. Like the judge alone, a wrong one
       -json internal/evals/results/<date>-<model>-<effort>.json
 
 The key is llmwire's (`LLMWIRE_MIMO_API_KEY`, or the gateway's `LLMWIRE_LITELLM_*`). `-cases a,b` buys a few cases.
+Behind a LiteLLM gateway every call carries `"cache": {"no-cache": true}`: a response cache there would answer a sample or
+the next run with the stored answer. A key whose `allowed_cache_controls` lacks `no-cache` is refused with a 403, or the
+field is dropped unsaid: allow it on the key. The provider's prompt cache stays in use, it changes cost and time, no answer.
 In a file's name every character of model and effort but ASCII letters, digits, `.`, `_` and `-` is a `-`.
 
 ## A run made on an instance

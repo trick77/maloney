@@ -143,6 +143,42 @@ func TestTeamKeyGoesToTheGateway(t *testing.T) {
 	}
 }
 
+// Only a fresh client behind the gateway asks for its response cache to be
+// skipped: production keeps it, and a vendor may refuse the unknown field.
+func TestFreshSkipsTheGatewaysResponseCache(t *testing.T) {
+	srv := llmwiretest.NewServer(t)
+	gateway := envOf(map[string]string{
+		"LLMWIRE_LITELLM_BASE_URL": srv.URL,
+		"LLMWIRE_LITELLM_API_KEY":  sharedKey,
+		llmwire.GatewayModelsEnv:   llmwiretest.ChatModel + "=team-alias",
+	})
+	for name, c := range map[string]struct {
+		env   func(string) (string, bool)
+		fresh bool
+		want  string
+	}{
+		"fresh behind the gateway": {gateway, true, "map[no-cache:true]"},
+		"gateway":                  {gateway, false, "<nil>"},
+		"fresh at the vendor":      {srv.Lookup, true, "<nil>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cl, err := New(Options{Model: llmwiretest.ChatModel, Registry: gatewayRegistry(t), Env: c.env, Logger: discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.fresh {
+				cl = cl.Fresh()
+			}
+			if _, _, _, err := cl.Ask(t.Context(), "s", "u", testSchema()); err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(srv.Last().Body["cache"]); got != c.want {
+				t.Errorf("cache = %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 func TestNewRefuses(t *testing.T) {
 	srv := llmwiretest.NewServer(t)
 	for name, c := range map[string]struct {

@@ -22,6 +22,10 @@ type Client struct {
 	model   string
 	effort  string
 	timeout time.Duration
+	// gateway is whether the model is routed through the gateway.
+	gateway bool
+	// extra is sent in every request's body, nil for nothing.
+	extra map[string]any
 }
 
 // Options is what a team's client is built from.
@@ -132,7 +136,22 @@ func New(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("llm: model %q runs only through the gateway, xAI's own API does not tell a refused key apart: add it to %s",
 			opt.Model, llmwire.GatewayModelsEnv)
 	}
-	return &Client{wire: wire, model: opt.Model, effort: opt.ReasoningEffort, timeout: timeout}, nil
+	return &Client{wire: wire, model: opt.Model, effort: opt.ReasoningEffort, timeout: timeout,
+		gateway: p.Gateway != ""}, nil
+}
+
+// Fresh is the client with every answer generated anew: a LiteLLM gateway
+// with its response cache on answers an identical request with the stored
+// answer, which makes an eval's samples, and its next run, copies of one. The
+// provider's prompt cache stays in use: it reuses the input alone.
+//
+// The field is LiteLLM's own, so a vendor's host never gets it.
+func (c *Client) Fresh() *Client {
+	fresh := *c
+	if c.gateway {
+		fresh.extra = map[string]any{"cache": map[string]any{"no-cache": true}}
+	}
+	return &fresh
 }
 
 // teamLookup answers the gateway's key variable with the team's key and
@@ -224,6 +243,7 @@ func (c *Client) Ask(ctx context.Context, system, user string, schema Schema) (s
 			Schema: schema.Schema,
 			Strict: true,
 		},
+		ExtraBody: c.extra,
 	}
 	resp, warnings, err := c.chat(ctx, req)
 	if err != nil {

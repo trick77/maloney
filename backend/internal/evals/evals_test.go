@@ -623,8 +623,9 @@ func TestScore_also(t *testing.T) {
 }
 
 // fakeAsker answers as the corpus says: every expected entry a finding, every
-// candidate rated as its case has it, or critical with allCritical, and every
-// fixed finding of a recheck dropped. outcome, when not OK, is every call's.
+// candidate rated as its case has it, or critical with allCritical, every fixed
+// finding of a recheck dropped, and no patch to propose. outcome, when not OK,
+// is every call's.
 type fakeAsker struct {
 	cases       []Case
 	allCritical bool
@@ -637,6 +638,9 @@ func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (st
 	}
 	type obj = map[string]any
 	var answer obj
+	if schema.Name == scan.FixSchemaName {
+		return noPatch, llm.CallCost{Answered: true}, llm.OutcomeOK, nil
+	}
 	if schema.Name == scan.SchemaName {
 		findings := []obj{}
 		for _, c := range f.cases {
@@ -684,6 +688,9 @@ func (f fakeAsker) Ask(_ context.Context, _, user string, schema llm.Schema) (st
 	blob, err := json.Marshal(answer)
 	return string(blob), llm.CallCost{Answered: true}, llm.OutcomeOK, err
 }
+
+// noPatch is a fix answer with a hint alone.
+const noPatch = `{"line": 0, "end_line": 0, "replacement": "", "hint": "h"}`
 
 // shownCandidate is a candidate as a judge prompt lists it.
 type shownCandidate struct {
@@ -735,19 +742,27 @@ func TestRun_perfect(t *testing.T) {
 	}
 }
 
-// recorder keeps the prompts it passes on.
+// recorder keeps the prompts it passes on, and apart those of the fix calls.
 type recorder struct {
 	scan.Asker
 	mu      sync.Mutex
 	prompts []string
+	fixes   []string
 }
 
 func (r *recorder) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
 	r.mu.Lock()
-	r.prompts = append(r.prompts, user)
+	if schema.Name == scan.FixSchemaName {
+		r.fixes = append(r.fixes, user)
+	} else {
+		r.prompts = append(r.prompts, user)
+	}
 	r.mu.Unlock()
 	return r.Asker.Ask(ctx, system, user, schema)
 }
+
+// calls is how many were made, fix calls included.
+func (r *recorder) calls() int { return len(r.prompts) + len(r.fixes) }
 
 // The scan, its judge and the judge alone all show the case's context.
 func TestRun_context(t *testing.T) {

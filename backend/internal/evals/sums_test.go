@@ -201,7 +201,7 @@ func TestSpent(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	steps := r.Steps()
-	if last := steps[len(steps)-1]; len(steps) != 4 || last.Name != "recheck" || last.Sum.Calls != 4 || last.Sum.NanoUSD != 9 {
+	if last := steps[len(steps)-1]; len(steps) != 6 || last.Name != "recheck" || last.Sum.Calls != 4 || last.Sum.NanoUSD != 9 {
 		t.Errorf("steps %+v, want the recheck last", steps)
 	}
 }

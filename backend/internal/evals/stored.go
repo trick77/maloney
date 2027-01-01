@@ -190,6 +190,8 @@ func (r StoredRun) consistent() error {
 		got.CriticalFalse != want.CriticalFalse || got.Unjudged != want.Unjudged,
 		got.Extra != want.Extra || got.CategoryMisses != want.CategoryMisses,
 		got.Repeats != want.Repeats || !maps.Equal(got.Dropped, want.Dropped),
+		got.FixAsked != want.FixAsked || got.FixProposed != want.FixProposed || got.FixRejected != want.FixRejected,
+		got.FixChecked != want.FixChecked || got.FixStillCaught != want.FixStillCaught || !maps.Equal(got.FixReasons, want.FixReasons),
 		got.Alone != want.Alone || got.AloneAgree != want.AloneAgree,
 		got.RecheckHold != want.RecheckHold || got.RecheckHeld != want.RecheckHeld,
 		got.RecheckClear != want.RecheckClear || got.RecheckCleared != want.RecheckCleared,

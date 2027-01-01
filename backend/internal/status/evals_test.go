@@ -206,7 +206,7 @@ func checkRow(t *testing.T, row, run string) {
 		return textOf(m[1])
 	}
 	for label, tile := range map[string]string{"Caught": "Seeded flaws caught ", "Critical": "Critical rated critical ", "False crit.": "False criticals ",
-		"Judge right": "Judge's verdicts right "} {
+		"Judge right": "Judge's verdicts right ", "Fix proposed": "Fix proposed ", "Fix rejected": "Fix rejected ", "Still caught": "Still caught "} {
 		if !strings.Contains(text, tile+cell(label)+" ") {
 			t.Errorf("the row has %s %q, the tile another", label, cell(label))
 		}
@@ -826,6 +826,58 @@ func TestEvals_gaps(t *testing.T) {
 		"the run did not record which it had", "; repeats not recorded")
 	if strings.Contains(run, "$0") {
 		t.Error("a price for a run without one")
+	}
+}
+
+// A run of before the fix calls were measured has dashes, and says why; one
+// that made them has its counts, or what it had nothing of.
+func TestEvals_fixes(t *testing.T) {
+	t.Parallel()
+	d := evalsDeps()
+	path := t.TempDir()
+	d.Evals = evals.NewDir(path)
+	yes, no := true, false
+	fixed := func(r *evals.Report, fixes ...evals.FixOutcome) {
+		r.FixMeasured = true
+		r.Cases[0].Chunks[0].Samples[0].Fixes = fixes
+	}
+	some, _ := instanceRun(t, path, "2027-01-02", func(r *evals.Report) {
+		fixed(r, evals.FixOutcome{Status: scan.FixProposed, Entry: "x", StillCaught: &yes}, evals.FixOutcome{Status: scan.FixProposed, Entry: "x", StillCaught: &no},
+			evals.FixOutcome{Status: scan.FixProposed}, evals.FixOutcome{Status: scan.FixHintOnly, Reason: scan.FixNoop},
+			evals.FixOutcome{Status: scan.FixHintOnly, Reason: scan.FixNoReplacement})
+		r.Totals.FixAsked, r.Totals.FixProposed, r.Totals.FixRejected, r.Totals.FixChecked, r.Totals.FixStillCaught = 5, 3, 1, 2, 1
+		r.Totals.FixReasons = map[string]int{scan.FixNoop: 1}
+	})
+	none, _ := instanceRun(t, path, "2027-01-03", func(r *evals.Report) { fixed(r) })
+	columns := func(row string) string {
+		var out []string
+		for _, label := range []string{"Fix proposed", "Fix rejected", "Still caught"} {
+			m := regexp.MustCompile(`data-label="` + label + `">(.*?)</td>`).FindStringSubmatch(row)
+			if m == nil {
+				t.Fatalf("no column %q", label)
+			}
+			out = append(out, textOf(m[1]))
+		}
+		return strings.Join(out, ", ")
+	}
+	id := func(name string) string { return "instance-" + strings.TrimSuffix(name, ".json") }
+	shipped := storedRuns(t)
+	before := shipped[len(shipped)-1].ID
+	for _, tc := range []struct{ run, columns, tiles string }{
+		{id(some), "3 / 5, 1 / 5, 1 / 2", "Fix proposed 3 / 5 60% Fix rejected 1 / 5 20%: 1 noop Still caught 1 / 2 50%"},
+		{id(none), "–, –, –", "Fix proposed – No critical finding to ask about Fix rejected – No critical finding to ask about " +
+			"Still caught – No valid proposal on a seeded flaw"},
+		{before, "–, –, –", "Fix proposed – Not measured in this run Fix rejected – Not measured in this run Still caught – Not measured in this run"},
+	} {
+		all, run := parts(t, page(t, d, "/evals?run="+tc.run))
+		if got := columns(rowsOf(all)[tc.run]); got != tc.columns {
+			t.Errorf("%s: %s, want %s", tc.run, got, tc.columns)
+		}
+		wantAll(t, textOf(run), tc.tiles)
+		title := `title="` + stillCaughtTitle + `"`
+		if !strings.Contains(all, title) || !strings.Contains(run, title) {
+			t.Errorf("%s: the column or the tile lacks %s", tc.run, title)
+		}
 	}
 }
 

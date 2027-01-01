@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -342,15 +341,7 @@ func TestStrayRepoHooksPropagatesTheFirstError(t *testing.T) {
 		StrayRepoHooks(context.Background(), "PROJ"); err == nil {
 		t.Error("a failed repo listing was swallowed")
 	}
-	// A forge that cannot list a project has no project targets: no stray
-	// hooks, not a failure.
-	admin = strayAdmin()
-	admin.reposErr = map[string]error{"PROJ": fmt.Errorf("list: %w", forge.ErrUnsupported)}
-	if stray, foreign, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading(), Options{}).
-		StrayRepoHooks(context.Background(), "PROJ"); err != nil || len(stray)+len(foreign) != 0 {
-		t.Errorf("no project listing = %v, %v, %v", stray, foreign, err)
-	}
-	// One of our hooks without an id is a failure again.
+	// One of our hooks without an id is a failure too.
 	admin = strayAdmin()
 	admin.hooks["PROJ/my-repo"] = []map[string]any{goodHook(map[string]any{"id": nil})}
 	if _, _, err := newOnboarder(t, newTeam(whole("PROJ")), admin, botReading(), Options{}).

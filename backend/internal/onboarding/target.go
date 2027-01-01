@@ -5,12 +5,11 @@
 // A team holds what its teams.yaml block lists plus what it claimed through
 // POST /onboard (ClaimStore), the union. A whole-project scope is one project
 // webhook, a `repos:` list one repo webhook per slug. The caller can only
-// narrow that set, never widen it, except by claiming. On a forge without
-// project targets (config.Forge.WholeProjects) every target is a repo.
+// narrow that set, never widen it, except by claiming.
 //
 // Every write to a target goes through the team admin's own token
 // (AdminClient); the bot's token (BotClient) only proves the bot can reach a
-// target and accepts the access granted to it. The admin token lives in one client for the duration of the
+// target. The admin token lives in one client for the duration of the
 // request and is never logged or stored.
 //
 // This package is the domain layer: no HTTP handlers, no status codes. The
@@ -26,8 +25,7 @@ import (
 	"github.com/trick77/maloney/internal/forge"
 )
 
-// DefaultWebhookName is the name the hook is stored under, on a forge whose
-// hooks have one.
+// DefaultWebhookName is the name the hook is stored under.
 const DefaultWebhookName = "maloney"
 
 // WebhookPath prefixes a team's webhook route; the team slug follows it.
@@ -77,36 +75,13 @@ func (t Target) Label() string {
 	return t.Key()
 }
 
-// BotPermission is the permission the bot needs on this target, in the words
-// of a forge with project targets: it pushes a branch and opens the report
-// PR.
+// BotPermission is the permission the bot needs on this target: it pushes a
+// branch and opens the report PR.
 func (t Target) BotPermission() string {
 	if t.Repo == "" {
 		return "PROJECT_WRITE"
 	}
 	return "REPO_WRITE"
-}
-
-// botPermission is what a message calls the access the bot needs on t.
-func botPermission(team *config.Team, t Target) string {
-	if !team.Forge.WholeProjects() {
-		return "write"
-	}
-	return t.BotPermission()
-}
-
-// refuseProjects is a *ProjectTarget when a scope names a whole project on a
-// forge that has no project targets.
-func refuseProjects(team *config.Team, scopes []config.ProjectScope) error {
-	if team.Forge.WholeProjects() {
-		return nil
-	}
-	for _, s := range scopes {
-		if s.Repos == nil {
-			return &ProjectTarget{Project: s.Key}
-		}
-	}
-	return nil
 }
 
 // Claim is how the team holds a target, and whether the bot can write to it.
@@ -148,19 +123,8 @@ type StatusRow struct {
 
 // TargetsFor returns the team's targets, optionally narrowed to subset
 // (`KEY` or `KEY/repo`). A nil subset means all of them; an empty non-nil
-// subset means none. A project target on a forge without them is a
-// *ProjectTarget.
+// subset means none.
 func TargetsFor(team *config.Team, subset []string) ([]Target, error) {
-	if err := refuseProjects(team, team.Projects); err != nil {
-		return nil, err
-	}
-	if !team.Forge.WholeProjects() {
-		for _, s := range subset {
-			if !strings.Contains(s, "/") {
-				return nil, &ProjectTarget{Project: s}
-			}
-		}
-	}
 	var targets []Target
 	for _, scope := range team.Projects {
 		if scope.Repos == nil {

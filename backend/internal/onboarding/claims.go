@@ -92,13 +92,9 @@ type ClaimResult struct {
 // (or, on a dry run, would have been) claimed.
 //
 // A *ClaimConflict comes back unwrapped, for the HTTP layer's 409. An
-// *UpstreamError from the admin proof aborts everything, a *ProjectTarget
-// comes before the forge or the store is asked.
+// *UpstreamError from the admin proof aborts everything.
 func ClaimAndOnboard(ctx context.Context, req Request, scopes []config.ProjectScope) (*ClaimResult, error) {
 	log := req.log()
-	if err := refuseProjects(req.Team, scopes); err != nil {
-		return nil, err
-	}
 	for _, scope := range scopes {
 		if c := yamlHolder(req.Others, req.Team.Forge.BaseURL, scope); c != nil {
 			return nil, c
@@ -347,9 +343,6 @@ type RemoveResult struct {
 // without: its claim and data go, there is no hook left to remove.
 func RemoveAndUnclaim(ctx context.Context, req Request, scopes []config.ProjectScope) (*RemoveResult, error) {
 	log := req.log()
-	if err := refuseProjects(req.Team, scopes); err != nil {
-		return nil, err
-	}
 	claims, err := req.Claims.ClaimsOn(ctx, req.Team.Slug, req.Team.Forge.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("list claims: %w", err)

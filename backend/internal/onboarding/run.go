@@ -124,7 +124,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 	bot := o.bot.BotUsername()
 	if !claim.BotCanWrite {
 		// The forge's own word for the permission comes back with the grant.
-		label := botPermission(o.team, target)
+		label := target.BotPermission()
 		if !o.opts.GrantBot {
 			return TargetResult{target, "skipped", fmt.Sprintf(
 				"%s cannot write to it; grant %s %s on the forge or run grant-bot", bot, bot, label), []string{}}, nil
@@ -139,14 +139,6 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 			}
 			label = granted
 			o.log.InfoContext(ctx, "bot_granted", "target", target.Key(), "bot", bot, "permission", label)
-			if !target.IsProject() {
-				if err := o.bot.AcceptAccess(ctx, target.Project, target.Repo); err != nil {
-					if forge.Status(err) != 0 {
-						return failed(target, fmt.Sprintf("accept %s as %s: %s", label, bot, httpDetail(err))), nil
-					}
-					return TargetResult{}, err
-				}
-			}
 			// The grant went to the configured name: it reaches the bot only
 			// if its token belongs to that account.
 			access, err := o.admin.Access(ctx, target.Project, target.Repo, bot)
@@ -158,7 +150,7 @@ func (o *Onboarder) Onboard(ctx context.Context, target Target) (TargetResult, e
 			}
 			if !access.CanWrite {
 				return failed(target, fmt.Sprintf("%s was granted %s but still cannot write: "+
-					"is `username` the account the token belongs to, and is the invitation accepted?", bot, label)), nil
+					"is `username` the account the token belongs to?", bot, label)), nil
 			}
 		}
 		notes = append(notes, fmt.Sprintf("%s granted %s", bot, label))
@@ -215,11 +207,8 @@ func (o *Onboarder) Remove(ctx context.Context, target Target) (TargetResult, er
 	}
 	existing := o.findHook(hooks)
 	if existing == nil {
-		detail := fmt.Sprintf("no %s webhook found", quoted(o.opts.WebhookName))
-		if !o.team.Forge.WholeProjects() { // such a forge's hooks have no name
-			detail = "no webhook of this instance found"
-		}
-		return TargetResult{target, "skipped", detail, []string{}}, nil
+		return TargetResult{target, "skipped",
+			fmt.Sprintf("no %s webhook found", quoted(o.opts.WebhookName)), []string{}}, nil
 	}
 	if !o.isOurs(existing) {
 		return TargetResult{target, "skipped", fmt.Sprintf(

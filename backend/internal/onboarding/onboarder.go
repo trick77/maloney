@@ -2,7 +2,6 @@ package onboarding
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -45,7 +44,6 @@ type Onboarder struct {
 	// instanceURL is webhookURL up to the last WebhookPath. Hooks are matched
 	// by name AND instance: a hook named `maloney` that points at another
 	// instance (intg next to prod) is reported, never pruned or rewritten.
-	// Hooks without a name are matched by instance alone.
 	instanceURL string
 }
 
@@ -113,7 +111,7 @@ func (o *Onboarder) claim(ctx context.Context, target Target) Claim {
 	}
 	if !access.CanWrite {
 		o.log.InfoContext(ctx, "bot_cannot_write", "target", target.Key(),
-			"permission", access.Label, "needs", botPermission(o.team, target))
+			"permission", access.Label, "needs", target.BotPermission())
 		return Claim{Owned: true, Kind: kind}
 	}
 	return Claim{Owned: true, Kind: kind, BotCanWrite: true}
@@ -130,32 +128,20 @@ func reach(ctx context.Context, bot BotClient, target Target) error {
 
 // isOurs reports whether a hook belongs to this instance. The trailing slash
 // is load-bearing: without it https://m.example.com.evil/webhooks/... matches
-// https://m.example.com. A hook without a name has only its URL to tell it
-// from anything else on this host, so that one must be a webhook route.
+// https://m.example.com.
 func (o *Onboarder) isOurs(hook *forge.Hook) bool {
-	prefix := o.instanceURL + "/"
-	if hook.Name == "" {
-		prefix = o.instanceURL + WebhookPath
-	}
-	return strings.HasPrefix(hook.URL, prefix)
+	return strings.HasPrefix(hook.URL, o.instanceURL+"/")
 }
 
 // findHook is the first hook with the wanted name, whichever instance it
-// belongs to. Without one it is a nameless hook of this instance, the one at
-// the team's own URL first; other nameless hooks are nobody's business here.
+// belongs to, or nil.
 func (o *Onboarder) findHook(hooks []forge.Hook) *forge.Hook {
-	var nameless *forge.Hook
 	for i := range hooks {
-		h := &hooks[i]
-		switch {
-		case h.Name == o.opts.WebhookName:
-			return h
-		case h.Name != "" || !o.isOurs(h):
-		case nameless == nil || (h.URL == o.webhookURL && nameless.URL != o.webhookURL):
-			nameless = h
+		if hooks[i].Name == o.opts.WebhookName {
+			return &hooks[i]
 		}
 	}
-	return nameless
+	return nil
 }
 
 // hookID is the hook's id, an error when the forge sent none that is a
@@ -252,13 +238,9 @@ type StrayHook struct {
 // and are left alone.
 //
 // Both lists come back in the order the repos were listed: a map would
-// randomise the status table and the pruned list. A forge without a project
-// listing has no project targets, so no stray hooks either.
+// randomise the status table and the pruned list.
 func (o *Onboarder) StrayRepoHooks(ctx context.Context, project string) ([]StrayHook, []string, error) {
 	repos, err := o.admin.ListProjectRepos(ctx, project)
-	if errors.Is(err, forge.ErrUnsupported) {
-		return nil, nil, nil
-	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -337,14 +319,13 @@ func (o *Onboarder) PruneRepoHooks(ctx context.Context, project string) ([]strin
 
 // refuseRepoTarget returns why a repo target is refused, or "" when it is
 // not. A repo hook is refused next to a project webhook of this instance:
-// every event would then be delivered twice (see PruneRepoHooks). A forge
-// without project targets has no such hook to ask for.
+// every event would then be delivered twice (see PruneRepoHooks).
 //
 // No project admin on a shared project (401/403) is not a refusal: there is
 // nothing more to check. Any other failure is returned, because a hiccup of
 // the forge is not a licence to double-hook.
 func (o *Onboarder) refuseRepoTarget(ctx context.Context, target Target, claim Claim) (string, error) {
-	if target.IsProject() || !o.team.Forge.WholeProjects() {
+	if target.IsProject() {
 		return "", nil
 	}
 	if claim.Kind == "whole" {

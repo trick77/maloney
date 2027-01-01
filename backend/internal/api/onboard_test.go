@@ -43,8 +43,7 @@ func (f *fakeForge) GetProject(context.Context, string) error { return nil }
 func (f *fakeForge) RepoInfo(_ context.Context, project, repo string) (forge.Repo, error) {
 	return forge.Repo{Project: project, Slug: repo}, nil
 }
-func (f *fakeForge) BotUsername() string                                { return testBot }
-func (f *fakeForge) AcceptAccess(context.Context, string, string) error { return nil }
+func (f *fakeForge) BotUsername() string { return testBot }
 
 func (f *fakeForge) WithToken(token string) forge.Admin {
 	f.mu.Lock()
@@ -605,48 +604,5 @@ func TestOnboardOldTokenHeaderIsRefused(t *testing.T) {
 	Onboard(h.deps).ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized || h.bb.lastToken != "" {
 		t.Errorf("status = %d, token used = %q, want 401 and none", w.Code, h.bb.lastToken)
-	}
-}
-
-// On a GitHub team targets are OWNER/repo: names are checked by GitHub's
-// rules, and a whole project is a 400 on every action, with nothing written.
-func TestOnboardGitHubTargets(t *testing.T) {
-	const everyRepo = "acme: on this forge every repository is named, OWNER/repo"
-	for _, c := range []struct {
-		body string
-		want int
-		msg  string
-	}{
-		{`{"action":"onboard","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
-		{`{"action":"grant-bot","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
-		{`{"action":"remove","projects":[{"key":"acme"}]}`, http.StatusBadRequest, everyRepo},
-		{`{"action":"status","targets":["acme"]}`, http.StatusBadRequest, everyRepo},
-		{`{"action":"onboard","targets":["acme"]}`, http.StatusBadRequest, everyRepo},
-		{`{"action":"onboard","projects":[{"key":"a_b","repos":["api"]}]}`, http.StatusBadRequest,
-			"projects[0].key: not an owner name (a letter or digit, then letters, digits or -; at most 39)"},
-		{`{"action":"onboard","projects":[{"key":"acme","repos":[".."]}]}`, http.StatusBadRequest,
-			"projects[0].repos[0]: not a repository name (letters, digits, ., _ or -; at most 100)"},
-		{`{"action":"status"}`, http.StatusOK, ""},
-	} {
-		h := newHarness(t, config.ProjectScope{Key: "acme", Repos: []string{"api"}})
-		h.deps.Teams[0].Forge.Kind = config.KindGitHub
-		w := h.onboard(t, c.body)
-		if w.Code != c.want {
-			t.Errorf("%s: status = %d, want %d (body %s)", c.body, w.Code, c.want, w.Body.String())
-		}
-		if got, _ := decode(t, w)["error"].(string); got != c.msg {
-			t.Errorf("%s: error = %q, want %q", c.body, got, c.msg)
-		}
-		if h.bb.created != 0 || len(h.cl.claims) != 0 || len(h.cl.purged) != 0 {
-			t.Errorf("%s: wrote created=%d claims=%v purged=%v", c.body, h.bb.created, h.cl.claims, h.cl.purged)
-		}
-	}
-
-	// A name only GitHub takes: digits first, a dash in the owner.
-	h := newHarness(t, config.ProjectScope{Key: "acme", Repos: []string{"api"}})
-	h.deps.Teams[0].Forge.Kind = config.KindGitHub
-	w := h.onboard(t, `{"action":"onboard","projects":[{"key":"1-acme","repos":[".github"]}]}`)
-	if w.Code != http.StatusOK || h.bb.created != 1 || len(h.cl.claims) != 1 {
-		t.Errorf("claim = %d %s, created %d, claims %v", w.Code, w.Body.String(), h.bb.created, h.cl.claims)
 	}
 }

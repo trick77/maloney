@@ -19,8 +19,8 @@ type Querier interface {
 }
 
 // CallSite is where a model call belongs: the team, the repo, the scan,
-// the scan day, the kind (CallProfile, CallScan, CallJudge) and the judge
-// round (0 for any other kind).
+// the scan day, the kind (CallProfile, CallScan, CallJudge, CallFix) and the
+// judge round (0 for any other kind).
 type CallSite struct {
 	TeamSlug string
 	Project  string
@@ -124,6 +124,12 @@ func JudgeCalls(site CallSite, run scan.JudgeRun) []Call {
 		out = append(out, CallOf(s, c.Outcome, c.Cost))
 	}
 	return out
+}
+
+// FixCall is the calls row of one fix call: kind fix, round 0.
+func FixCall(site CallSite, outcome llm.Outcome, cost llm.CallCost) Call {
+	site.Kind, site.Round = CallFix, 0
+	return CallOf(site, outcome, cost)
 }
 
 // InsertCalls records the calls in one transaction.

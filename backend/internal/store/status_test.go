@@ -180,6 +180,10 @@ func TestConversions(t *testing.T) {
 	if c := ScanCall(site, scan.Result{Outcome: llm.OutcomeOK}); c.Kind != CallScan || c.Round != 0 {
 		t.Errorf("scan call = %+v", c)
 	}
+	if c := FixCall(site, llm.OutcomeTimedOut, llm.CallCost{NanoUSD: i64(3)}); c.Kind != CallFix || c.Round != 0 ||
+		c.Outcome != "timed_out" || *c.CostNanoUSD != 3 || *c.ScanID != 5 {
+		t.Errorf("fix call = %+v", c)
+	}
 }
 
 func TestCommitJudgeRun(t *testing.T) {

@@ -8,7 +8,7 @@
 
 Go types:
 
-- `store.Call` (internal/store): Call is one model call (profile, scan or judge), the only ledger of the scan's cost. Cost nil is unpriced, never zero. Round is the judge round within a chunk (1..3) for kind judge, 0 otherwise. Profile is the llmwire profile id the call ran on, not the repository profile.
+- `store.Call` (internal/store): Call is one model call (profile, scan, judge or fix), the only ledger of the scan's cost. Cost nil is unpriced, never zero. Round is the judge round within a chunk (1..3) for kind judge, 0 otherwise. Kind fix is the patch proposal for one critical finding. Profile is the llmwire profile id the call ran on, not the repository profile.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ Indexes:
 Checks:
 
 - `CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')`
-- `CHECK (kind IN ('profile', 'scan', 'judge'))`
+- `CHECK (kind IN ('profile', 'scan', 'judge', 'fix'))`
 - `CHECK (round >= 0)`
 - `CHECK (json_type(warnings) = 'array')`
 
@@ -173,6 +173,12 @@ Go types:
 | `resolved_scan_id` | INTEGER | yes |  |  |
 | `file_oid` | TEXT | yes |  |  |
 | `resolved_reason` | TEXT | yes |  |  |
+| `fix_status` | TEXT | yes |  |  |
+| `fix_reason` | TEXT | yes |  |  |
+| `fix_line` | INTEGER | yes |  |  |
+| `fix_end_line` | INTEGER | yes |  |  |
+| `fix_replacement` | TEXT | yes |  |  |
+| `fix_hint` | TEXT | yes |  |  |
 
 Indexes:
 
@@ -193,6 +199,7 @@ Checks:
 - `CHECK (json_type(proof) = 'array')`
 - `CHECK (comment_failures >= 0)`
 - `CHECK (resolved_reason IN ('gone', 'not_found_again', 'judge_cleared'))`
+- `CHECK (fix_status IN ('proposed', 'hint_only', 'none', 'failed', 'skipped'))`
 
 ## forge_errors
 
@@ -402,6 +409,19 @@ In `internal/store`. FileCoverage is how much of a repo the team's scans have re
 | `Left` | `*int` | Left are the repo's files without a row in scanned_files, of Total: new or changed ones no scan has got to, or skipped. Nil when the newest scan read files before the table existed, so what it read is not known. |
 | `Total` | `int` | see `Left` |
 
+### store.FindingFix
+
+In `internal/store`. FindingFix is what a fix call came to for one finding (CommitFix), the Fix fields of Finding: "" and 0 are none.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Status` | `string` |  |
+| `Reason` | `string` |  |
+| `Line` | `int` |  |
+| `EndLine` | `int` |  |
+| `Replacement` | `string` |  |
+| `Hint` | `string` |  |
+
 ### store.KnownFile
 
 In `internal/store`. KnownFile is a file some scan read.
@@ -512,6 +532,12 @@ erDiagram
         INTEGER resolved_scan_id
         TEXT file_oid
         TEXT resolved_reason
+        TEXT fix_status
+        TEXT fix_reason
+        INTEGER fix_line
+        INTEGER fix_end_line
+        TEXT fix_replacement
+        TEXT fix_hint
     }
     forge_errors {
         INTEGER id PK

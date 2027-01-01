@@ -198,9 +198,9 @@ type CostFigures struct {
 	NanoUSD       int64
 	Calls         int
 	UnpricedCalls int
-	// ByKind is NanoUSD by call kind (CallProfile, CallScan, CallJudge), every
-	// key present. UnpricedByKind is UnpricedCalls the same way: a kind's
-	// ByKind is a floor when it is not 0.
+	// ByKind is NanoUSD by call kind (CallProfile, CallScan, CallJudge,
+	// CallFix), every key present. UnpricedByKind is UnpricedCalls the same
+	// way: a kind's ByKind is a floor when it is not 0.
 	ByKind         map[string]int64
 	UnpricedByKind map[string]int
 	// Days are the scan days from SinceDay on, oldest first, 0 for a day
@@ -214,8 +214,8 @@ type CostFigures struct {
 // CostStats are the team's model costs of the window.
 func CostStats(ctx context.Context, q Querier, team string, w StatsWindow) (CostFigures, error) {
 	since := formatTime(w.Since)
-	out := CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0},
-		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0}}
+	out := CostFigures{ByKind: map[string]int64{CallProfile: 0, CallScan: 0, CallJudge: 0, CallFix: 0},
+		UnpricedByKind: map[string]int{CallProfile: 0, CallScan: 0, CallJudge: 0, CallFix: 0}}
 	err := eachRow(ctx, q, "cost stats", func(rows *sql.Rows) error {
 		var kind string
 		var cost int64

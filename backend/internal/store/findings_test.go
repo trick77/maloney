@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -199,6 +201,184 @@ func TestInsertFindingsRoundTrip(t *testing.T) {
 	}
 	if got, _ := FileFindings(t.Context(), db, "a", "P", "r", "a.go"); len(got) != 2 {
 		t.Errorf("a failed batch left %d rows, want the 2 before it", len(got))
+	}
+}
+
+// fixOf are the finding's fix columns as stored.
+func fixOf(t *testing.T, db *sql.DB, id int64) (status, reason *string, line, endLine *int, replacement, hint *string) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT fix_status, fix_reason, fix_line, fix_end_line, fix_replacement, fix_hint
+		FROM findings WHERE id = ?`, id).Scan(&status, &reason, &line, &endLine, &replacement, &hint); err != nil {
+		t.Fatal(err)
+	}
+	return status, reason, line, endLine, replacement, hint
+}
+
+// Asked for a fix are the scan's own critical findings without a fix status,
+// hardcoded secrets left out, oldest first.
+func TestFixCandidates(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	critical := Finding{ScanID: 1, TeamSlug: "a", Project: "P", Repo: "r", Day: "2026-12-14", File: "a.go", Line: 1,
+		EndLine: 2, Category: "xss", Headline: "h", Explanation: "e", Attack: "x", Fingerprint: "fp",
+		Status: FindingCritical}
+	with := func(change func(*Finding)) Finding {
+		f := critical
+		change(&f)
+		return f
+	}
+	ids, err := InsertFindings(ctx, db, []Finding{
+		critical,
+		with(func(f *Finding) { f.Status, f.RepeatOf = FindingRepeat, i64(1) }),
+		with(func(f *Finding) { f.Status = FindingNotCritical }),
+		with(func(f *Finding) { f.Status = FindingMuted }),
+		with(func(f *Finding) { f.Status = FindingUnjudged }),
+		with(func(f *Finding) { f.Category = scan.CategoryHardcodedSecret }),
+		with(func(f *Finding) { f.ScanID = 2 }),
+		critical, // gets a fix status below
+		critical,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `UPDATE findings SET fix_status = 'failed' WHERE id = ?`, ids[7])
+	want := []int64{ids[0], ids[8]}
+	if got, err := FixCandidates(ctx, db, 1); err != nil || !slices.Equal(findingIDs(got), want) {
+		t.Errorf("candidates = %v, %v; want %v", findingIDs(got), err, want)
+	}
+}
+
+// Every fix call of the scan counts, failed ones too; no other kind, no other
+// scan's, and none an earlier scan with the same id left behind.
+func TestFixCalls(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	id, err := InsertScan(ctx, db, newScan("a", "r", "c1"), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := FixCalls(ctx, db, id); err != nil || n != 0 {
+		t.Errorf("before any call = %d, %v", n, err)
+	}
+	other := id + 1
+	statsCall(t, db, t0, Call{Kind: CallFix, ScanID: &id})
+	statsCall(t, db, t0.Add(time.Hour), Call{Kind: CallFix, ScanID: &id, Outcome: "timed_out"})
+	statsCall(t, db, t0, Call{Kind: CallJudge, ScanID: &id, Round: 1})
+	statsCall(t, db, t0, Call{Kind: CallFix, ScanID: &other})
+	statsCall(t, db, statsBefore, Call{Kind: CallFix, ScanID: &id})
+	statsCall(t, db, t0, Call{Kind: CallFix, ScanID: &id, Repo: "gone"})
+	if n, err := FixCalls(ctx, db, id); err != nil || n != 2 {
+		t.Errorf("fix calls = %d, %v; want 2", n, err)
+	}
+}
+
+// A fix is stored with its call or not at all, and reads back from every list;
+// what it does not have is NULL.
+func TestCommitFix(t *testing.T) {
+	db, scanID, critical := reportFixture(t)
+	ctx := t.Context()
+	call := FixCall(CallSite{TeamSlug: "a", Project: "P", Repo: "r", ScanID: &scanID, Day: "2026-12-14"},
+		llm.OutcomeOK, llm.CallCost{})
+	calls := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM calls WHERE kind = 'fix'`).Scan(&n); err != nil || n != want {
+			t.Errorf("fix calls stored = %d, %v; want %d", n, err, want)
+		}
+	}
+
+	if err := CommitFix(ctx, db, call, critical[0], FindingFix{Status: "applied"}); err == nil {
+		t.Error("an unknown status was stored")
+	}
+	calls(0)
+	bad := call
+	bad.Kind = "agent"
+	if err := CommitFix(ctx, db, bad, critical[0], FindingFix{Status: FixNone}); err == nil {
+		t.Error("an unknown call kind was stored")
+	}
+	if status, _, _, _, _, _ := fixOf(t, db, critical[0]); status != nil {
+		t.Errorf("status after two failed commits = %q", *status)
+	}
+
+	full := FindingFix{Status: FixProposed, Reason: "why", Line: 3, EndLine: 4, Replacement: "a\nb", Hint: "check it"}
+	if err := CommitFix(ctx, db, call, critical[0], full); err != nil {
+		t.Fatal(err)
+	}
+	calls(1)
+	check := func(from string, f Finding) {
+		t.Helper()
+		if f.FixStatus == nil || *f.FixStatus != FixProposed || f.FixReason == nil || *f.FixReason != "why" ||
+			f.FixLine != 3 || f.FixEndLine != 4 || f.FixReplacement != "a\nb" || f.FixHint != "check it" {
+			t.Errorf("%s: fix = %+v", from, f)
+		}
+	}
+	check("FileFindings", row(t, db, critical[0]))
+	listed, err := ListFindings(ctx, db, FindingFilter{Team: "a", Verdicts: []string{FindingCritical}})
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("listed = %+v, %v", listed, err)
+	}
+	check("ListFindings", listed[1].Finding)
+	if f := listed[0].Finding; f.FixStatus != nil || f.FixReason != nil || f.FixLine != 0 || f.FixHint != "" {
+		t.Errorf("a finding never asked for lists %+v", f)
+	}
+
+	// A second answer is paid for, so its call is kept, but changes nothing.
+	if err := CommitFix(ctx, db, call, critical[0], FindingFix{Status: FixNone}); err != nil {
+		t.Fatal(err)
+	}
+	calls(2)
+	check("after a second commit", row(t, db, critical[0]))
+
+	if err := CommitFix(ctx, db, call, critical[1], FindingFix{Status: FixNone}); err != nil {
+		t.Fatal(err)
+	}
+	status, reason, line, endLine, replacement, hint := fixOf(t, db, critical[1])
+	if status == nil || *status != FixNone || reason != nil || line != nil || endLine != nil || replacement != nil || hint != nil {
+		t.Errorf("empty fix stored as %v %v %v %v %v %v", status, reason, line, endLine, replacement, hint)
+	}
+}
+
+func TestSkipFix(t *testing.T) {
+	db, scanID, critical := reportFixture(t)
+	ctx := t.Context()
+	exec(t, db, `UPDATE findings SET fix_status = ?, fix_hint = 'x' WHERE id = ?`, FixHintOnly, critical[0])
+	if err := SkipFix(ctx, db, nil, FixReasonLimit); err != nil {
+		t.Errorf("skipping none: %v", err)
+	}
+	if got, err := FixCandidates(ctx, db, scanID); err != nil || !slices.Equal(findingIDs(got), critical[1:]) {
+		t.Errorf("candidates after skipping none = %v, %v", findingIDs(got), err)
+	}
+	if err := SkipFix(ctx, db, critical, FixReasonDayCost); err != nil {
+		t.Fatal(err)
+	}
+	if f := row(t, db, critical[0]); *f.FixStatus != FixHintOnly || f.FixReason != nil || f.FixHint != "x" {
+		t.Errorf("a finding with a fix was skipped: %+v", f)
+	}
+	if f := row(t, db, critical[1]); f.FixStatus == nil || *f.FixStatus != FixSkipped || *f.FixReason != FixReasonDayCost {
+		t.Errorf("skipped = %+v", f)
+	}
+	if got, err := FixCandidates(ctx, db, scanID); err != nil || len(got) != 0 {
+		t.Errorf("candidates left = %v, %v", findingIDs(got), err)
+	}
+}
+
+func TestMarkFixRejected(t *testing.T) {
+	db, _, critical := reportFixture(t)
+	ctx := t.Context()
+	exec(t, db, `UPDATE findings SET fix_status = ?, fix_line = 3, fix_end_line = 3, fix_replacement = 'r', fix_hint = 'x'
+		WHERE id = ?`, FixProposed, critical[0])
+	if err := MarkFixRejected(ctx, db, critical[0]); err != nil {
+		t.Fatal(err)
+	}
+	if f := row(t, db, critical[0]); *f.FixStatus != FixProposed || f.FixReason == nil ||
+		*f.FixReason != FixReasonCommentRejected || f.FixLine != 3 || f.FixReplacement != "r" || f.FixHint != "x" {
+		t.Errorf("rejected = %+v", f)
+	}
+	if f := row(t, db, critical[1]); f.FixReason != nil {
+		t.Errorf("another finding was marked: %+v", f)
+	}
+	if err := MarkFixRejected(ctx, db, 9999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a missing finding: %v", err)
 	}
 }
 

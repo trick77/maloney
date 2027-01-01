@@ -224,7 +224,8 @@ func (r *Runner) workDay(ctx context.Context, team *config.Team, day string) (st
 	}
 }
 
-// spent is the limit that holds back the day's next profile or scan call:
+// spent is the limit that holds back the day's next profile or scan call, and
+// by its spend alone the next fix call (overDayCost):
 // store.DayBudgetSpent once the day's calls are used up, else
 // store.DayCostLimit once the day's spend (store.DaySpent: every call, the
 // judge's too) reached Scan.MaxNanoUSDPerDay; "" when neither holds. The call

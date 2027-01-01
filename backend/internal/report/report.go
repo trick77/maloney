@@ -525,7 +525,8 @@ func (r *run) reviewers(ctx context.Context, from, to string) []string {
 // the forge refused it store.MaxCommentFailures times (countRefusal): then
 // it is given up and no longer posted. A refused comment that carries a patch
 // proposal is posted once more without it, as the proposal may be what the
-// forge refused; only the second answer counts.
+// forge refused; only the second answer counts. A proposal refused that way
+// once (store.FixReasonCommentRejected) is in no later comment either.
 func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) error {
 	slots := r.max - commentCount(held)
 	var failed []error
@@ -554,7 +555,8 @@ func (r *run) post(ctx context.Context, p *store.PR, held, fs []store.Finding) e
 			return err
 		}
 		link := r.fg.BrowseURL(f.Project, f.Repo, f.File, commit, f.Line)
-		text := renderComment(r.team.Language, f, link, commit, true)
+		withFix := f.FixReason == nil || *f.FixReason != store.FixReasonCommentRejected
+		text := renderComment(r.team.Language, f, link, commit, withFix)
 		id, _, err := r.fg.PostPRComment(ctx, f.Project, f.Repo, *p.PRID, text)
 		fixRejected := false
 		if refusedRequest(err) {

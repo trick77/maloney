@@ -20,24 +20,48 @@ type Limits struct {
 	NanoUSD int64
 }
 
-// EstimateCalls is what an unpadded run of cases normally makes: every scan, a
-// judge call on each scan of a case with seeded flaws or of a twin, whose real
-// files nearly always yield a finding, the judge alone once per case with
-// claims, and once more per case with findings to recheck. A floor but for the
-// scans of a seeded case or a twin that keep nothing, which ask no judge:
-// redraws, a judge's further rounds and findings on a control come on top.
+// EstimateCalls is what an unpadded run of cases makes when each scan finds
+// what is expected: every scan, a judge call on each scan of a case with
+// expected flaws or of a twin, whose real files nearly always yield a finding,
+// the fix call and the scan after it for each critical entry, the judge alone
+// once per case with claims, and once more per case with findings to recheck,
+// which get no fix call. Redraws, a judge's further rounds, findings on a
+// control and the fix calls for critical findings beyond the expected come on
+// top; a scan that keeps nothing (no judge), a missed entry or one without a
+// valid proposal makes fewer.
 func EstimateCalls(cases []Case, samples int) int {
-	n := len(cases) * samples
+	return estimateCalls(cases, samples, 1, true)
+}
+
+// estimateCalls is EstimateCalls for a run that scans each seeded case at
+// positions places (1 unpadded, len(Positions) padded; a control is never
+// padded), with or without the fix calls: older runs made none.
+func estimateCalls(cases []Case, samples, positions int, fixes bool) int {
+	n := 0
 	for _, c := range cases {
-		if !c.Control() || c.Twin() {
-			n += samples
-		}
 		if c.judgedAlone() {
 			n++
 		}
 		if len(c.Recheck) > 0 {
 			n++
 		}
+		if c.Control() {
+			n += samples
+			if c.Twin() {
+				n += samples
+			}
+			continue
+		}
+		perAnswer := 2 // the scan and its judge
+		// As proposeFixes, for findings that quote the entries' own lines. One
+		// outside the scan's categories is judged and patched like any other.
+		cands, exps := aloneCandidates(Case{Files: c.Files, Expected: c.Expected})
+		for i, e := range exps {
+			if fixes && e.Critical && !scan.FixWithheld(cands[i].Finding) {
+				perAnswer += 2
+			}
+		}
+		n += positions * samples * perAnswer
 	}
 	return n
 }

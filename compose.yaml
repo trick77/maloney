@@ -21,15 +21,16 @@
 #
 #  - -team picks what is measured: the team's model, effort and gateway. The
 #    team's key is not used: the calls land on the given key's budget.
-#  - It makes about 310 calls with the default five answers per case. They count
+#  - It makes about 500 calls with the default five answers per case. They count
 #    against no daily limit (BACKEND_SCAN_MAX_*): -max-calls (default 600) and
 #    -max-usd end a run that goes over, without a result; -samples 1 asks a
 #    fifth of the scans. -max-usd works only where the model's price is known.
 #  - A run that needs more than -max-calls by itself is refused before its first
 #    call. That count leaves out calls made again and a judge's further rounds:
-#    from -samples 10 on raise -max-calls well above it.
-#  - -corpus real asks for published advisories instead: about 350 calls at its
-#    default of three answers; five need 550 and can hit -max-calls 600.
+#    from -samples 6 on raise -max-calls well above it.
+#  - -corpus real asks for published advisories instead: about 430 calls at its
+#    default of three answers; four need 562 and can hit -max-calls 600, five
+#    need 690 and are refused below that.
 #  - The result lands in <data dir>/evals (./data/evals here) and is on the
 #    status page's Evals tab at once. "JSON" there downloads the file; it names
 #    the model, but no team, host, key or repository.
@@ -38,7 +39,7 @@
 #  - The output can be pasted anywhere: it names no team, host, key or path. A
 #    configuration fault or a disabled team is told by its kind alone, the
 #    service's log has the detail.
-#  - A run is kept when at least 90% of its scans were answered, 135 of 150. The
+#  - A run is kept when at least 90% of its scans were answered, 153 of 170. The
 #    Evals tab says how many were when some are missing.
 #  - Exit code 1 is a stored result with wrong answers. 2 is a call without an
 #    answer, the result still stored if enough scans had one, or a failure

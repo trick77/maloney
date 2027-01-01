@@ -436,6 +436,38 @@ func TestCommentRefusedForItsFix(t *testing.T) {
 	}
 }
 
+// A proposal the forge refused once is in no later PR's comment: the first
+// request goes without it, and there is no second.
+func TestCommentWithoutRejectedFix(t *testing.T) {
+	db := openTestDB(t)
+	bb := newFakeBB()
+	d := deps(db, bb)
+	scanID := newScan(t, db, commit)
+	id := insert(t, db, distinct(scanID, 1)...)[0]
+	if err := store.CommitFix(t.Context(), db, store.Call{TeamSlug: "red", Project: "P", Repo: "r", ScanID: &scanID,
+		Day: "2026-12-14", Kind: store.CallFix, Outcome: "ok"}, id,
+		store.FindingFix{Status: store.FixProposed, Line: 10, EndLine: 12, Replacement: "fixedCode()", Hint: "Bind it."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFixRejected(t.Context(), db, id); err != nil {
+		t.Fatal(err)
+	}
+
+	if res := mustReport(t, d, scanID); res != (Result{Opened: true, Posted: 1}) {
+		t.Errorf("report = %+v", res)
+	}
+	attempts := 0
+	for _, w := range bb.writes() {
+		if strings.HasPrefix(w, "PostPRComment") {
+			attempts++
+		}
+	}
+	if attempts != 1 || len(bb.comments) != 1 || strings.Contains(bb.comments[0].text, "fixedCode") ||
+		strings.Contains(bb.comments[0].text, "Suggested change") {
+		t.Errorf("%d attempts, comments %+v; want one, without the proposal", attempts, bb.comments)
+	}
+}
+
 // A full report PR declined (the webhook closes its row) and reopened in
 // Bitbucket, which sends no event for it, gets no second PR beside it: the
 // next call finds it open again and posts nothing into the full PR; with

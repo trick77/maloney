@@ -17,16 +17,28 @@ import (
 	"github.com/trick77/maloney/internal/scan"
 )
 
+// patching is Asker with a valid proposal for every fix call.
+type patching struct{ scan.Asker }
+
+func (p patching) Ask(ctx context.Context, system, user string, schema llm.Schema) (string, llm.CallCost, llm.Outcome, error) {
+	if schema.Name == scan.FixSchemaName {
+		return patch(1, 1, "patched()"), llm.CallCost{Answered: true}, llm.OutcomeOK, nil
+	}
+	return p.Asker.Ask(ctx, system, user, schema)
+}
+
 func TestEstimateCalls(t *testing.T) {
 	t.Parallel()
 	bait := Case{JudgeCandidates: toy().Expected[:1]}
-	// 3 cases, one seeded, two with claims.
-	if got := EstimateCalls([]Case{toy(), bait, {}}, 4); got != 3*4+4+2 {
-		t.Errorf("%d calls, want 18", got)
+	secret := critToy()
+	secret.Expected[0].Category = scan.CategoryHardcodedSecret
+	// 4 cases, two seeded, one of them with an entry to fix, three with claims.
+	if got := EstimateCalls([]Case{toy(), secret, bait, {}}, 4); got != 4*4+2*4+2*4+3 {
+		t.Errorf("%d calls, want 35", got)
 	}
 	// A case's two findings to recheck are one call, whatever the samples.
-	if got := EstimateCalls([]Case{toyRecheck(), {Recheck: toyRecheck().Recheck}}, 4); got != 2*4+4+1+2 {
-		t.Errorf("%d calls with rechecks, want 15", got)
+	if got := EstimateCalls([]Case{toyRecheck(), {Recheck: toyRecheck().Recheck}}, 4); got != 2*4+4+2*4+1+2 {
+		t.Errorf("%d calls with rechecks, want 23", got)
 	}
 	// A twin expects nothing either, but its scans count a judge call each.
 	twin := bait
@@ -35,20 +47,35 @@ func TestEstimateCalls(t *testing.T) {
 		t.Errorf("%d calls with a twin, want 18", got)
 	}
 
-	// A run whose model finds what is seeded and nothing else, asking once. The
-	// fix calls and the scans after them come on top.
-	cases := corpus(t)
-	asked := &recorder{Asker: fakeAsker{cases: cases}}
-	opt := options(asked)
-	opt.Samples = 2
-	if _, err := Run(t.Context(), opt, cases); err != nil || len(asked.prompts) != EstimateCalls(cases, 2) {
-		t.Errorf("%d calls, estimated %d; %v", len(asked.prompts), EstimateCalls(cases, 2), err)
+	// A run whose model finds what is seeded and nothing else, asks once and
+	// proposes a patch for each critical entry.
+	distinct := toy()
+	distinct.Expected[0].Headline, distinct.Expected[1].Headline = "crit", "minor"
+	control := Case{Name: "control", Description: "d", Files: []File{{Path: "c.go", Content: "package c\n"}}}
+	small := []Case{distinct, control}
+	for _, tc := range []struct {
+		name      string
+		cases     []Case
+		pad       *Pad
+		positions int
+	}{
+		{"unpadded", corpus(t), nil, 1},
+		{"padded", small, loadPad(t, checkout(t, 400), padTokens), len(Positions)},
+	} {
+		asked := &recorder{Asker: patching{fakeAsker{cases: tc.cases}}}
+		opt := options(asked)
+		opt.Samples, opt.Pad = 2, tc.pad
+		want := estimateCalls(tc.cases, 2, tc.positions, true)
+		if _, err := Run(t.Context(), opt, tc.cases); err != nil || asked.calls() != want {
+			t.Errorf("%s: %d calls, estimated %d; %v", tc.name, asked.calls(), want, err)
+		}
 	}
 }
 
 // The estimate, less a judge call for each scan of a seeded case that asked no
 // judge as it kept nothing, is no more than what the newest unpadded stored run
-// made on its cases.
+// made on its cases; one from before the fix call is held against the estimate
+// without it.
 func TestEstimateCalls_storedRun(t *testing.T) {
 	t.Parallel()
 	runs := storedRuns(t)
@@ -73,7 +100,7 @@ func TestEstimateCalls_storedRun(t *testing.T) {
 		}
 	}
 	scans := len(cases) * r.Samples
-	if got, made := EstimateCalls(cases, r.Samples), r.Spent().Calls; got <= scans || got-unasked > made {
+	if got, made := estimateCalls(cases, r.Samples, 1, r.FixMeasured), r.Spent().Calls; got <= scans || got-unasked > made {
 		t.Errorf("%d calls estimated for %d scans, %d seeded ones without a judge, run %s made %d", got, scans, unasked, r.ID, made)
 	}
 }

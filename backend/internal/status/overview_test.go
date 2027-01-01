@@ -81,7 +81,7 @@ func TestCriticalLede(t *testing.T) {
 			LeftOut: 1, LeftOutRepos: 1},
 	} {
 		got := ""
-		for _, s := range criticalLede(f, withTeams, true) {
+		for _, s := range criticalLede(f, teamWording) {
 			got += s.Text
 		}
 		if got != want {

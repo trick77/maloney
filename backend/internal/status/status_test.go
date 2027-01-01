@@ -23,7 +23,7 @@ var t0 = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
 func alpha() *config.Team {
 	return &config.Team{Slug: "alpha", Model: "gpt-5.5", Language: config.EN, SecurityScan: true,
-		Forge:         config.Forge{Kind: config.KindBitbucket, BaseURL: "https://bitbucket.example.com/bb", Token: markToken, Username: "bot"},
+		Forge:         config.Forge{BaseURL: "https://bitbucket.example.com/bb", Token: markToken, Username: "bot"},
 		WebhookSecret: markWebhook, APIKey: markAPIKey}
 }
 
@@ -70,17 +70,6 @@ func seedAlpha(t *testing.T, db *Deps) {
 	s.pr("alpha", "PAY", "legacy", 0, t0.Add(-49*time.Hour))
 	s.tooLarge("alpha", "OPS", "monorepo", t0.Add(-5*time.Hour))
 	s.running("alpha", "PAY", "web", "deadbeefcafe1234", 40, 10, 2, t0.Add(-2*time.Hour), t0.Add(-25*time.Minute))
-}
-
-func TestPRLinkOnGitHub(t *testing.T) {
-	tm := alpha()
-	tm.Forge = config.Forge{Kind: config.KindGitHub, BaseURL: "https://github.com", Username: "bot"}
-	d := deps(t, []*config.Team{tm}, nil)
-	seedAlpha(t, &d)
-	_, body := get(t, Routes(d), "/?team=alpha")
-	if want := `<a href="https://github.com/PAY/api/pull/42" rel="noopener noreferrer">PR #42</a>`; !strings.Contains(body, want) {
-		t.Errorf("page lacks %s", want)
-	}
 }
 
 // Nothing of a finding's text, its file, the repo profile or a team's

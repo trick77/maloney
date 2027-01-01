@@ -17,8 +17,7 @@ import (
 )
 
 // TestPreview serves the page on a seeded database at STATUS_PREVIEW_ADDR
-// until interrupted, to look at it in a browser; /login is the login page,
-// /github/ the github mode on payments' rows, /github-one-owner/ on search's:
+// until interrupted, to look at it in a browser; /login is the login page:
 //
 //	STATUS_PREVIEW_ADDR=127.0.0.1:18099 go test ./internal/status -run TestPreview -v -timeout 0
 func TestPreview(t *testing.T) {
@@ -60,14 +59,6 @@ func TestPreview(t *testing.T) {
 	seedPreview(t, d, now)
 	mux := http.NewServeMux()
 	mux.Handle("/", Routes(d))
-	// Rows of its own: a scan-only team has no report PR and no mute.
-	gh := d
-	gh.DB = openDB(t)
-	seedPreview(t, gh, now)
-	neverReported(t, gh.DB)
-	for prefix, team := range map[string]*config.Team{"/github": d.Teams[0], "/github-one-owner": d.Teams[1]} {
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, Routes(singleOf(gh, team))))
-	}
 	mux.Handle("/login", Login(LoginPage{Status: http.StatusOK, TokenPath: "/login", OIDCPath: "/auth/login"}))
 
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)

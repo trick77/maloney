@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/scan"
 	"github.com/trick77/maloney/internal/store"
 )
 
@@ -150,6 +151,20 @@ func TestFindingsListNotFoundAgain(t *testing.T) {
 	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=resolved"))
 	wantAll(t, list, `<span class="pill on" title="Its file changed, and the scan that read it did not find it again, 2026-12-14 09:00 UTC">`+
 		`Resolved</span><span class="l2">Not found again, 1h ago</span>`)
+}
+
+// A missed finding the judge no longer holds says so.
+func TestFindingsListJudgeCleared(t *testing.T) {
+	d, s := statsDeps(t)
+	id := s.flaw(1, store.FindingCritical, "critical", t0.Add(-48*time.Hour), store.Finding{Headline: "Checked now"})
+	at := t0.Add(-time.Hour)
+	scanID := s.ended("alpha", "PAY", "api", listCommit, store.ScanCompleted, "", at, at)
+	site := store.FindingSite{ScanID: scanID, TeamSlug: "alpha", Project: "PAY", Repo: "api", Day: at.Format(time.DateOnly)}
+	s.must(store.CommitRecheck(t.Context(), s.db, site, scan.JudgeRun{}, []store.Recheck{{FindingID: id}}, at))
+	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=resolved"))
+	wantAll(t, list, `<span class="pill on" title="Its file changed, the scan did not find it again, and the judge, `+
+		`shown the code as it is now, no longer holds it, 2026-12-14 09:00 UTC">`+
+		`Resolved</span><span class="l2">Cleared by the judge, 1h ago</span>`)
 }
 
 // The lifecycle figures: what is open by age, whenever it was found, and what

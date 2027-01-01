@@ -12,9 +12,11 @@ import (
 
 // OpenFindings are the repo's judged findings (critical and not critical) no
 // scan found fixed yet, by file, then oldest first: what a new scan checks
-// against its commit (NewScan.Fixed) and, once completed, against what it
-// found (CompleteScan). A repeat is none, the row it repeats
-// stands for it; nor is a muted finding, which the mute settles for good.
+// against its commit (NewScan.Fixed) and, completing, against what it found:
+// the ones it missed go to the judge again (recheck, CommitRecheck). A repeat
+// is none, the row it repeats stands for it; nor is a muted finding, which the
+// mute settles for good. One whose repeat was muted is still among them
+// (flawMutes).
 func OpenFindings(ctx context.Context, q Querier, team, project, repo string) ([]Finding, error) {
 	return queryFindings(ctx, q, findingSelect+`
 		WHERE f.team_slug = ? AND f.project_key = ? AND f.repo_slug = ? AND f.status IN (?, ?) AND f.resolved_at IS NULL

@@ -72,7 +72,10 @@ func SetVerdicts(ctx context.Context, db *sql.DB, vs []Verdict) error {
 }
 
 // CommitJudgeRun stores a judge run in one transaction: its calls (JudgeCalls
-// on site) and its verdicts (VerdictsOf with rowOf), as SetVerdicts does.
+// on site) and its verdicts (VerdictsOf with rowOf), as SetVerdicts does. With
+// a verdict stored it resets the failed_attempts of site's scan to 0: they are
+// failures in a row, and the verdict lies between those before it and any
+// after.
 func CommitJudgeRun(ctx context.Context, db *sql.DB, site CallSite, run scan.JudgeRun, rowOf map[int]int64) error {
 	return inTx(ctx, db, func(tx *sql.Tx) error {
 		for _, c := range JudgeCalls(site, run) {
@@ -80,8 +83,22 @@ func CommitJudgeRun(ctx context.Context, db *sql.DB, site CallSite, run scan.Jud
 				return err
 			}
 		}
-		return setVerdicts(ctx, tx, VerdictsOf(run, rowOf))
+		vs := VerdictsOf(run, rowOf)
+		if len(vs) > 0 && site.ScanID != nil {
+			if err := resetFailures(ctx, tx, *site.ScanID); err != nil {
+				return err
+			}
+		}
+		return setVerdicts(ctx, tx, vs)
 	})
+}
+
+// resetFailures sets the scan's failed_attempts to 0.
+func resetFailures(ctx context.Context, q Querier, scanID int64) error {
+	if _, err := q.ExecContext(ctx, `UPDATE scans SET failed_attempts = 0 WHERE id = ?`, scanID); err != nil {
+		return fmt.Errorf("reset failures of scan %d: %w", scanID, err)
+	}
+	return nil
 }
 
 func setVerdicts(ctx context.Context, q Querier, vs []Verdict) error {

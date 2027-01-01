@@ -247,6 +247,75 @@ func TestRecheckNoVerdict(t *testing.T) {
 	}
 }
 
+// The failures of judging what the scan found do not count against the recheck
+// once that judging got through: its own first failure does not complete the
+// scan.
+func TestRecheckOwnFailures(t *testing.T) {
+	e := newEnv(t, 20)
+	tm := missedOn(e, 1, "f01.go")
+	e.commit(e.repoOf("PRJ", "a"), "f02.go", vulnFile("f02"))
+	e.model.failJudges = MaxFailures - 1
+	for i, day := range []string{day2, day3} {
+		e.runDay(e.runner(), tm, day)
+		if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanRunning || s.FailedAttempts != i+1 {
+			t.Fatalf("%s: scan = %+v, want it running after %d failures", day, s, i+1)
+		}
+	}
+
+	var asked [][]string
+	r := e.runner()
+	r.judge = func(ctx context.Context, deps scan.JudgeDeps, req scan.JudgeRequest) scan.JudgeRun {
+		asked = append(asked, candidateFiles(req.Candidates))
+		if len(asked) == 2 {
+			e.model.failJudges = 1
+		}
+		return scan.Judge(ctx, deps, req)
+	}
+	e.runDay(r, tm, day4)
+	if want := [][]string{{"f02.go"}, {"f01.go"}}; !reflect.DeepEqual(asked, want) {
+		t.Fatalf("asked about %v, want %v", asked, want)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanRunning || s.FailedAttempts != 1 {
+		t.Errorf("scan = %+v, want it running after one failure", s)
+	}
+	if got := e.dayOutcome("t1", day4); got != store.DayModelFailed {
+		t.Errorf("day 4 = %s, want a model failure", got)
+	}
+}
+
+// A mute on a repeat settles the flaw: its judged row stays critical and open,
+// and is not asked about.
+func TestRecheckMutedRepeat(t *testing.T) {
+	const file = "f01.go"
+	e := newEnv(t, 20)
+	e.model.critical = true
+	repo := e.addRepo("PRJ", "a", goFiles(1))
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+	e.commit(repo, file, "// one\n"+vulnFile("f01"))
+	e.runDay(e.runner(), tm, day2)
+	before := e.fileRows(file)
+	if len(before) != 2 || before[0].Status != store.FindingCritical || before[1].RepeatOf == nil ||
+		*before[1].RepeatOf != before[0].ID {
+		t.Fatalf("rows after day 2 = %+v, want a critical finding and its repeat", before)
+	}
+	if _, created, err := store.InsertMute(t.Context(), e.db, before[1].ID, 17, 7, "alice", "", e.clock.Now()); err != nil || !created {
+		t.Fatalf("InsertMute = %v, %v", created, err)
+	}
+	before = e.fileRows(file)
+
+	e.commit(repo, file, "// one\n// two\n"+vulnFile("f01"))
+	e.model.blind = []string{file}
+	e.runDay(e.clearing(), tm, day3)
+	third := e.lastScan("t1", "PRJ", "a")
+	if third.Status != store.ScanCompleted || third.ChunksScanned != 1 || e.judgeCalls(third.ID) != 0 {
+		t.Errorf("scan 3 = %+v, %d judge calls; want the file read and none", third, e.judgeCalls(third.ID))
+	}
+	if rows := e.fileRows(file); !reflect.DeepEqual(rows, before) {
+		t.Errorf("rows = %+v, want them untouched: %+v", rows, before)
+	}
+}
+
 // A day that failed within the recheck goes on with what was not answered,
 // whether the answer before held its finding or cleared it.
 func TestRecheckResumed(t *testing.T) {

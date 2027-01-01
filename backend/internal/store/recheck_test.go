@@ -175,6 +175,71 @@ func TestCommitRecheckNoLongerOpen(t *testing.T) {
 	}
 }
 
+// A mute on a repeat settles the flaw, though its judged row stays open: no
+// sighting, no resolve.
+func TestCommitRecheckMutedRepeat(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	_, ids := judged(t, db, "c1", t0, map[string]string{"held": FindingCritical, "dropped": FindingCritical})
+	checks := []Recheck{
+		{FindingID: ids["held"], Held: true, Seen: idor("injection", 21, "held")},
+		{FindingID: ids["dropped"], Held: true, Seen: idor("injection", 22, "dropped")},
+	}
+	first := recheckSite(t, db)
+	if err := CommitRecheck(ctx, db, first, judgeRun(), checks, t0); err != nil {
+		t.Fatal(err)
+	}
+	repeats, err := ScanFindings(ctx, db, first.ScanID, FindingRepeat)
+	if err != nil || len(repeats) != 2 {
+		t.Fatalf("repeats = %+v, %v; want two", repeats, err)
+	}
+	for i, r := range repeats {
+		if _, _, err := InsertMute(ctx, db, r.ID, 17, int64(7+i), "alice", "", t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EndScan(ctx, db, first.ScanID, ScanCompleted, "", t0); err != nil {
+		t.Fatal(err)
+	}
+
+	before := findingRows(t, db)
+	checks[1] = Recheck{FindingID: ids["dropped"]}
+	if err := CommitRecheck(ctx, db, recheckSite(t, db), judgeRun(), checks, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := findingRows(t, db); !reflect.DeepEqual(got, before) {
+		t.Errorf("findings = %v, want them unchanged: %v", got, before)
+	}
+}
+
+// A check stored, whatever it says, ends the scan's failures in a row; a run
+// without one does not.
+func TestCommitRecheckResetsFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		checks func(id int64) []Recheck
+		want   int
+	}{
+		"held": {func(id int64) []Recheck {
+			return []Recheck{{FindingID: id, Held: true, Seen: idor("injection", 21, "x")}}
+		}, 0},
+		"cleared": {func(id int64) []Recheck { return []Recheck{{FindingID: id}} }, 0},
+		"none":    {func(int64) []Recheck { return nil }, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			_, ids := judged(t, db, "c1", t0, map[string]string{"x": FindingCritical})
+			site := recheckSite(t, db)
+			failTwice(t, db, site.ScanID)
+			if err := CommitRecheck(t.Context(), db, site, judgeRun(), tc.checks(ids["x"]), t0); err != nil {
+				t.Fatal(err)
+			}
+			if s := mustScan(t)(GetScan(t.Context(), db, site.ScanID)); s.FailedAttempts != tc.want {
+				t.Errorf("failed attempts = %d, want %d", s.FailedAttempts, tc.want)
+			}
+		})
+	}
+}
+
 // A run that settled nothing was paid for all the same.
 func TestCommitRecheckCallsOnly(t *testing.T) {
 	db := openTestDB(t)

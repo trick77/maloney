@@ -22,8 +22,11 @@ type Recheck struct {
 
 // CommitRecheck stores a judge run on open findings in one transaction: its
 // calls (JudgeCalls), a sighting per held finding, and the others resolved
-// (ResolvedJudgeCleared). A finding muted or resolved since the caller read it
-// is left as it is.
+// (ResolvedJudgeCleared). A finding resolved since the caller read it, or whose
+// flaw a mute silences by now (flawMutes), is left as it is: a mute settles a
+// flaw for good, so it is neither seen again nor resolved. With a check stored
+// it resets the scan's failed_attempts to 0, as CommitJudgeRun does and for its
+// reason: failures in a row, and this answer lies between them.
 //
 // The sighting is a repeat row of site's scan, and the judged row keeps its
 // verdict: the file then counts as seen at that blob, so the finding is not
@@ -39,12 +42,26 @@ func CommitRecheck(ctx context.Context, db *sql.DB, site FindingSite, run scan.J
 			}
 		}
 		var cleared []int64
+		stored := false
 		for _, c := range checks {
+			secret, open, err := openFlaw(ctx, tx, c.FindingID)
+			if err != nil {
+				return err
+			}
+			if !open {
+				continue
+			}
+			stored = true
 			if !c.Held {
 				cleared = append(cleared, c.FindingID)
 				continue
 			}
-			if err := insertSighting(ctx, tx, site, c); err != nil {
+			if err := insertSighting(ctx, tx, site, c, secret); err != nil {
+				return err
+			}
+		}
+		if stored {
+			if err := resetFailures(ctx, tx, site.ScanID); err != nil {
 				return err
 			}
 		}
@@ -52,23 +69,28 @@ func CommitRecheck(ctx context.Context, db *sql.DB, site FindingSite, run scan.J
 	})
 }
 
-// insertSighting stores a held finding as seen by site's scan, unless it is no
-// longer open. It may carry a secret when the judged row may, whatever its cut
-// evidence still shows: a report comment is built from the sighting.
-func insertSighting(ctx context.Context, q Querier, site FindingSite, c Recheck) error {
-	var secret bool
-	err := q.QueryRowContext(ctx, `
-		SELECT has_secret FROM findings WHERE id = ? AND status IN (?, ?) AND resolved_at IS NULL`,
-		c.FindingID, FindingCritical, FindingNotCritical).Scan(&secret)
+// openFlaw reports whether the judged finding still stands for an open flaw
+// (flawOpen), and whether it may carry a secret.
+func openFlaw(ctx context.Context, q Querier, findingID int64) (secret, open bool, err error) {
+	err = q.QueryRowContext(ctx, `
+		SELECT o.has_secret FROM findings o WHERE o.id = ? AND o.status IN (?, ?) AND `+flawOpen,
+		findingID, FindingCritical, FindingNotCritical).Scan(&secret)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("recheck finding %d: %w", c.FindingID, err)
+		return false, false, fmt.Errorf("recheck finding %d: %w", findingID, err)
 	}
+	return secret, true, nil
+}
+
+// insertSighting stores a held finding as seen by site's scan. It may carry a
+// secret when the judged row may (secret), whatever its cut evidence still
+// shows: a report comment is built from the sighting.
+func insertSighting(ctx context.Context, q Querier, site FindingSite, c Recheck, secret bool) error {
 	row := FindingOf(site, c.Seen, FindingRepeat)
 	row.RepeatOf, row.FileOID = &c.FindingID, nonEmpty(site.FileOIDs[c.Seen.File])
 	row.HasSecret = row.HasSecret || secret
-	_, err = insertFinding(ctx, q, row)
+	_, err := insertFinding(ctx, q, row)
 	return err
 }

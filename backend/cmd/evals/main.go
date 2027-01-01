@@ -33,7 +33,11 @@ import (
 func main() {
 	ctx, stop := run.Context(context.Background())
 	code := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr, func(model, effort string) (scan.Asker, error) {
-		return llm.New(llm.Options{Model: model, ReasoningEffort: effort})
+		client, err := llm.New(llm.Options{Model: model, ReasoningEffort: effort})
+		if err != nil {
+			return nil, err
+		}
+		return client.Fresh(), nil
 	})
 	stop()
 	os.Exit(code)

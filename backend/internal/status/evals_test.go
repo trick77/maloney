@@ -627,6 +627,7 @@ func TestEvals_unpricedRun(t *testing.T) {
 				}
 			}
 			free(r.Cases[i].JudgeAlone)
+			free(r.Cases[i].JudgeRecheck)
 		}
 	})
 	all, _ := parts(t, page(t, d, "/evals"))

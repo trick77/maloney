@@ -22,8 +22,9 @@ type Limits struct {
 
 // EstimateCalls is what an unpadded run of cases normally makes: every scan, a
 // judge call on each scan of a case with seeded flaws, the judge alone once per
-// case with claims, and once more per case with findings to recheck. A floor:
-// redraws, a judge's further rounds and findings on a control come on top.
+// case with claims, and once more per case with findings to recheck. A floor but
+// for the scans of a seeded case that keep nothing, which ask no judge: redraws,
+// a judge's further rounds and findings on a control come on top.
 func EstimateCalls(cases []Case, samples int) int {
 	n := len(cases) * samples
 	for _, c := range cases {

@@ -26,6 +26,8 @@ func TestSecurityPromptPlaceholders(t *testing.T) {
 		"security judge": {SecurityJudge, []string{JudgeNotesRules, JudgeLanguages, JudgeNotes, JudgeProfile, JudgeCandidates, JudgeFiles},
 			[]string{JudgeNotesRules, JudgeLanguages, JudgeNotes, JudgeProfile}},
 		"security profile": {SecurityProfile, []string{ProfileRepo, ProfileFiles}, nil},
+		"security fix": {SecurityFix, []string{FixLanguages, FixProfile, FixFinding, FixFile},
+			[]string{FixLanguages, FixProfile}},
 	} {
 		all := placeholderRE.FindAllString(c.text, -1)
 		if strings.Join(all, " ") != strings.Join(c.want, " ") {
@@ -50,6 +52,7 @@ func TestSecurityPromptTrustBoundary(t *testing.T) {
 	}{
 		"security scan":  {SecurityScan, []string{ScanLanguages, ScanNotesRules}, []string{ScanProfile, ScanNotes}},
 		"security judge": {SecurityJudge, []string{JudgeLanguages, JudgeNotesRules}, []string{JudgeProfile, JudgeNotes}},
+		"security fix":   {SecurityFix, []string{FixLanguages}, []string{FixProfile, FixFinding, FixFile}},
 	} {
 		above, below, ok := strings.Cut(c.text, "## Untrusted input")
 		if !ok {
@@ -285,7 +288,8 @@ func TestLanguageBlocksNameServerControlledValues(t *testing.T) {
 func TestPromptsNameNoForge(t *testing.T) {
 	for name, text := range map[string]string{
 		"security scan": SecurityScan, "security judge": SecurityJudge, "security profile": SecurityProfile,
-		"java": langJava, "go": langGo, "python": langPython, "tsjs": langTSJS, "angular": langAngular, "react": langReact,
+		"security fix": SecurityFix,
+		"java":         langJava, "go": langGo, "python": langPython, "tsjs": langTSJS, "angular": langAngular, "react": langReact,
 		"team notes": NotesRulesScan + NotesRulesJudge,
 	} {
 		if m := regexp.MustCompile(`(?i)github|bitbucket`).FindString(text); m != "" {
@@ -303,15 +307,17 @@ func fill(template string, blocks map[string]string) string {
 }
 
 func TestEmptyBlocksLeaveNoDebris(t *testing.T) {
-	for name, text := range map[string]string{"security scan": SecurityScan, "security judge": SecurityJudge} {
-		got := fill(text, map[string]string{ScanFiles: "F", ScanRepo: "R", JudgeCandidates: "C", JudgeFiles: "F"})
+	for name, text := range map[string]string{"security scan": SecurityScan, "security judge": SecurityJudge, "security fix": SecurityFix} {
+		got := fill(text, map[string]string{ScanFiles: "F", ScanRepo: "R", JudgeCandidates: "C", JudgeFiles: "F",
+			FixFinding: "C", FixFile: "F"})
 		if strings.Contains(got, "\n\n\n") || placeholderRE.MatchString(got) {
 			t.Errorf("%s with empty blocks:\n%s", name, got)
 		}
 		full := fill(text, map[string]string{
 			ScanLanguages: Languages([]files.Ecosystem{files.Go}), ScanProfile: Section("Repository profile", "p"),
 			JudgeLanguages: Languages([]files.Ecosystem{files.Go}), JudgeProfile: Section("Repository profile", "p"),
-			ScanFiles: "F", ScanRepo: "R", JudgeCandidates: "C", JudgeFiles: "F",
+			FixLanguages: Languages([]files.Ecosystem{files.Go}), FixProfile: Section("Repository profile", "p"),
+			ScanFiles: "F", ScanRepo: "R", JudgeCandidates: "C", JudgeFiles: "F", FixFinding: "C", FixFile: "F",
 		})
 		if strings.Contains(full, "\n\n\n") || !strings.Contains(full, "\n\n## Language notes\n\n### Go\n") ||
 			!strings.Contains(full, "\n\n## Repository profile\n\np\n\n## ") {

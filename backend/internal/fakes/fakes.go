@@ -2,14 +2,11 @@
 // handler: Bitbucket Data Center (the REST endpoints maloney calls, git
 // smart HTTP under /scm, signed webhook deliveries) and an OpenAI-compatible
 // model gateway (/v1/chat/completions). State is in memory, the
-// repositories real bare git repos under Options.Dir, seeded at New. The
-// same repositories, PRs and permissions are served through a GitHub REST
-// API under /api/v3 too, the project key being the owner.
+// repositories real bare git repos under Options.Dir, seeded at New.
 //
-// It is a fixture, not a Bitbucket or a GitHub: no write permission is
-// enforced (any known user may push a branch, comment, open or merge a PR),
-// only the admin endpoints (webhooks, permissions, collaborators) check for
-// admin.
+// It is a fixture, not a Bitbucket: no write permission is enforced (any
+// known user may push a branch, comment or open a PR), only the admin
+// endpoints (webhooks, permissions) check for admin.
 package fakes
 
 import (
@@ -18,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,14 +76,6 @@ type Server struct {
 	delivered []Delivery
 	blind     bool // SetBlind
 	calls     []ModelCall
-	requests  []Request
-
-	// The GitHub side's own state: its hooks (numbered with nextHook) and
-	// the collaborator invitations not accepted yet.
-	ghHooks    []*ghHook
-	invites    []*invite
-	nextInvite int
-	nextReview int
 
 	// gitMu serializes the read-modify-write git sequences (branch create,
 	// file commit).
@@ -101,48 +89,6 @@ type ModelCall struct {
 	Files  []string
 }
 
-// Request is a request Handler got, whatever it answered.
-type Request struct {
-	Method, Path, Query string
-}
-
-func (r Request) String() string {
-	if r.Query == "" {
-		return r.Method + " " + r.Path
-	}
-	return r.Method + " " + r.Path + "?" + r.Query
-}
-
-// Writes reports whether the request changes, or asks to change, something on
-// the forge: an API call by its method, git by its service, since a fetch is a
-// POST as well. A model call writes nothing.
-func (r Request) Writes() bool {
-	switch {
-	case strings.HasPrefix(r.Path, "/scm/"):
-		return strings.Contains(r.Path+"?"+r.Query, "git-receive-pack")
-	case strings.HasSuffix(r.Path, "/chat/completions"):
-		return false
-	}
-	return r.Method != http.MethodGet && r.Method != http.MethodHead
-}
-
-// Requests are the requests served so far, in the order they arrived.
-func (s *Server) Requests() []Request {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.requests)
-}
-
-// record notes every request before h serves it.
-func (s *Server) record(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery})
-		s.mu.Unlock()
-		h.ServeHTTP(w, r)
-	})
-}
-
 type project struct {
 	key   string
 	repos []*repo
@@ -153,7 +99,6 @@ type repo struct {
 	project string
 	slug    string
 	dir     string
-	public  bool // Seed.Public
 	prs     []*pullRequest
 }
 
@@ -196,18 +141,16 @@ func New(opt Options) (*Server, error) {
 	return s, nil
 }
 
-// Handler serves the Bitbucket REST API, the GitHub one under /api/v3, git
-// under /scm and the model gateway.
+// Handler serves the REST API, git under /scm and the model gateway.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.restRoutes(mux)
-	s.githubRoutes(mux)
 	mux.Handle("/scm/", s.gitAuthed(gittest.Backend(s.git, s.opt.Dir, "/scm")))
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
 	mux.HandleFunc("POST /chat/completions", s.chat)
 	// Seeding is done once New returns: serving means ready.
 	httpx.Health(mux, s.log)
-	return s.record(mux)
+	return mux
 }
 
 // user is the account the request's bearer token belongs to, "" for none.
@@ -256,16 +199,12 @@ func (s *Server) findProject(key string) *project {
 	return nil
 }
 
-// baseURL is this server as the client that sent req reaches it.
-func (s *Server) baseURL(req *http.Request) string {
-	if s.opt.PublicURL != "" {
-		return s.opt.PublicURL
-	}
-	return "http://" + req.Host
-}
-
 // cloneURL is the repo's http clone link as the client that sent req
 // reaches it.
 func (s *Server) cloneURL(req *http.Request, rp *repo) string {
-	return s.baseURL(req) + "/scm/" + strings.ToLower(rp.project) + "/" + rp.slug + ".git"
+	base := s.opt.PublicURL
+	if base == "" {
+		base = "http://" + req.Host
+	}
+	return base + "/scm/" + strings.ToLower(rp.project) + "/" + rp.slug + ".git"
 }

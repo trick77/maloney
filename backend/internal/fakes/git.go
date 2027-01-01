@@ -66,7 +66,7 @@ func (s *Server) seed(sd Seed) error {
 		s.projects = append(s.projects, p)
 	}
 	s.nextRepo++
-	p.repos = append(p.repos, &repo{id: s.nextRepo, project: sd.Project, slug: sd.Slug, dir: dir, public: sd.Public})
+	p.repos = append(p.repos, &repo{id: s.nextRepo, project: sd.Project, slug: sd.Slug, dir: dir})
 	return nil
 }
 

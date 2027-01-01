@@ -3,7 +3,6 @@
 # commit secret or token.
 #   {{secret}}  the team's webhook secret (from the maloney admin): authenticates every call
 #   {{token}}   your own access token with admin on the targets, NOT the team bot's token (it has no admin)
-# On GitHub every target is a repository, OWNER/repo: the owner is the key, and repos is required.
 
 ### Give a claimed repo up: hook, claim and the team's scan data on it go. Count first.
 ### A project in the team's teams.yaml block is the maloney admin's to drop, not this call's.

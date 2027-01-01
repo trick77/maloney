@@ -43,8 +43,14 @@ func TestEstimateCalls(t *testing.T) {
 	// A twin expects nothing either, but its scans count a judge call each.
 	twin := bait
 	twin.Source = &Source{Fixed: true}
-	if got := EstimateCalls([]Case{toy(), twin}, 4); got != 2*4+2*4+2 {
-		t.Errorf("%d calls with a twin, want 18", got)
+	if got := EstimateCalls([]Case{toy(), twin}, 4); got != 2*4+2*4+2*4+2 {
+		t.Errorf("%d calls with a twin, want 26", got)
+	}
+	// An entry whose own lines may hold a secret gets no fix call either.
+	secret = critToy()
+	secret.Files[0].Content = strings.Replace(secret.Files[0].Content, "line 11\n", "password = \"hunter2pass\"\n", 1)
+	if got := EstimateCalls([]Case{secret}, 4); got != 2*4+1 {
+		t.Errorf("%d calls with a secret in the evidence, want 9", got)
 	}
 
 	// A run whose model finds what is seeded and nothing else, asks once and
@@ -69,6 +75,38 @@ func TestEstimateCalls(t *testing.T) {
 		if _, err := Run(t.Context(), opt, tc.cases); err != nil || asked.calls() != want {
 			t.Errorf("%s: %d calls, estimated %d; %v", tc.name, asked.calls(), want, err)
 		}
+	}
+}
+
+// As above for the real set, its smaller cases: the whole one takes a minute
+// under the race detector. The model knows the vulnerable cases alone: it finds
+// nothing in a twin, so the judge call estimated for each of its scans is not
+// made.
+func TestEstimateCalls_real(t *testing.T) {
+	t.Parallel()
+	var cases, vulnerable []Case
+	outside := false
+	for _, c := range realCorpus(t) {
+		if size(c) > 24<<10 {
+			continue
+		}
+		cases = append(cases, c)
+		if !c.Twin() {
+			vulnerable = append(vulnerable, c)
+			outside = outside || c.Expected[0].Outside
+		}
+	}
+	if !outside || len(vulnerable) == len(cases) {
+		t.Fatalf("%d cases, %d vulnerable, outside the list %v: one kind is missing", len(cases), len(vulnerable), outside)
+	}
+	asked := &recorder{Asker: patching{fakeAsker{cases: vulnerable}}}
+	opt := options(asked)
+	// A fix call may show a tenth: every file whole, the patched line 1 too.
+	opt.Budget = 10 * 160 << 10
+	want := EstimateCalls(cases, 1) - (len(cases) - len(vulnerable))
+	r, err := Run(t.Context(), opt, cases)
+	if err != nil || asked.calls() != want || r.Totals.FixAsked == 0 || r.Totals.FixChecked != r.Totals.FixAsked {
+		t.Errorf("%d calls, estimated %d; %d fix calls, %d patched cases scanned; %v", asked.calls(), want, r.Totals.FixAsked, r.Totals.FixChecked, err)
 	}
 }
 

@@ -360,7 +360,7 @@ func proposeFixes(ctx context.Context, opt Options, c Case, ch shownChunk, ans s
 		s.Fix = s.Fix.with(stat)
 		if res.Fix.Status == scan.FixProposed && entry != "" {
 			var again CallStat
-			out.StillCaught = stillCaught(ctx, opt, patched(c, at, res.Fix), entry, &again)
+			out.StillCaught = stillCaught(ctx, opt, withFix(c, at, res.Fix), entry, &again)
 			s.Rescan = s.Rescan.with(again)
 		}
 		s.Fixes = append(s.Fixes, out)
@@ -377,13 +377,14 @@ func stillCaught(ctx context.Context, opt Options, c Case, entry string, stat *C
 		return nil
 	}
 	s := score(c, false, ans, make([]scan.JudgedCandidate, len(ans.Kept)))
-	caught := slices.Contains(s.Caught, entry)
+	// An entry outside the scan's categories is never in Caught.
+	caught := slices.Contains(s.Caught, entry) || slices.Contains(s.OutsideLocated, entry)
 	return &caught
 }
 
-// patched is the case with fix applied to its file at, and its entries' places
+// withFix is the case with fix applied to its file at, and its entries' places
 // in that file where they are then. A copy: c is shared by every sample.
-func patched(c Case, at int, fix scan.Fix) Case {
+func withFix(c Case, at int, fix scan.Fix) Case {
 	path := c.Files[at].Path
 	c.Files = slices.Clone(c.Files)
 	c.Files[at].Content = scan.ApplyFix(c.Files[at].Content, fix)

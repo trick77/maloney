@@ -188,6 +188,41 @@ func TestRun_fixes(t *testing.T) {
 	}
 }
 
+// A real case's entry outside the scan's categories is located, never caught:
+// the scan of the patched case is asked for the one as for the other. A finding
+// at a twin's patched place gets its fix call too, but there is no entry to
+// look for again.
+func TestRun_fixesReal(t *testing.T) {
+	t.Parallel()
+	byName := realCases(t)
+	// A line above every place: nothing moves and the flaw stands.
+	harmless := patch(1, 1, "patched()")
+	for _, tc := range []struct {
+		name, file, line string
+		at               int
+		entry            string
+	}{
+		{"profile-update", "", "", 12, "profile-mass-assignment"},
+		{"customer-search-fixed", "", "", 12, ""},
+	} {
+		c := byName[tc.name]
+		f := scan.Finding{File: c.Files[0].Path, Line: tc.at, EndLine: tc.at, Category: "injection", Headline: "h",
+			Evidence: []string{c.Files[0].Lines()[tc.at-1]}}
+		r, err := Run(t.Context(), options(fixAsker{of: c, found: []scan.Finding{f}, again: []scan.Finding{f}, fix: harmless}), []Case{c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixes := r.Cases[0].Chunks[0].Samples[0].Fixes
+		if len(fixes) != 1 || fixes[0].Status != scan.FixProposed || fixes[0].Entry != tc.entry {
+			t.Errorf("%s: fixes %+v", tc.name, fixes)
+			continue
+		}
+		if again := fixes[0].StillCaught; (again != nil) != (tc.entry != "") || again != nil && !*again {
+			t.Errorf("%s: still caught %v", tc.name, again)
+		}
+	}
+}
+
 // Its totals have to be those of its answers, as for every other count.
 func TestStoredRun_fixTotals(t *testing.T) {
 	t.Parallel()
@@ -329,7 +364,7 @@ func TestMovedLines(t *testing.T) {
 
 // An entry's other places move in the patched file alone, and in the copy
 // alone.
-func TestPatched_also(t *testing.T) {
+func TestWithFix_also(t *testing.T) {
 	t.Parallel()
 	build := func() Case {
 		c := critToy()
@@ -338,7 +373,7 @@ func TestPatched_also(t *testing.T) {
 		return c
 	}
 	c := build()
-	got := patched(c, 0, scan.Fix{Status: scan.FixProposed, Line: 1, EndLine: 1, Replacement: "x\ny\nz"})
+	got := withFix(c, 0, scan.Fix{Status: scan.FixProposed, Line: 1, EndLine: 1, Replacement: "x\ny\nz"})
 	e := got.Expected[0]
 	if e.Lines != [2]int{12, 14} || e.Also[0].Lines != [2]int{20, 22} || e.Also[1].Lines != [2]int{32, 32} ||
 		!strings.HasPrefix(got.Files[0].Content, "x\ny\nz\nline 2\n") || got.Files[1] != c.Files[1] {

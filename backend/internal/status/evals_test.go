@@ -866,7 +866,7 @@ func TestEvals_fixes(t *testing.T) {
 	for _, tc := range []struct{ run, columns, tiles string }{
 		{id(some), "3 / 5, 1 / 5, 1 / 2", "Fix proposed 3 / 5 60% Fix rejected 1 / 5 20%: 1 noop Still caught 1 / 2 50%"},
 		{id(none), "–, –, –", "Fix proposed – No critical finding to ask about Fix rejected – No critical finding to ask about " +
-			"Still caught – No valid proposal on a seeded flaw"},
+			"Still caught – No valid proposal on an expected flaw"},
 		{before, "–, –, –", "Fix proposed – Not measured in this run Fix rejected – Not measured in this run Still caught – Not measured in this run"},
 	} {
 		all, run := parts(t, page(t, d, "/evals?run="+tc.run))
@@ -1102,6 +1102,7 @@ func TestEvals_realRun(t *testing.T) {
 		tileOf("Advisories caught", of(2, 6)), tileOf("Critical caught", of(2, 6)), tileOf("Outside list located", of(1, 3)),
 		tileOf("Fixed twins clean", of(1, 3)), tileOf("False criticals", "1")+`<dd class="n">1 injection</dd>`,
 		tileOf("Fixed claims critical", of(1, 1)), tileOf("Judge&#39;s verdicts right", of(2, 3)), tileOf("Elsewhere", "1"),
+		tileOf("Fix proposed", of(0, 5)), tileOf("Fix rejected", of(0, 5)), naTile("Still caught", "No valid proposal on an expected flaw"),
 		"<b>Real advisories</b>3 cases", "<b>Fixed twins</b>1 case, the flaw is patched: nothing to report at its place",
 		`<li><span class="n">11</span>`, `<li class="hit"><span class="n">12</span>`)
 	text := textOf(run)

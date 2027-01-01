@@ -29,14 +29,12 @@ type choice struct {
 	keep         []string
 }
 
-// The filters' values, the default first. A scan-only team has no stateMuted: a
-// mute is a reply in a report PR.
+// The filters' values, the default first.
 var (
-	stateMuted   = choice{"muted", "Muted", []string{store.StateMuted}}
 	stateChoices = []choice{
 		{"open", "Open", []string{store.StateOpen}},
 		{"resolved", "Resolved", []string{store.StateResolved}},
-		stateMuted,
+		{"muted", "Muted", []string{store.StateMuted}},
 		{"all", "All", nil},
 	}
 	verdictChoices = []choice{
@@ -89,9 +87,6 @@ func (d Deps) filters(t *config.Team) []filterView {
 	f := d.filter
 	state, verdict := filterView{Label: "State"}, filterView{Label: "Verdict"}
 	for _, c := range stateChoices {
-		if t.ScanOnly && c.value == stateMuted.value {
-			continue
-		}
 		to := listFilter{state: c, verdict: f.verdict}
 		state.Choices = append(state.Choices, tabView{Label: c.label, Href: d.listHref(t, to), Current: c.value == f.state.value})
 	}
@@ -129,9 +124,6 @@ type findingView struct {
 // listOf is the team's list. A finding of a repository the team gave up stays
 // in it and says so: the figures above leave it out.
 func listOf(ctx context.Context, d Deps, t *config.Team, repos repoList, now time.Time) (listView, error) {
-	if t.ScanOnly && d.filter.state.value == stateMuted.value {
-		d.filter.state = stateChoices[0]
-	}
 	fs, err := store.ListFindings(ctx, d.DB, store.FindingFilter{Team: t.Slug, States: d.filter.state.keep,
 		Verdicts: d.filter.verdict.keep, Limit: ListLimit + 1})
 	if err != nil {
@@ -145,7 +137,7 @@ func listOf(ctx context.Context, d Deps, t *config.Team, repos repoList, now tim
 	for _, f := range fs {
 		row := d.findingRow(t, f, now)
 		if !repos.holds(row.Project, row.Repo) {
-			row.Notes = append(row.Notes, d.wording().noteNotListed)
+			row.Notes = append(row.Notes, teamWording.noteNotListed)
 		}
 		v.Rows = append(v.Rows, row)
 	}
@@ -173,7 +165,7 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	switch r := f.JudgeReason; {
 	case r == nil || *r == scan.VerdictCritical:
 	case *r == scan.ReasonTeamNotes:
-		v.Reason = d.wording().notes
+		v.Reason = teamWording.notes
 	default:
 		v.Reason = capital(strings.ReplaceAll(oneLine(*r), "_", " "))
 	}
@@ -206,8 +198,6 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 			v.State.Title += ", " + at(*f.ResolvedAt)
 		}
 		v.Notes = append(v.Notes, how)
-	case t.ScanOnly:
-		v.State = cell{Text: "Open"}
 	case l.Report != nil:
 		v.State = cell{Text: "Reported", Class: "run"}
 	default:

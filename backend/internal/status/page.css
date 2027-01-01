@@ -107,7 +107,7 @@ svg.cov { max-width: 190px; height: 6px; margin: 6px 0 4px; border-radius: 3px; 
 .pc { display: block; color: var(--muted); font-size: 12.5px; }
 .covsum { margin-top: 16px; font-size: 14px; color: var(--muted); }
 
-/* A project (Bitbucket) or owner (GitHub) heads its repositories; a team with only one has no such row. */
+/* A project heads its repositories; a team with only one has no such row. */
 .t .grp > * { padding-top: 7px; padding-bottom: 7px; background: rgba(255,255,255,.03); color: var(--muted); font-size: 12.5px; }
 .grp th b { margin-right: 8px; font: 500 12.5px var(--mono); }
 

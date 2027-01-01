@@ -32,8 +32,6 @@ type scansView struct {
 	// RepoHint says how the repositories are listed.
 	RepoHint []span
 	Repos    []repoGroup
-	// Reports: the rows have a report PR column; not for a scan-only team.
-	Reports  bool
 	DaysHint string
 	Days     []dayView
 	Older    []dayView
@@ -199,9 +197,9 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	if err != nil {
 		return scansView{}, nil, err
 	}
-	live, w := live(t, days), d.wording()
+	live, w := live(t, days), teamWording
 
-	v := scansView{Reports: !t.ScanOnly}
+	v := scansView{}
 	held := heldOf(repos)
 	reads := make([]reading, len(held))
 	for i, r := range held {
@@ -226,7 +224,7 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 	if !t.SecurityScan {
 		v.DaysHint = w.off
 	}
-	return v, append(coverLede(reads), criticalLede(open, w, !t.ScanOnly)...), nil
+	return v, append(coverLede(reads), criticalLede(open, w)...), nil
 }
 
 // --- coverage -----------------------------------------------------------------

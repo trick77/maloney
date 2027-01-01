@@ -72,7 +72,7 @@ func (d Deps) overview(w http.ResponseWriter, r *http.Request) {
 	v.Tabs = d.nav(nil, "")
 	v.Headline = overviewHeadline(scanning, len(v.Teams))
 	if len(d.Teams) > 0 {
-		v.Lede = criticalLede(open, d.wording(), true)
+		v.Lede = criticalLede(open, teamWording)
 	}
 	if n := len(d.Disabled); n > 0 {
 		v.Lede = append(v.Lede, plain(" %s %s disabled, the reason is in the table.", capital(words(n)), plural(n, "team is", "teams are")))

@@ -931,7 +931,7 @@ var noRunPage, noRunFile = noRun(false), noRun(true)
 // evals serves the page: ?run= picks a run by its id, evals.Newest without one,
 // ?cases= the cases, all of them for a value that is none of the choices.
 func (d Deps) evals(ref evalsRef, read func() (evals.Recorded, error)) http.HandlerFunc {
-	ref.words = d.wording()
+	ref.words = teamWording
 	return func(w http.ResponseWriter, r *http.Request) {
 		rec, err := read()
 		if err != nil {
@@ -987,7 +987,7 @@ func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseC
 	run, facts := p.Run, p.Facts
 	p.frame = d.baseFrame()
 	p.Title = evalsTab + "\u2002·\u2002Maloney"
-	p.Tabs = d.nav(d.Single, evalsPath)
+	p.Tabs = d.nav(nil, evalsPath)
 	p.Headline, p.Facts = "All runs", facts
 	p.Lede = []span{plain("Every run that ships with this release or was made on this instance, newest first, each with the model it asked. " +
 		"Pick a run to see its cases below. Runs differ in size and in their cases: compare a row with one of its kind.")}

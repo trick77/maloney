@@ -98,13 +98,11 @@ func TestOneProjectIsFlat(t *testing.T) {
 	if strings.Contains(body, `class="grp"`) {
 		t.Error("a group row for the only project")
 	}
-	d.Teams[0].Forge.Kind = config.KindGitHub
-	wantAll(t, page(t, d, "/?team=alpha"), `All in GitHub owner <span class="code">PAY</span>.`)
 	d.Repos = func(string) []store.RepoRef {
 		return []store.RepoRef{{Project: "PAY", Repo: "api"}, {Project: "octo", Repo: "web"}}
 	}
 	body = page(t, d, "/?team=alpha")
-	wantAll(t, body, "By GitHub owner.", `<b>octo</b> 1 repository</th>`, `<b>PAY</b> 1 repository</th><td>All 10 files</td>`)
+	wantAll(t, body, "By Bitbucket project.", `<b>octo</b> 1 repository</th>`, `<b>PAY</b> 1 repository</th><td>All 10 files</td>`)
 	if n := strings.Count(body, `class="grp"`); n != 2 {
 		t.Errorf("%d group rows, want 2", n)
 	}
@@ -416,12 +414,12 @@ func TestRepoState(t *testing.T) {
 			next: "Over the clone size limit; tried again after a new commit"},
 	} {
 		r := teamRepo{Status: &store.RepoStatus{LastScan: c.scan, LivePR: c.pr}, Held: !c.gone}
-		state, next := repoState(r, withTeams, !c.off, c.live)
+		state, next := repoState(r, teamWording, !c.off, c.live)
 		if state.Text != c.text || state.Class != c.class || next != c.next {
 			t.Errorf("%+v: %q %q %q, want %q %q %q", c.scan, state.Text, state.Class, next, c.text, c.class, c.next)
 		}
 	}
-	if state, next := repoState(teamRepo{Held: true}, withTeams, false, false); state.Text != "Not scanned yet" || next != "Waits until scanning is on" {
+	if state, next := repoState(teamRepo{Held: true}, teamWording, false, false); state.Text != "Not scanned yet" || next != "Waits until scanning is on" {
 		t.Errorf("not scanned, scanning off: %q %q", state.Text, next)
 	}
 }

@@ -6,11 +6,6 @@
 // embedded templates, fonts and icon embedded too: no page makes a request off
 // this host or runs a script.
 //
-// In github mode (Deps.Single) the same tabs are of the repositories alone:
-// no overview, no team in a text or a link. For a scan-only team
-// (config.Team.ScanOnly) they leave out what it never has: report PRs and
-// mutes.
-//
 // The Findings tab also lists the findings with their texts, files and quoted
 // lines, those not fixed yet among them; the Evals page has the invented code
 // of the corpus and names the model each recorded run asked, which for a run
@@ -51,8 +46,7 @@ import (
 
 // Route patterns, for mounting on the service's mux. Each tab takes its team
 // as ?team=<slug>; RoutePage without one is the overview. RouteEvals is of no
-// team, RouteEvalsRun the result file of one of its runs. With Deps.Single none
-// takes a team, and RoutePage is Scans.
+// team, RouteEvalsRun the result file of one of its runs.
 const (
 	RoutePage       = "GET /{$}"
 	RouteFindings   = "GET /findings"
@@ -71,12 +65,8 @@ type Deps struct {
 	// (config.Config's two fields).
 	Teams    []*config.Team
 	Disabled map[string]string
-	// Single is the one team of the github mode, which the pages never name:
-	// there are only repositories. Set, "/" is its Scans tab, no link has a
-	// team, one in a request is ignored, and Teams and Disabled are not read.
-	Single  *config.Team
-	Scan    config.Scan
-	Version string
+	Scan     config.Scan
+	Version  string
 	// Now is the clock; times show in its location (time.Now: TZ).
 	Now func() time.Time
 	// Repos are the team's known repos (run.Runner.Repos: the list its
@@ -196,7 +186,7 @@ func Routes(d Deps) http.Handler {
 	}
 	tab(RoutePage, func(d Deps) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if d.Single == nil && r.URL.Query().Get("team") == "" {
+			if r.URL.Query().Get("team") == "" {
 				d.overview(w, r)
 				return
 			}
@@ -346,12 +336,8 @@ func teamPage[T any](d Deps, name string, read func(context.Context, Deps, *conf
 	}
 }
 
-// team is the enabled team slug names, nil for none; Single whatever it names.
-// So with Single no tab redirects: "./" would be Scans, and redirect to itself.
+// team is the enabled team slug names, nil for none.
 func (d Deps) team(slug string) *config.Team {
-	if d.Single != nil {
-		return d.Single
-	}
 	for _, t := range d.Teams {
 		if t.Slug == slug {
 			return t
@@ -373,9 +359,7 @@ type frame struct {
 	Tabs        []tabView
 	Account     *accountView
 	// Crumb: the page is a team's, with a link back to the overview.
-	Crumb bool
-	// Teamless is Deps.Single, for the few texts the templates hold.
-	Teamless bool
+	Crumb    bool
 	Headline string
 	Pill     cell
 	// Next is when the next run starts, zero when none will.
@@ -446,14 +430,11 @@ func (d Deps) nav(t *config.Team, current string) []tabView {
 	return append(out, tabView{Label: evalsTab, Href: evalsPath, Current: current == evalsPath})
 }
 
-// href is the team's page at path with query and fragment. Every link to a
-// team's page is built here, so that none has a team with Single.
+// href is the team's page at path with query and fragment.
 func (d Deps) href(t *config.Team, path string, query url.Values, fragment string) string {
 	q := url.Values{}
 	maps.Copy(q, query)
-	if d.Single == nil {
-		q.Set("team", t.Slug)
-	}
+	q.Set("team", t.Slug)
 	u := url.URL{Path: path, RawQuery: q.Encode(), Fragment: fragment}
 	return u.String()
 }
@@ -464,7 +445,6 @@ func (d Deps) baseFrame() frame {
 		IconVersion: iconVersion,
 		Title:       "Maloney",
 		Account:     d.account,
-		Teamless:    d.Single != nil,
 	}
 }
 
@@ -472,15 +452,11 @@ func (d Deps) baseFrame() frame {
 func (d Deps) teamFrame(name string, t *config.Team, next cell, lede []span, now time.Time) frame {
 	f := d.baseFrame()
 	f.Crumb, f.Headline, f.Next, f.Lede = true, t.Slug, next, lede
-	of := t.Slug + "\u2002·\u2002"
-	if d.Single != nil {
-		f.Crumb, f.Headline, of = false, "All repositories", ""
-	}
 	f.Pill = scanningPill(t)
 	f.Tabs = d.nav(t, name)
 	for _, tab := range tabs {
 		if tab.name == name {
-			f.Title = tab.label + "\u2002·\u2002" + of + "Maloney"
+			f.Title = tab.label + "\u2002·\u2002" + t.Slug + "\u2002·\u2002Maloney"
 		}
 	}
 	// The Scans page has the limits beside its daily runs, the Findings page
@@ -500,11 +476,11 @@ func scanningPill(t *config.Team) cell {
 func (d Deps) note(now time.Time, limits, counts bool) string {
 	var parts []string
 	if limits {
-		parts = append(parts, d.wording().limits+strings.Join(d.limits(), ", ")+".")
+		parts = append(parts, teamWording.limits+strings.Join(d.limits(), ", ")+".")
 	}
 	parts = append(parts, "Rendered "+now.Format("Jan 2, 15:04")+", times in "+now.Format("MST")+".")
 	if counts {
-		parts = append(parts, d.wording().counts)
+		parts = append(parts, teamWording.counts)
 	}
 	return strings.Join(append(parts, "Version "+d.Version+"."), " ")
 }
@@ -544,29 +520,25 @@ func sameDay(a, b time.Time) bool { return a.Format(time.DateOnly) == b.Format(t
 
 // criticalLede says how many critical findings are open and where they wait,
 // and how many the count leaves out with their repositories: a repository is
-// off the list as well when the team's token lost sight of it. Without prs, for
-// a scan-only team, they wait nowhere but here.
-func criticalLede(f store.OpenCriticalFigures, w wording, prs bool) []span {
+// off the list as well when the team's token lost sight of it.
+func criticalLede(f store.OpenCriticalFigures, w wording) []span {
 	if f.LeftOut == 0 {
-		return heldLede(f, prs)
+		return heldLede(f)
 	}
 	rest := plain(" %s open in %d %s.", plural(f.LeftOut, "is", "are"), f.LeftOutRepos,
 		plural(f.LeftOutRepos, w.offListOne, w.offListMany))
 	if f.N == 0 {
 		return []span{plain("No critical finding is open in a listed repository. "), strong("%d", f.LeftOut), rest}
 	}
-	return append(heldLede(f, prs), plain(" "), strong("%d more", f.LeftOut), rest)
+	return append(heldLede(f), plain(" "), strong("%d more", f.LeftOut), rest)
 }
 
 // heldLede is criticalLede for the repositories the team holds.
-func heldLede(f store.OpenCriticalFigures, prs bool) []span {
+func heldLede(f store.OpenCriticalFigures) []span {
 	if f.N == 0 {
 		return []span{plain("No critical finding is open.")}
 	}
 	what := span{Text: fmt.Sprintf("%d critical %s", f.N, plural(f.N, "finding", "findings")), Class: classBad}
-	if !prs {
-		return []span{what, plain(" %s open.", plural(f.N, "is", "are"))}
-	}
 	switch f.InPRs {
 	case f.N:
 		return []span{what, plain(" %s in %d report %s.", plural(f.N, "waits", "wait"), f.PRs, plural(f.PRs, "PR", "PRs"))}

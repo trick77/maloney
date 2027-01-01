@@ -8,6 +8,7 @@
 # reachable the judge takes a flaw to be; a flaw rated not critical for that is not reported, and the status page gives
 # the reason "Team notes" (team_notes). Such a verdict stays when the notes later change or are removed: a finding judged
 # once is not judged again when a later scan finds the same lines.
+# A scan that misses it in a changed file asks the judge only whether the flaw still stands; verdict and reason stay.
 teams:
   - slug: payments                  # [a-z0-9][a-z0-9-]*; the webhook path segment and the DB key
     projects:                       # optional: without it the team holds only what it claims through POST /onboard;

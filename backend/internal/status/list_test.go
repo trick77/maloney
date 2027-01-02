@@ -61,7 +61,7 @@ func listDeps(t *testing.T) (Deps, seeder) {
 	muted := s.flaw(first, store.FindingCritical, "critical", t0.Add(-8*day), store.Finding{Headline: "Muted flaw"})
 	fixed := s.flaw(first, store.FindingCritical, "critical", t0.Add(-7*day), store.Finding{Headline: "Fixed flaw"})
 	s.inPR(t0.Add(-6*day), reported, muted, fixed)
-	_, _, err := store.InsertMute(t.Context(), s.db, muted, 42, 7, "alice", "the proxy checks the role", t0.Add(-3*day))
+	_, _, err := store.InsertMute(t.Context(), s.db, muted, 42, 7, "alice", store.MuteFalsePositive, "the proxy checks the role", t0.Add(-3*day))
 	s.must(err)
 	next := newScan("alpha", "PAY", "api", "ffff000011112222", 30)
 	next.Fixed = []int64{fixed}
@@ -139,6 +139,18 @@ func TestFindingsList(t *testing.T) {
 	if strings.Contains(list, "masked") {
 		t.Error("masking said without a secret")
 	}
+}
+
+// An accepted risk says so instead of "Muted", and the muted filter lists it.
+func TestFindingsListAcceptedRisk(t *testing.T) {
+	d, s := statsDeps(t)
+	scan := s.ended("alpha", "PAY", "api", listCommit, store.ScanCompleted, "", t0, t0)
+	id := s.flaw(scan, store.FindingCritical, "critical", t0, store.Finding{Headline: "Weak cipher"})
+	_, _, err := store.InsertMute(t.Context(), s.db, id, 42, 7, "alice", store.MuteAcceptedRisk, "the URL must stay short", t0.Add(-3*24*time.Hour))
+	s.must(err)
+	_, list := cutAt(t, page(t, d, "/findings?team=alpha&state=muted"))
+	wantAll(t, list, `<span class="pill off" title="Accepted as a risk in a report PR, not reported again">Risk accepted</span>`+
+		`<span class="l2">By alice, 3d ago</span><span class="l2">the URL must stay short</span>`)
 }
 
 // A finding resolved as not found again, as releases before the recheck did,
@@ -343,7 +355,7 @@ func TestFindingsListIsInert(t *testing.T) {
 		Explanation: evil("EXPLANATION"), Attack: "javascript:alert(1)\n</p></details>" + evil("ATTACK"),
 		File: "javascript:alert(1)//" + evil("FILE"), Line: 1, EndLine: 1,
 		Evidence: []string{"</pre>" + evil("EVIDENCE")}, Proof: []string{"</pre>" + evil("PROOF")}})
-	_, _, err := store.InsertMute(t.Context(), s.db, id, 42, 9, evil("MUTER"), evil("WHY"), t0)
+	_, _, err := store.InsertMute(t.Context(), s.db, id, 42, 9, evil("MUTER"), store.MuteFalsePositive, evil("WHY"), t0)
 	s.must(err)
 
 	res, body := get(t, Routes(d), "/findings?team=alpha&state=muted")

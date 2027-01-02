@@ -41,10 +41,11 @@ type FindingFigures struct {
 	// every status key present, 0 when none.
 	ByStatus map[string]int
 	// Reported are the findings posted in a report PR in the window, whenever
-	// they were created; ReportedMuted those of them muted since (false
-	// positives).
-	Reported      int
-	ReportedMuted int
+	// they were created; ReportedMuted those of them muted since as a false
+	// positive, ReportedAccepted those muted since as an accepted risk.
+	Reported         int
+	ReportedMuted    int
+	ReportedAccepted int
 	// Categories are the critical findings created in the window by category,
 	// most first, then by category; a muted one is no longer critical.
 	Categories []CategoryCount
@@ -69,13 +70,15 @@ func FindingStats(ctx context.Context, q Querier, team string, w StatsWindow) (F
 	if err != nil {
 		return FindingFigures{}, err
 	}
-	var reported, muted int
+	var reported, muted, accepted int
 	if err := q.QueryRowContext(ctx, `
-		SELECT count(*), count(*) FILTER (WHERE status = ?) FROM findings
-		WHERE team_slug = ? AND reported_at >= ?`, FindingMuted, team, since).Scan(&reported, &muted); err != nil {
+		SELECT count(*), count(*) FILTER (WHERE f.status = ?), count(*) FILTER (WHERE f.status = ? AND m.kind = ?)
+		FROM findings f LEFT JOIN mutes m ON m.finding_id = f.id
+		WHERE f.team_slug = ? AND f.reported_at >= ?`, FindingMuted, FindingMuted, MuteAcceptedRisk, team, since).
+		Scan(&reported, &muted, &accepted); err != nil {
 		return FindingFigures{}, fmt.Errorf("finding stats: %w", err)
 	}
-	out.Reported, out.ReportedMuted = reported, muted
+	out.Reported, out.ReportedMuted, out.ReportedAccepted = reported, muted-accepted, accepted
 	err = eachRow(ctx, q, "finding stats", func(rows *sql.Rows) error {
 		var category string
 		var n int

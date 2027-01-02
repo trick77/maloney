@@ -88,7 +88,7 @@ func TestRepoStatuses(t *testing.T) {
 	if err := SetVerdicts(ctx, db, []Verdict{{FindingID: ids.Kept[0], Status: FindingCritical, Reason: "critical"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := InsertMute(ctx, db, ids.Kept[0], 17, 1, "x", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, ids.Kept[0], 17, 1, "x", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	row, err := InsertPR(ctx, db, newPR("a"), t0)
@@ -128,7 +128,7 @@ func TestRepoStatusesCountOpenFindings(t *testing.T) {
 	}
 	repeatIn(t, db, "c2", ids["two"], 21, "two")
 	again := repeatIn(t, db, "c3", ids["muted"], 22, "muted")
-	if _, _, err := InsertMute(ctx, db, again, 17, 7, "alice", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, again, 17, 7, "alice", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	got, err := RepoStatuses(ctx, db, "a")

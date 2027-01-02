@@ -83,7 +83,7 @@ func statsFinding(t *testing.T, db *sql.DB, team, category, status string, at ti
 	switch status {
 	case FindingUnjudged:
 	case FindingMuted:
-		if _, _, err := InsertMute(t.Context(), db, id, 17, id, "x", "", at); err != nil {
+		if _, _, err := InsertMute(t.Context(), db, id, 17, id, "x", MuteFalsePositive, "", at); err != nil {
 			t.Fatal(err)
 		}
 	default:
@@ -114,6 +114,11 @@ func TestFindingStats(t *testing.T) {
 	// Created outside, reported and muted inside: only Reported.
 	report(statsFinding(t, db, "a", "idor", FindingMuted, statsBefore), t0)
 	statsFinding(t, db, "a", "idor", FindingCritical, statsBefore)
+	accepted := statsFinding(t, db, "a", "ssrf", FindingCritical, statsBefore)
+	report(accepted, t0)
+	if _, _, err := InsertMute(ctx, db, accepted, 17, accepted, "x", MuteAcceptedRisk, "why", t0); err != nil {
+		t.Fatal(err)
+	}
 	report(statsFinding(t, db, "b", "idor", FindingCritical, t0), t0)
 
 	got, err := FindingStats(ctx, db, "a", statsWindow)
@@ -123,7 +128,7 @@ func TestFindingStats(t *testing.T) {
 	want := FindingFigures{
 		ByStatus: map[string]int{FindingDroppedValidation: 0, FindingRepeat: 0, FindingUnjudged: 1,
 			FindingJudgedDropped: 0, FindingNotCritical: 0, FindingCritical: 4, FindingMuted: 1},
-		Reported: 3, ReportedMuted: 2,
+		Reported: 4, ReportedMuted: 2, ReportedAccepted: 1,
 		Categories: []CategoryCount{{"xss", 2}, {"idor", 1}, {"ssrf", 1}},
 	}
 	if !reflect.DeepEqual(got, want) {

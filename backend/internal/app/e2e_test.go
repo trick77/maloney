@@ -180,7 +180,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. Alice mutes it by reply: the fake delivers the signed webhook, the
+	// 3. Alice accepts its risk by reply: the fake delivers the signed webhook, the
 	// app mutes and confirms once; the confirmation's own delivery is
 	// ignored.
 	alice, err := bitbucket.New("alice", config.Forge{BaseURL: bb.URL, Token: fakes.AliceToken, Username: fakes.AliceUser},
@@ -188,9 +188,15 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	muteReply, err := alice.ReplyToComment(ctx, fakes.SeedProject, fakes.SeedVulnerable, prs[0].ID, finding.ID, report.MutePhraseDE)
+	muteReply, err := alice.ReplyToComment(ctx, fakes.SeedProject, fakes.SeedVulnerable, prs[0].ID, finding.ID,
+		report.AcceptPhraseDE+": kurze URL")
 	if err != nil {
 		t.Fatal(err)
+	}
+	ms, err := store.RepoMutes(ctx, a.DB, "e2e", fakes.SeedProject, fakes.SeedVulnerable)
+	if err != nil || len(ms) != 1 || ms[0].Kind != store.MuteAcceptedRisk || ms[0].MutedBy != fakes.AliceUser ||
+		ms[0].Reason == nil || *ms[0].Reason != "kurze URL" {
+		t.Errorf("mutes = %+v, %v; want the accepted risk with its reason", ms, err)
 	}
 	muted, err := store.ScanFindings(ctx, a.DB, api1.ID, store.FindingMuted)
 	if err != nil || len(muted) != 1 || muted[0].ID != crit[0].ID {

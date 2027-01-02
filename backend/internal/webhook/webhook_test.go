@@ -515,7 +515,7 @@ func TestMute(t *testing.T) {
 		t.Errorf("mute = %+v", m)
 	}
 	want := []reply{{Path: "POST /rest/api/1.0/projects/PLAT/repos/svc/pull-requests/42/comments",
-		Text: confirmation(config.DE), Parent: 7}}
+		Text: confirmation(config.DE, store.MuteFalsePositive), Parent: 7}}
 	if got := h.bb.got(); !reflect.DeepEqual(got, want) {
 		t.Errorf("replies = %+v, want %+v", got, want)
 	}
@@ -602,7 +602,7 @@ func TestMuteCoversEveryFindingBehindTheComment(t *testing.T) {
 func TestMuteConfirmationInEnglish(t *testing.T) {
 	h := newHarness(t, func(tm *config.Team) { tm.Language = config.EN })
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
-	if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(config.EN) {
+	if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(config.EN, store.MuteFalsePositive) {
 		t.Errorf("replies = %+v", got)
 	}
 }
@@ -616,6 +616,8 @@ func TestMuteIgnored(t *testing.T) {
 		{"top-level comment", comment(7, 0, "bob", "false positive"), "not a reply"},
 		{"reply without the phrase", comment(7, findingComment, "bob", "we sanitise this in the UI"), "not a mute reply"},
 		{"phrase inside a sentence", comment(7, findingComment, "bob", "is this a false positive?"), "not a mute reply"},
+		{"accepted risk without a reason", comment(7, findingComment, "bob", "Risiko akzeptiert"), "not a mute reply"},
+		{"finding accepted, not its risk", comment(7, findingComment, "bob", "Akzeptiert: fixen wir morgen"), "not a mute reply"},
 		{"empty reply", comment(7, findingComment, "bob", ""), "not a mute reply"},
 		{"reply under another comment", comment(7, 777, "bob", "false positive"), "not a reply to a finding"},
 	}
@@ -649,7 +651,7 @@ func TestMuteConfirmationFailsThenRetried(t *testing.T) {
 
 	h.bb.fail(0, "")
 	wantBody(t, h.signed(t, body), 200, ok("muted"))
-	if got := h.bb.got(); len(got) != 2 || got[1].Text != confirmation(config.DE) {
+	if got := h.bb.got(); len(got) != 2 || got[1].Text != confirmation(config.DE, store.MuteFalsePositive) {
 		t.Errorf("replies = %+v", got)
 	}
 	if n := h.count(t, "notices"); n != 1 {
@@ -708,7 +710,7 @@ func TestConfirmationDeliveredBackTriggersNothing(t *testing.T) {
 		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
-		MuteReply: func(string) (string, bool) { return "", true },
+		MuteReply: func(string) (string, string, bool) { return store.MuteFalsePositive, "", true },
 	})
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ok("muted"))
 	replies := h.bb.got()
@@ -731,7 +733,7 @@ func TestMuteReplyDeliveredTwiceConfirmsOnce(t *testing.T) {
 	for range 2 {
 		wantBody(t, h.signed(t, body), 200, ok("muted"))
 	}
-	if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(config.DE) {
+	if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(config.DE, store.MuteFalsePositive) {
 		t.Errorf("replies = %+v, want one confirmation", got)
 	}
 	if m, n := h.count(t, "mutes"), h.count(t, "notices"); m != 1 || n != 1 {
@@ -754,9 +756,66 @@ func TestNoForgeClientIs500(t *testing.T) {
 // The confirmations themselves never read as a mute.
 func TestConfirmationIsNoMute(t *testing.T) {
 	for _, lang := range []config.Lang{config.DE, config.EN} {
-		if reason, mute := report.MuteReply(confirmation(lang)); mute {
-			t.Errorf("MuteReply(%q) = %q, true", confirmation(lang), reason)
+		for _, kind := range []string{store.MuteFalsePositive, store.MuteAcceptedRisk} {
+			text := confirmation(lang, kind)
+			if as, reason, mute := report.MuteReply(text); mute {
+				t.Errorf("MuteReply(%q) = %q, %q, true", text, as, reason)
+			}
 		}
+	}
+}
+
+// An accepted risk is stored as one with its reason and confirmed as one, in
+// the team's language; the reason is in no log.
+func TestAcceptRisk(t *testing.T) {
+	for lang, text := range map[config.Lang]string{
+		config.DE: "Risiko akzeptiert: the URL must stay short",
+		config.EN: "risk accepted: the URL must stay short",
+	} {
+		t.Run(string(lang), func(t *testing.T) {
+			h := newHarness(t, func(tm *config.Team) { tm.Language = lang })
+			for range 2 {
+				wantBody(t, h.signed(t, muteReply(text)), 200, ok("muted"))
+			}
+			ms, err := store.RepoMutes(t.Context(), h.db, testSlug, "PLAT", "svc")
+			if err != nil || len(ms) != 1 || !h.muted(t) || ms[0].Kind != store.MuteAcceptedRisk || ms[0].MutedBy != "bob" ||
+				ms[0].Reason == nil || *ms[0].Reason != "the URL must stay short" {
+				t.Errorf("mutes = %+v, %v; want one accepted risk with its reason", ms, err)
+			}
+			if got := h.bb.got(); len(got) != 1 || got[0].Text != confirmation(lang, store.MuteAcceptedRisk) {
+				t.Errorf("replies = %+v, want one confirmation of an accepted risk", got)
+			}
+			if logs := h.logs.String(); !strings.Contains(logs, `"kind":"accepted_risk"`) || strings.Contains(logs, "stay short") {
+				t.Errorf("logs = %s, want the kind without the reason", logs)
+			}
+		})
+	}
+}
+
+// An accepted risk whose reason may hold a secret has none to store, so it
+// mutes nothing; the log says why, without the text.
+func TestAcceptRiskWithSecretReason(t *testing.T) {
+	h := newHarness(t, nil)
+	wantBody(t, h.signed(t, muteReply(`Risiko akzeptiert: only the test login, password = "hunter2pass"`)), 200,
+		ignore("the reason may hold a secret"))
+	if h.muted(t) || h.count(t, "mutes") != 0 || h.count(t, "notices") != 0 || len(h.bb.got()) != 0 {
+		t.Error("muted or answered")
+	}
+	if logs := h.logs.String(); !strings.Contains(logs, "mute_refused") || strings.Contains(logs, "hunter2") {
+		t.Errorf("logs = %s", logs)
+	}
+}
+
+// The first reply's mute stands. When its confirmation failed, the one a
+// later reply of the other kind brings names the mute that is stored.
+func TestConfirmationNamesTheStoredKind(t *testing.T) {
+	h := newHarness(t, nil)
+	h.bb.fail(http.StatusInternalServerError, "boom")
+	wantBody(t, h.signed(t, muteReply("Fehlalarm")), http.StatusBadGateway, errBody("muted, confirmation not posted"))
+	h.bb.fail(0, "")
+	wantBody(t, h.signed(t, muteReply("Risiko akzeptiert: kurze URL")), 200, ok("muted"))
+	if got := h.bb.got(); len(got) != 2 || got[1].Text != confirmation(config.DE, store.MuteFalsePositive) {
+		t.Errorf("replies = %+v, want the false positive confirmed", got)
 	}
 }
 
@@ -808,7 +867,7 @@ func TestCustomMuteReply(t *testing.T) {
 		Forge: func(tm *config.Team) (Forge, error) {
 			return bitbucket.New(tm.Slug, tm.Forge, slog.New(slog.DiscardHandler))
 		},
-		MuteReply: func(s string) (string, bool) { return "", s == "/mute" },
+		MuteReply: func(s string) (string, string, bool) { return store.MuteFalsePositive, "", s == "/mute" },
 	})
 	wantBody(t, h.signed(t, muteReply("false positive")), 200, ignore("not a mute reply"))
 	wantBody(t, h.signed(t, muteReply("/mute")), 200, ok("muted"))

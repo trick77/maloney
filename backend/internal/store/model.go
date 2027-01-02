@@ -50,6 +50,11 @@ const (
 	FetchOK       = "ok"
 	FetchTooLarge = "too_large"
 	FetchFailed   = "failed"
+
+	// MuteFalsePositive: the finding is none. MuteAcceptedRisk: it is real, and
+	// the team lives with it; such a mute always has a reason.
+	MuteFalsePositive = "false_positive"
+	MuteAcceptedRisk  = "accepted_risk"
 )
 
 // The fix reasons the store names; findings.fix_reason has no CHECK, the
@@ -284,9 +289,10 @@ type PR struct {
 	ClosedAt  *time.Time
 }
 
-// Mute is a finding marked a false positive in its report PR. It matches a
-// later finding in the same repo and file sharing at least one evidence line
-// hash. PRID is the forge's PR id, CommentID the reply that muted it.
+// Mute is a finding marked a false positive or an accepted risk (Kind) in its
+// report PR. It matches a later finding in the same repo and file sharing at
+// least one evidence line hash. PRID is the forge's PR id, CommentID the reply
+// that muted it.
 //
 // Table: mutes
 type Mute struct {
@@ -301,8 +307,10 @@ type Mute struct {
 	CommentID      int64
 	MutedBy        string
 	// Reason is what the muting reply gave as one, free text of a reviewer:
-	// escape it wherever it is shown, never log it. nil when it gave none.
+	// escape it wherever it is shown, never log it. nil when it gave none,
+	// which only a MuteFalsePositive may.
 	Reason    *string
+	Kind      string
 	CreatedAt time.Time
 }
 

@@ -156,6 +156,50 @@ func TestMigrateCommentFailures(t *testing.T) {
 	}
 }
 
+// A database before 0010 takes it: a mute in it reads back as a false
+// positive, and an unknown kind is refused.
+func TestMigrateMuteKind(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	files, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fstest.MapFS{}
+	for _, name := range files {
+		base := filepath.Base(name)
+		if base >= "0010" {
+			continue
+		}
+		body, err := migrationsFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[base] = &fstest.MapFile{Data: body}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO mutes (team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id, comment_id, muted_by)
+		VALUES ('a', 'P', 'r', 'api/orders.go', '["h1"]', 1, 17, 601, 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatalf("Migrate over 0009: %v", err)
+	}
+	ms, err := RepoMutes(t.Context(), db, "a", "P", "r")
+	if err != nil || len(ms) != 1 || ms[0].Kind != MuteFalsePositive || ms[0].MutedBy != "alice" {
+		t.Errorf("mutes after migrating = %+v, %v", ms, err)
+	}
+	if _, err := db.Exec(`UPDATE mutes SET kind = 'x'`); err == nil {
+		t.Error("an unknown kind accepted")
+	}
+}
+
 // A database before 0004 takes it: the PRs in it get the events prs still
 // knows.
 func TestMigrateStats(t *testing.T) {

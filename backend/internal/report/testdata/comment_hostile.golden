@@ -31,4 +31,4 @@ x := "```"
 @admin [x](https://evil.test)
 `````
 
-False positive? Reply to this comment with exactly `false positive` to mute the finding. A reason may follow after a colon.
+False positive? Reply to this comment with exactly `false positive` to mute the finding. A reason may follow after a colon. Real, but you accept the risk? Reply with `risk accepted: <reason>`, the reason is required.

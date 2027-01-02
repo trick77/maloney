@@ -125,12 +125,18 @@ func TestRepeatTarget(t *testing.T) {
 	}
 }
 
-// A finding overlapping a mute and a critical row stays muted: the mute
-// holds whatever else it repeats.
+// A finding overlapping a mute and a critical row stays muted: the mute, of
+// either kind, holds whatever else it repeats.
 func TestMuteWinsOverCriticalRepeat(t *testing.T) {
+	for _, kind := range []string{store.MuteFalsePositive, store.MuteAcceptedRisk} {
+		t.Run(kind, func(t *testing.T) { muteWinsOverCriticalRepeat(t, kind) })
+	}
+}
+
+func muteWinsOverCriticalRepeat(t *testing.T, kind string) {
 	e := newEnv(t, 10)
 	muted := e.judgedScan("q := \"SELECT \" + id", store.FindingCritical, day1)
-	if _, _, err := store.InsertMute(t.Context(), e.db, muted, 17, 1, "alice", "", e.clock.Now()); err != nil {
+	if _, _, err := store.InsertMute(t.Context(), e.db, muted, 17, 1, "alice", kind, "why", e.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	e.judgedScan("db.Query(q)", store.FindingCritical, day2)

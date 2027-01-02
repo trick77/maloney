@@ -299,7 +299,7 @@ func TestRecheckMutedRepeat(t *testing.T) {
 		*before[1].RepeatOf != before[0].ID {
 		t.Fatalf("rows after day 2 = %+v, want a critical finding and its repeat", before)
 	}
-	if _, created, err := store.InsertMute(t.Context(), e.db, before[1].ID, 17, 7, "alice", "", e.clock.Now()); err != nil || !created {
+	if _, created, err := store.InsertMute(t.Context(), e.db, before[1].ID, 17, 7, "alice", store.MuteFalsePositive, "", e.clock.Now()); err != nil || !created {
 		t.Fatalf("InsertMute = %v, %v", created, err)
 	}
 	before = e.fileRows(file)

@@ -2,6 +2,6 @@ Security scan findings 2026-12-14
 
 maloney's daily security scan found 3 critical findings in this repository (scanned commit `0123456789`). Each finding is a comment on this pull request.
 
-False positive? Reply to the finding's comment with exactly `false positive`: the finding is muted and not reported again. A reason may follow after a colon.
+False positive? Reply to the finding's comment with exactly `false positive`: the finding is muted and not reported again. A reason may follow after a colon. Real, but you accept the risk? Reply with `risk accepted: <reason>`, the reason is required; the finding is muted the same way.
 
 This pull request changes no code: it only adds the marker file `.maloney/security-scan-2026-12-14-1.md`. Merging or declining it has no other effect on the code, and declining mutes nothing. Decline it once the findings are handled.

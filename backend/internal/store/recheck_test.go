@@ -151,7 +151,7 @@ func TestCommitRecheckNoLongerOpen(t *testing.T) {
 		"fixed": FindingCritical, "fixed too": FindingNotCritical})
 	site := recheckSite(t, db)
 	for i, name := range []string{"muted", "muted too"} {
-		if _, _, err := InsertMute(ctx, db, ids[name], 17, int64(7+i), "alice", "", t0); err != nil {
+		if _, _, err := InsertMute(ctx, db, ids[name], 17, int64(7+i), "alice", MuteFalsePositive, "", t0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -194,7 +194,7 @@ func TestCommitRecheckMutedRepeat(t *testing.T) {
 		t.Fatalf("repeats = %+v, %v; want two", repeats, err)
 	}
 	for i, r := range repeats {
-		if _, _, err := InsertMute(ctx, db, r.ID, 17, int64(7+i), "alice", "", t0); err != nil {
+		if _, _, err := InsertMute(ctx, db, r.ID, 17, int64(7+i), "alice", MuteFalsePositive, "", t0); err != nil {
 			t.Fatal(err)
 		}
 	}

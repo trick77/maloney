@@ -161,7 +161,8 @@ rows up to `2026-12-30-mimo-v2.6-pro-high-3.json`, although the scan's and the j
 Where a case is borderline (reflected XSS, an SSRF that returns only a title) the corpus takes the lower verdict, as
 the prompt tells the judge to. The corpus' credentials are invented and shaped to stay clear of the gate's secret scan.
 
-A run has no repository profile, and the filler's order is not production's: it says nothing about the file order.
+A run has no repository profile, and the filler's order is not production's: it says nothing about the file order
+([File order](#file-order) does).
 Every column but the judge alone and the recheck adds up over positions and answers: a padded run with `-samples 5` has
 405 seeded, not 27, and five answers' extras and false positives. Put size and samples in the notes.
 
@@ -268,6 +269,28 @@ count and cost 0.28 USD at five answers, before there were fix calls.
 `maloney evals -corpus real` asks for three answers unless `-samples` says otherwise. With `-samples 4` it starts, as 562 is
 below its `-max-calls 600`, but may run into that: the run then stops without a result, its calls paid for. With
 `-samples 5` it is refused. Raise the limit with either.
+
+### File order
+
+What the model gets to see of a whole repository, no model asked:
+
+    cd backend
+    go run ./cmd/evalcase order -clones <dir>
+
+Per vulnerable case: the repository at its commit, ordered and cut as a first scan does (150k chunks, 10 of them). `read`:
+a chunk shows the entry's first line. `together`: each file in `related` shares a chunk with that line; 25 cases have
+any. The clones take 1.2 GB and stay for the next run, which then takes about a minute.
+
+| Files order | Read | Together |
+|---|---|---|
+| 0.0.25 | 20 of 33 | 5 of 25 |
+| 7b06abe, links no import names, access checks first | 20 of 33 | 3 of 25 |
+| f401b69, client code last | 21 of 33 | 3 of 25 |
+| f401b69 without access checks first | 21 of 33 | 3 of 25 |
+| f401b69, access checks first without their links | 21 of 33 | 3 of 25 |
+
+11 of the 12 unread at f401b69 are openclaw's, behind the chunk limit. A file is shown once, so a service several entry
+points share stands beside one of them at most. Differences of one or two cases are no finding. No Java in the set.
 
 ### Runs
 

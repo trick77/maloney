@@ -5,6 +5,10 @@
 //	go run ./cmd/evalcase fetch -repo owner/name -commit <40 hex> -name <case> \
 //		-advisory <GHSA id> -licence MIT -severity high [-fixed] -out <dir> path...
 //	go run ./cmd/evalcase check
+//	go run ./cmd/evalcase order -clones <dir> [-cases a,b]
+//
+// order fetches each vulnerable case's whole repository and prints in which
+// chunk a first scan shows the flaw, and which of its related files with it.
 //
 // fetch writes a skeleton: description, expected and judge_candidates are the
 // author's.
@@ -47,7 +51,9 @@ const (
 func main() {
 	ctx, stop := run.Context(context.Background())
 	code := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr, source{
-		base: rawURL, client: &http.Client{Timeout: 30 * time.Second}, pause: 2 * time.Second})
+		base: rawURL, git: "https://github.com",
+		cases:  func(only string) ([]evals.Case, error) { return evals.SelectCases(evals.SetReal, only) },
+		client: &http.Client{Timeout: 30 * time.Second}, pause: 2 * time.Second})
 	stop()
 	os.Exit(code)
 }
@@ -60,15 +66,19 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, src 
 			return fetch(ctx, args[1:], stdout, stderr, src)
 		case "check":
 			return check(ctx, args[1:], stdout, stderr, src)
+		case "order":
+			return order(ctx, args[1:], stdout, stderr, src)
 		}
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: evalcase fetch|check [flags]")
+	_, _ = fmt.Fprintln(stderr, "usage: evalcase fetch|check|order [flags]")
 	return 2
 }
 
 // source is where files are fetched from.
 type source struct {
 	base   string
+	git    string // where order clones from
+	cases  func(only string) ([]evals.Case, error)
 	client *http.Client  // with the timeout of one request
 	pause  time.Duration // before the one retry
 }

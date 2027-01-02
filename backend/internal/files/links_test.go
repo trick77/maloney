@@ -1,0 +1,264 @@
+package files
+
+import (
+	"slices"
+	"testing"
+)
+
+// linkCase is an entry point and the file behind it that holds the flaw,
+// linked by something other than an import line.
+type linkCase struct {
+	name  string
+	files map[string]string
+	entry string
+	sink  string
+}
+
+var linkCases = []linkCase{
+	{
+		name: "java same package",
+		files: map[string]string{
+			"src/main/java/com/acme/invoice/InvoiceController.java": "package com.acme.invoice;\n@RestController\npublic class InvoiceController {\n  private final InvoiceService service;\n}\n",
+			"src/main/java/com/acme/invoice/InvoiceService.java":    "package com.acme.invoice;\n@Service\npublic class InvoiceService {}\n",
+		},
+		entry: "src/main/java/com/acme/invoice/InvoiceController.java",
+		sink:  "src/main/java/com/acme/invoice/InvoiceService.java",
+	},
+	{
+		name: "java implementation of an imported interface",
+		files: map[string]string{
+			"src/main/java/com/acme/web/UserController.java":           "package com.acme.web;\nimport com.acme.service.UserService;\n@RestController\npublic class UserController {\n  private final UserService service;\n}\n",
+			"src/main/java/com/acme/service/UserService.java":          "package com.acme.service;\npublic interface UserService { Object find(String q); }\n",
+			"src/main/java/com/acme/service/impl/UserServiceImpl.java": "package com.acme.service.impl;\nimport com.acme.service.UserService;\n@Service\npublic class UserServiceImpl extends Base<String> implements Audited, UserService {}\n",
+		},
+		entry: "src/main/java/com/acme/web/UserController.java",
+		sink:  "src/main/java/com/acme/service/impl/UserServiceImpl.java",
+	},
+	{
+		name: "kotlin implementation in the same package",
+		files: map[string]string{
+			"src/main/kotlin/com/acme/UserController.kt": "package com.acme\n@RestController\nclass UserController(private val users: Users)\n",
+			"src/main/kotlin/com/acme/Users.kt":          "package com.acme\ninterface Users\n",
+			"src/main/kotlin/com/acme/SqlUsers.kt":       "package com.acme\n@Service\nclass SqlUsers(private val db: Db) : Users {}\n",
+		},
+		entry: "src/main/kotlin/com/acme/UserController.kt",
+		sink:  "src/main/kotlin/com/acme/SqlUsers.kt",
+	},
+	{
+		name: "go same package",
+		files: map[string]string{
+			"go.mod":              "module acme.test/shop\n",
+			"invoice/handler.go":  "package invoice\n\nfunc (h *Handler) Get(w http.ResponseWriter, r *http.Request) { h.db.findInvoice(r.FormValue(\"q\")) }\n",
+			"invoice/postgres.go": "package invoice\n\nfunc (d *DB) findInvoice(q string) {}\n",
+		},
+		entry: "invoice/handler.go",
+		sink:  "invoice/postgres.go",
+	},
+	{
+		name: "go implementation of an interface the handler declares",
+		files: map[string]string{
+			"go.mod":              "module acme.test/shop\n",
+			"web/handler.go":      "package web\n\ntype Invoices interface {\n\tFindInvoice(ctx context.Context, q string) error\n\tDropInvoice(id int) error\n}\n\nfunc (h *Handler) Get(w http.ResponseWriter, r *http.Request) { h.invoices.FindInvoice(r.Context(), r.FormValue(\"q\")) }\n",
+			"postgres/invoice.go": "package postgres\n\nfunc (d *DB) FindInvoice(ctx context.Context, q string) error { return nil }\n\nfunc (d *DB) DropInvoice(id int) error { return nil }\n",
+		},
+		entry: "web/handler.go",
+		sink:  "postgres/invoice.go",
+	},
+	{
+		name: "go implementation of an imported interface",
+		files: map[string]string{
+			"go.mod":              "module acme.test/shop\n",
+			"web/handler.go":      "package web\n\nimport \"acme.test/shop/service\"\n\ntype Handler struct{ invoices service.Invoices }\n\nfunc (h *Handler) Get(w http.ResponseWriter, r *http.Request) { h.invoices.FindInvoice(r.FormValue(\"q\")) }\n",
+			"service/invoices.go": "package service\n\ntype Invoices interface {\n\tFindInvoice(q string) error\n}\n",
+			"postgres/invoice.go": "package postgres\n\nfunc (d *DB) FindInvoice(q string) error { return nil }\n",
+		},
+		entry: "web/handler.go",
+		sink:  "postgres/invoice.go",
+	},
+	{
+		name: "python name re-exported by its package",
+		files: map[string]string{
+			"app/routes.py":            "from app.services import InvoiceService\n\n@router.get(\"/i\")\ndef get(q: str):\n    return InvoiceService().find(q)\n",
+			"app/services/__init__.py": "from .invoice import InvoiceService\n",
+			"app/services/invoice.py":  "class InvoiceService:\n    def find(self, q): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/services/invoice.py",
+	},
+	{
+		name: "python implementation of an imported base class",
+		files: map[string]string{
+			"app/routes.py":     "from app.ports import InvoiceRepo\n\n@router.get(\"/i\")\ndef get(q: str, repo: InvoiceRepo = Depends(make)):\n    return repo.find(q)\n",
+			"app/ports.py":      "from abc import ABC\n\nclass InvoiceRepo(ABC):\n    def find(self, q): ...\n",
+			"app/db/invoice.py": "from app import ports\n\nclass SqlInvoiceRepo(Audited, ports.InvoiceRepo):\n    def find(self, q): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/db/invoice.py",
+	},
+}
+
+// TestNoLink: what only looks like a link is none.
+func TestNoLink(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		from, to string
+	}{
+		{
+			name: "java type of the same name in another package",
+			files: map[string]string{
+				"a/Web.java":   "package a;\n@RestController\nclass Web { Users users; }\n",
+				"b/Users.java": "package b;\nclass Users {}\n",
+			},
+			from: "a/Web.java", to: "b/Users.java",
+		},
+		{
+			name: "java explicit import hides the package's own type",
+			files: map[string]string{
+				"a/Web.java":   "package a;\nimport b.Users;\n@RestController\nclass Web { Users users; }\n",
+				"a/Users.java": "package a;\nclass Users {}\n",
+				"b/Users.java": "package b;\nclass Users {}\n",
+			},
+			from: "a/Web.java", to: "a/Users.java",
+		},
+		{
+			name: "java type argument is no supertype",
+			files: map[string]string{
+				"a/Web.java":  "package a;\n@RestController\nclass Web { User user; }\n",
+				"a/User.java": "package a;\nclass User {}\n",
+				"b/Map.java":  "package b;\nimport a.User;\nclass Map implements Mapper<User> {}\n",
+			},
+			from: "a/Web.java", to: "b/Map.java",
+		},
+		{
+			name: "kotlin class without a body before another declaration",
+			files: map[string]string{
+				"a/Web.kt":   "package a\n@RestController\nclass Web(val users: Users)\n",
+				"a/Users.kt": "package a\ninterface Users\n",
+				"b/Two.kt":   "package b\nimport a.Users\nclass One(val n: Int)\nval users: Users = make()\n",
+			},
+			from: "a/Web.kt", to: "b/Two.kt",
+		},
+		{
+			name: "go method with other parameters",
+			files: map[string]string{
+				"web/h.go": "package web\n\ntype Users interface{ Find(q string) error }\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n",
+				"db/u.go":  "package db\n\nfunc (d *DB) Find(ctx context.Context, q string) error { return nil }\n",
+			},
+			from: "web/h.go", to: "db/u.go",
+		},
+		{
+			name: "go type with a part of the interface",
+			files: map[string]string{
+				"web/h.go": "package web\n\ntype Users interface {\n\tFind(q string) error\n\tDrop()\n}\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n",
+				"db/u.go":  "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+			},
+			from: "web/h.go", to: "db/u.go",
+		},
+		{
+			name: "go implementation in another module when its own has one",
+			files: map[string]string{
+				"one/go.mod":   "module one\n",
+				"one/web/h.go": "package web\n\ntype Users interface{ Find(q string) error }\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n",
+				"one/db/u.go":  "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+				"two/go.mod":   "module two\n",
+				"two/db/u.go":  "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+			},
+			from: "one/web/h.go", to: "two/db/u.go",
+		},
+		{
+			name: "python name the importer does not use",
+			files: map[string]string{
+				"app/routes.py":            "from app.services import Invoices\n\n@router.get(\"/i\")\ndef get(): return Invoices()\n",
+				"app/services/__init__.py": "from .invoice import Invoices\nfrom .mail import Mailer\n",
+				"app/services/invoice.py":  "class Invoices: pass\n",
+				"app/services/mail.py":     "class Mailer: pass\n",
+			},
+			from: "app/routes.py", to: "app/services/mail.py",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := mustOrder(t, tc.files)
+			f, ok := p.File(tc.from)
+			if _, held := p.File(tc.to); !ok || !held {
+				t.Fatalf("plan lacks a file: %v", p.Paths())
+			}
+			if slices.Contains(f.Imports, tc.to) {
+				t.Errorf("%s leads to %v, want no %s", tc.from, f.Imports, tc.to)
+			}
+		})
+	}
+}
+
+// A base everything extends brings a few of its subtypes, one with a sink
+// first.
+func TestImplementationsBounded(t *testing.T) {
+	files := map[string]string{
+		"web/Web.java":  "package web;\nimport core.Job;\n@RestController\nclass Web { Job job; }\n",
+		"core/Job.java": "package core;\npublic interface Job {}\n",
+		"jobs/Z.java":   "package jobs;\nimport core.Job;\nclass Z implements Job { void run(String c) { Runtime.getRuntime().exec(c); } }\n",
+	}
+	for i := range maxImplementations + 3 {
+		n := "J" + string(rune('A'+i))
+		files["jobs/"+n+".java"] = "package jobs;\nimport core.Job;\nclass " + n + " implements Job {}\n"
+	}
+	f, _ := mustOrder(t, files).File("web/Web.java")
+	want := []string{"core/Job.java", "jobs/JA.java", "jobs/JB.java", "jobs/JC.java", "jobs/Z.java"}
+	if !slices.Equal(f.Imports, want) {
+		t.Errorf("leads to %v, want %v", f.Imports, want)
+	}
+}
+
+// Files that decide on access come first, a bounded number of them: then the
+// entry points, whatever else matches.
+func TestOrderAuthFirst(t *testing.T) {
+	const route = "@router.get(\"/o\")\ndef orders(): pass\n"
+	got := mustOrder(t, map[string]string{
+		"api/orders.py":   route,
+		"core/rights.py":  "from core.users import load\n\ndef has_permission(user, order): return load(user)\n",
+		"core/users.py":   "def load(u): pass\n",
+		"aaa/helpers.py":  "def pad(s): return s\n",
+		"svc/run.py":      "import subprocess\n",
+		"web/session.go":  "package web\n\nimport \"github.com/coreos/go-oidc/v3/oidc\"\n\nvar _ oidc.IDToken\n",
+		"web/Tokens.java": "package web;\nclass Tokens { JwtDecoder decoder; }\n",
+	}).Paths()
+	want := []string{"core/rights.py", "core/users.py", "web/Tokens.java", "web/session.go", "api/orders.py", "svc/run.py", "aaa/helpers.py"}
+	if !slices.Equal(got, want) {
+		t.Errorf("order %q, want %q", got, want)
+	}
+
+	many := map[string]string{"api/orders.py": route}
+	for i := range maxAuthFirst + 5 {
+		many["core/r"+string(rune('a'+i))+".py"] = "def is_admin(u): pass\n"
+	}
+	if at := slices.Index(mustOrder(t, many).Paths(), "api/orders.py"); at != maxAuthFirst {
+		t.Errorf("the entry point is at %d, want %d", at, maxAuthFirst)
+	}
+}
+
+// TestLinks: the file behind an entry point is read right after it, and a
+// change to it alone brings the entry point back, in every language.
+func TestLinks(t *testing.T) {
+	for _, tc := range linkCases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			for p, body := range tc.files {
+				files[p] = body
+			}
+			// Sorts before every file of the cases that has no link.
+			files["aaa/unrelated.sql"] = "select 1;\n"
+			p := mustOrder(t, files)
+
+			paths := p.Paths()
+			if at, other := slices.Index(paths, tc.sink), slices.Index(paths, "aaa/unrelated.sql"); at < 0 || at > other {
+				t.Errorf("order = %v, want %s before the unrelated file", paths, tc.sink)
+			}
+			if got := p.Importers([]string{tc.sink}, 8); !slices.Contains(got, tc.entry) {
+				t.Errorf("Importers(%s) = %v, want %s", tc.sink, got, tc.entry)
+			}
+			if got := p.ImportsOf([]string{tc.entry}, MaxImportsPerEntry); !slices.Contains(got, tc.sink) {
+				t.Errorf("ImportsOf(%s) = %v, want %s", tc.entry, got, tc.sink)
+			}
+		})
+	}
+}

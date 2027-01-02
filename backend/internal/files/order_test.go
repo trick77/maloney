@@ -326,8 +326,8 @@ export class SafeHtmlPipe implements PipeTransform {
 	order: []string{
 		"src/app/app.routes.ts",
 		"src/app/user/user.component.ts",
+		"src/app/user/user.component.html", // has a sink
 		"src/app/services/user.service.ts",
-		"src/app/user/user.component.html",
 		"src/main.ts",
 		"src/app/shared/safe-html.pipe.ts",
 		"angular.json",

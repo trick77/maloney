@@ -24,6 +24,14 @@ const MaxImportsPerEntry = 8
 // maxVisits bounds the files one entry point's walk looks at.
 const maxVisits = 8 * MaxImportsPerEntry
 
+// Bounds on what is placed before the entry points: the files that decide who
+// may do what, and what each leads to. Few, so that a broad match neither pushes
+// the entry points behind the chunk limit nor takes their services from them.
+const (
+	maxAuthFirst    = 20
+	maxLinksPerAuth = 3
+)
+
 // maxSymbolsPerFile bounds the declarations kept per file for Resolve.
 const maxSymbolsPerFile = 256
 
@@ -42,8 +50,13 @@ type File struct {
 	Ecosystem  Ecosystem
 	EntryPoint bool
 	Sink       bool
-	// Imports are the scanned files this one imports, sorted.
+	// Auth: it checks a token, a login or a right (AuthPatterns).
+	Auth bool
+	// Imports are the scanned files this one leads to, sorted: those it
+	// imports, and those no import line names (link).
 	Imports []string
+
+	ranked []string // Imports, the ones to read first in front
 }
 
 // Skipped is a file left out of the scan, with its reason.
@@ -90,31 +103,39 @@ func HashPaths(paths []string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// Importers are the files that import one of changed directly, in scan order:
-// of each changed file the first limit importers.
+// Importers are the files that lead to one of changed directly (File.Imports),
+// in scan order: of each changed file the first limit ones, entry points before
+// others, as that is where the input arrives.
 func (p *Plan) Importers(changed []string, limit int) []string {
 	left := make(map[string]int, len(changed))
 	for _, c := range changed {
 		left[c] = limit
 	}
-	var out []string
-	for _, f := range p.Files {
-		imports := false
-		for _, imp := range f.Imports {
-			if left[imp] > 0 {
-				left[imp]--
-				imports = true
+	taken := map[string]bool{}
+	for _, entry := range []bool{true, false} {
+		for _, f := range p.Files {
+			if f.EntryPoint != entry {
+				continue
+			}
+			for _, imp := range f.Imports {
+				if left[imp] > 0 {
+					left[imp]--
+					taken[f.Path] = true
+				}
 			}
 		}
-		if imports {
+	}
+	var out []string
+	for _, f := range p.Files {
+		if taken[f.Path] {
 			out = append(out, f.Path)
 		}
 	}
 	return out
 }
 
-// ImportsOf are the files the given ones import directly, of each its first
-// limit imports by path, entry points last as Order leaves them out behind
+// ImportsOf are the files the given ones lead to directly, of each the first
+// limit as Order ranks them, entry points last as Order leaves them out behind
 // another one. A file may be in it more than once.
 func (p *Plan) ImportsOf(paths []string, limit int) []string {
 	var out []string
@@ -122,7 +143,7 @@ func (p *Plan) ImportsOf(paths []string, limit int) []string {
 		f, _ := p.File(c)
 		n := limit
 		for _, entry := range []bool{false, true} {
-			for _, imp := range f.Imports {
+			for _, imp := range f.ranked {
 				if g, _ := p.File(imp); n > 0 && g.EntryPoint == entry {
 					out = append(out, imp)
 					n--
@@ -157,12 +178,16 @@ const headerBytes = 600
 type facts struct {
 	File
 	imports []rawImport
+	links   linkFacts
 }
 
-// Order builds the plan: entry-point files first (by path), each followed by
-// the files it imports that are not placed yet and are no entry points
-// themselves (breadth-first, at most MaxImportsPerEntry); then the remaining files with a sink (by path); then
-// the rest (by path). A file that cannot be read, holds a NUL byte or carries
+// Order builds the plan: first the files that decide on access and are no entry
+// points (by path, at most maxAuthFirst), each followed by up to maxLinksPerAuth
+// files it leads to; then the entry-point files (by path), each followed by the
+// files it leads to (File.Imports) that are not placed yet and are no entry
+// points themselves (breadth-first, at most MaxImportsPerEntry); then the
+// remaining files with a sink or deciding on access (by path); then the rest (by
+// path). A file that cannot be read, holds a NUL byte or carries
 // a generated-code header is skipped with its reason; the checks run on the
 // text Decode gives. A ctx error fails the plan, and so does a source that
 // answers no read any more (gitrepo.ErrReaderBroken): skipping every file
@@ -208,8 +233,9 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 			skip(e.Path, ReasonGenerated)
 			continue
 		}
-		f := facts{File: File{Path: e.Path, Ecosystem: eco}, imports: extractImports(e.Path, body)}
+		f := facts{File: File{Path: e.Path, Ecosystem: eco}, imports: extractImports(e.Path, body), links: extractLinks(e.Path, body)}
 		f.EntryPoint, f.Sink = signals(f.Ecosystem, e.Path, body)
+		f.Auth = anyMatch(AuthPatterns[f.Ecosystem], e.Path, body)
 		symbols[e.Path] = declarations(e.Path, body)
 		if path.Base(e.Path) == "go.mod" {
 			goMods[dir(e.Path)] = body
@@ -239,17 +265,15 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		kept[i].Imports = ix.resolve(kept[i].Path, kept[i].imports)
 		byPath[kept[i].Path] = &kept[i]
 	}
+	link(kept, byPath, ix)
 
 	place := func(f *facts) {
 		plan.at[f.Path] = len(plan.Files)
 		plan.Files = append(plan.Files, f.File)
 	}
 	placed := func(p string) bool { _, ok := plan.at[p]; return ok }
-	for i := range kept {
-		if !kept[i].EntryPoint {
-			continue
-		}
-		place(&kept[i])
+	placeWithLinks := func(f *facts, limit int) {
+		place(f)
 		// Breadth-first through the imports, placed or not, so a file placed
 		// by an earlier entry point still leads to its imports. Another entry
 		// point is neither placed nor walked: it keeps its own slot and walk,
@@ -257,9 +281,9 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		// bound on them and strand their services. The walk is bounded too: a
 		// hub imported everywhere must not make each entry point visit the
 		// whole repository.
-		seen := map[string]bool{kept[i].Path: true}
-		queue := slices.Clone(kept[i].Imports)
-		for n := 0; len(queue) > 0 && n < MaxImportsPerEntry && len(seen) <= maxVisits; {
+		seen := map[string]bool{f.Path: true}
+		queue := slices.Clone(f.ranked)
+		for n := 0; len(queue) > 0 && n < limit && len(seen) <= maxVisits; {
 			p := queue[0]
 			queue = queue[1:]
 			if seen[p] || byPath[p].EntryPoint {
@@ -270,12 +294,26 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 				place(byPath[p])
 				n++
 			}
-			queue = append(queue, byPath[p].Imports...)
+			queue = append(queue, byPath[p].ranked...)
 		}
 	}
-	for _, sinks := range []bool{true, false} {
+	// Every entry point rests on who may do what, so the files that decide it
+	// are not left to the tail the chunk limit cuts.
+	first := 0
+	for i := range kept {
+		if f := &kept[i]; f.Auth && !f.EntryPoint && !placed(f.Path) && first < maxAuthFirst {
+			placeWithLinks(f, maxLinksPerAuth)
+			first++
+		}
+	}
+	for i := range kept {
+		if kept[i].EntryPoint {
+			placeWithLinks(&kept[i], MaxImportsPerEntry)
+		}
+	}
+	for _, signal := range []bool{true, false} {
 		for i := range kept {
-			if !placed(kept[i].Path) && (!sinks || kept[i].Sink) {
+			if !placed(kept[i].Path) && (!signal || kept[i].Sink || kept[i].Auth) {
 				place(&kept[i])
 			}
 		}

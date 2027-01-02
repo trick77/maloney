@@ -209,6 +209,8 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 	s.findings(cut, team, "PAY", "fraud-rules", store.FindingNotCritical, 2)
 	s.tooLarge(team, "DATA", "warehouse-monorepo", dayStart(2).Add(5*time.Minute))
 	web := s.running(team, "PAY", "checkout-web", "e7d6c5b4a3928170", 214, 61, 9, dayStart(0), now.Add(-12*time.Minute))
+	_, err = d.DB.ExecContext(t.Context(), `UPDATE scans SET files_client_unread = 1342 WHERE id = ?`, web)
+	s.must(err)
 	s.findings(web, team, "PAY", "checkout-web", store.FindingUnjudged, 3)
 	s.findings(web, team, "PAY", "checkout-web", store.FindingCritical, 1)
 	// Judge calls: the days' budgets are spent already.

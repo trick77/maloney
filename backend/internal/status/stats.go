@@ -183,6 +183,8 @@ type repoFilesView struct {
 	Read, Unchanged string
 	Left            cell
 	Of              string
+	// Client are the client files no scan reads.
+	Client string
 }
 
 // --- findings -----------------------------------------------------------------
@@ -662,7 +664,8 @@ func operationsOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (o
 
 func repoFilesRow(f store.FileCoverage) repoFilesView {
 	v := repoFilesView{Project: f.Project, Repo: f.Repo, Read: thousands(f.Read), Unchanged: thousands(f.Unchanged),
-		Left: cell{Text: dash, Title: "not known until the next scan"}}
+		Client: thousands(f.ClientUnread),
+		Left:   cell{Text: dash, Title: "not known until the next scan"}}
 	if f.Left != nil {
 		v.Left, v.Of = cell{Text: thousands(*f.Left)}, " of "+thousands(f.Total)
 	}

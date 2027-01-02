@@ -194,6 +194,9 @@ func TestReading(t *testing.T) {
 	if got := sumOf([]reading{{Done: 5, Total: 5}, {}}); got != "5 of 5 known files" {
 		t.Errorf("a project with an unscanned repository = %q", got)
 	}
+	if got := sumOf([]reading{{Done: 5, Total: 5, Client: 1}, {Done: 2, Total: 2, Client: 1}}); got != "All 7 files, 2 client files left out" {
+		t.Errorf("a project with client files left out = %q", got)
+	}
 }
 
 func TestCoverLede(t *testing.T) {

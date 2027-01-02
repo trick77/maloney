@@ -235,6 +235,8 @@ func scansOf(ctx context.Context, d Deps, t *config.Team, now time.Time) (scansV
 // large to clone.
 type reading struct {
 	Done, Total int
+	// Client are the client files no scan reads, in neither of the two.
+	Client int
 	// Empty: scanned to the end without a file to read.
 	Empty, Running bool
 }
@@ -245,7 +247,7 @@ func readingOf(r teamRepo) reading {
 	}
 	s := r.Status.LastScan
 	total := s.FilesUnchanged + s.FilesTotal
-	return reading{Done: s.FilesUnchanged + s.FilesScanned + s.FilesSkipped, Total: total,
+	return reading{Done: s.FilesUnchanged + s.FilesScanned + s.FilesSkipped, Total: total, Client: s.FilesClientUnread,
 		Empty: total == 0 && s.Status == store.ScanCompleted, Running: s.Status == store.ScanRunning}
 }
 
@@ -271,8 +273,16 @@ func (r reading) bar() coverCell {
 	return c
 }
 
-// files is the reading as the figure beside its bar.
+// files is the reading as the text beside its bar, with the client files left
+// out of it: "All" is all a scan means to read.
 func (r reading) files() string {
+	if r.Client == 0 {
+		return r.figure()
+	}
+	return fmt.Sprintf("%s, %s client %s left out", r.figure(), thousands(r.Client), plural(r.Client, "file", "files"))
+}
+
+func (r reading) figure() string {
 	switch {
 	case r.Empty:
 		return "No file to read"
@@ -426,7 +436,7 @@ func groups(repos []teamRepo, t *config.Team, w wording, live bool, now time.Tim
 func sumOf(reads []reading) string {
 	var sum reading
 	for _, r := range reads {
-		sum.Done, sum.Total = sum.Done+r.Done, sum.Total+r.Total
+		sum.Done, sum.Total, sum.Client = sum.Done+r.Done, sum.Total+r.Total, sum.Client+r.Client
 	}
 	full, _, _ := tally(reads)
 	if sum.full() && full < len(reads) {

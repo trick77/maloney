@@ -228,7 +228,7 @@ Checks:
 
 Go types:
 
-- `store.Mute` (internal/store): Mute is a finding marked a false positive in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash. PRID is the forge's PR id, CommentID the reply that muted it.
+- `store.Mute` (internal/store): Mute is a finding marked a false positive or an accepted risk (Kind) in its report PR. It matches a later finding in the same repo and file sharing at least one evidence line hash. PRID is the forge's PR id, CommentID the reply that muted it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -244,6 +244,7 @@ Go types:
 | `muted_by` | TEXT | no |  |  |
 | `created_at` | TEXT | no | `strftime('%Y-%m-%dT%H:%M:%SZ', 'now')` |  |
 | `reason` | TEXT | yes |  |  |
+| `kind` | TEXT | no | `'false_positive'` |  |
 
 Indexes:
 
@@ -253,6 +254,7 @@ Indexes:
 Checks:
 
 - `CHECK (json_type(evidence_hashes) = 'array')`
+- `CHECK (kind IN ('false_positive', 'accepted_risk'))`
 
 ## notices
 
@@ -560,6 +562,7 @@ erDiagram
         TEXT muted_by
         TEXT created_at
         TEXT reason
+        TEXT kind
     }
     notices {
         TEXT team_slug PK

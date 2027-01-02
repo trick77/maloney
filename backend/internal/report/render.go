@@ -11,13 +11,16 @@ import (
 	"github.com/trick77/maloney/internal/store"
 )
 
-// The reply that mutes a finding: one fixed phrase per team language, as the
-// finding's comment and the PR description spell it. MuteReply accepts
-// either, whatever the team's language: a reviewer may answer in the other
-// one.
+// The replies that mute a finding, as a false positive or as an accepted
+// risk: one fixed phrase each per team language, as the finding's comment and
+// the PR description spell it. MuteReply accepts either language, whatever
+// the team's: a reviewer may answer in the other one. "accepted" alone is no
+// phrase: "accepted: we fix it tomorrow" accepts the finding, not the risk.
 const (
-	MutePhraseDE = "Fehlalarm"
-	MutePhraseEN = "false positive"
+	MutePhraseDE   = "Fehlalarm"
+	MutePhraseEN   = "false positive"
+	AcceptPhraseDE = "Risiko akzeptiert"
+	AcceptPhraseEN = "risk accepted"
 )
 
 // MutePhrase is the phrase the comments of a team in lang ask for.
@@ -28,34 +31,54 @@ func MutePhrase(lang config.Lang) string {
 	return MutePhraseDE
 }
 
+// AcceptPhrase is the phrase a team in lang accepts a finding's risk with.
+func AcceptPhrase(lang config.Lang) string {
+	if lang == config.EN {
+		return AcceptPhraseEN
+	}
+	return AcceptPhraseDE
+}
+
 // maxMuteReason is the characters of a mute's reason that are kept.
 const maxMuteReason = 500
 
-// MuteReply reports whether a reply's text mutes the finding, and the reason
-// it gives. A mute is either language's phrase alone, ignoring case,
-// surrounding whitespace and one trailing period, or the phrase, a colon and
-// the reason, which is the rest of the reply: cleaned (scan.Clean), trimmed,
-// cut at maxMuteReason. Nothing fuzzier: a reply that discusses whether the
-// finding is a false positive must not mute it, and a colon with nothing
-// after it is a reply not finished.
-func MuteReply(text string) (reason string, mute bool) {
+// MuteReply reports whether a reply's text mutes the finding, as what
+// (store.MuteFalsePositive, store.MuteAcceptedRisk) and the reason it gives.
+// A mute is either language's phrase, ignoring case and surrounding
+// whitespace, a colon and the reason, which is the rest of the reply: cleaned
+// (scan.Clean), trimmed, cut at maxMuteReason. The false positive phrase also
+// mutes alone, with or without one trailing period; an accepted risk needs its
+// reason. Nothing fuzzier: a reply that discusses whether the finding is a
+// false positive must not mute it, and a colon with nothing after it is a
+// reply not finished.
+func MuteReply(text string) (kind, reason string, mute bool) {
 	t := strings.TrimSpace(text)
-	if isMutePhrase(strings.TrimSpace(strings.TrimSuffix(t, "."))) {
-		return "", true
+	if muteKind(strings.TrimSpace(strings.TrimSuffix(t, "."))) == store.MuteFalsePositive {
+		return store.MuteFalsePositive, "", true
 	}
 	phrase, rest, _ := strings.Cut(t, ":")
-	if !isMutePhrase(phrase) {
-		return "", false
+	if kind = muteKind(phrase); kind == "" {
+		return "", "", false
 	}
 	reason = strings.TrimSpace(scan.Clean(rest))
 	if r := []rune(reason); len(r) > maxMuteReason {
 		reason = strings.TrimSpace(string(r[:maxMuteReason]))
 	}
-	return reason, reason != ""
+	if reason == "" {
+		return "", "", false
+	}
+	return kind, reason, true
 }
 
-func isMutePhrase(s string) bool {
-	return strings.EqualFold(s, MutePhraseDE) || strings.EqualFold(s, MutePhraseEN)
+// muteKind is the kind of mute the phrase s gives, "" for none.
+func muteKind(s string) string {
+	switch {
+	case strings.EqualFold(s, MutePhraseDE), strings.EqualFold(s, MutePhraseEN):
+		return store.MuteFalsePositive
+	case strings.EqualFold(s, AcceptPhraseDE), strings.EqualFold(s, AcceptPhraseEN):
+		return store.MuteAcceptedRisk
+	}
+	return ""
 }
 
 // RotateSecretEN is what a hardcoded secret asks for instead of a patch, in
@@ -92,7 +115,8 @@ func textsOf(lang config.Lang) texts {
 			proof:    "The judge confirmed the finding with these lines:",
 			masked:   "Lines that may hold a secret are masked.",
 			mute: "False positive? Reply to this comment with exactly `%s` to mute the finding. " +
-				"A reason may follow after a colon.",
+				"A reason may follow after a colon. Real, but you accept the risk? Reply with `%s: <reason>`, " +
+				"the reason is required.",
 			fixLine:  "Suggested change, replaces line %d at commit %s:",
 			fixLines: "Suggested change, replaces lines %d–%d at commit %s:",
 			fixHint:  "How to fix",
@@ -106,7 +130,8 @@ func textsOf(lang config.Lang) texts {
 			cut: "The scan covered only part of the repository: it reached the chunk limit after %d of %d " +
 				"files, the next scan goes on with the rest.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
-				"and not reported again. A reason may follow after a colon.\n\n" +
+				"and not reported again. A reason may follow after a colon. Real, but you accept the risk? " +
+				"Reply with `%s: <reason>`, the reason is required; the finding is muted the same way.\n\n" +
 				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
 				"it has no other effect on the code, and declining mutes nothing. Decline it once the " +
 				"findings are handled.",
@@ -128,7 +153,8 @@ func textsOf(lang config.Lang) texts {
 		proof:    "Der Judge hat den Befund anhand dieser Zeilen bestätigt:",
 		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
 		mute: "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet. " +
-			"Nach einem Doppelpunkt kann eine Begründung folgen.",
+			"Nach einem Doppelpunkt kann eine Begründung folgen. Echter Befund, aber das Risiko ist akzeptiert? " +
+			"Mit `%s: <Begründung>` antworten, die Begründung ist Pflicht.",
 		fixLine:  "Vorgeschlagene Änderung, ersetzt Zeile %d im Commit %s:",
 		fixLines: "Vorgeschlagene Änderung, ersetzt Zeilen %d–%d im Commit %s:",
 		fixHint:  "Hinweis zur Behebung",
@@ -143,7 +169,9 @@ func textsOf(lang config.Lang) texts {
 		cut: "Der Scan hat nur einen Teil des Repositorys abgedeckt: Er hat das Chunk-Limit nach %d von %d " +
 			"Dateien erreicht, der nächste Scan macht mit dem Rest weiter.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
-			"stummgeschaltet und nicht mehr gemeldet. Nach einem Doppelpunkt kann eine Begründung folgen.\n\n" +
+			"stummgeschaltet und nicht mehr gemeldet. Nach einem Doppelpunkt kann eine Begründung folgen. " +
+			"Echter Befund, aber das Risiko ist akzeptiert? Mit `%s: <Begründung>` antworten, die Begründung " +
+			"ist Pflicht; der Befund wird genauso stummgeschaltet.\n\n" +
 			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
 			"oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. " +
 			"Den Pull Request ablehnen, sobald die Befunde erledigt sind.",
@@ -210,7 +238,7 @@ func prDescription(lang config.Lang, f prFacts) string {
 	if f.Cut {
 		parts = append(parts, fmt.Sprintf(tx.cut, f.FilesReached, f.FilesTotal))
 	}
-	parts = append(parts, fmt.Sprintf(tx.rest, MutePhrase(lang), f.Marker))
+	parts = append(parts, fmt.Sprintf(tx.rest, MutePhrase(lang), AcceptPhrase(lang), f.Marker))
 	return strings.Join(parts, "\n\n")
 }
 
@@ -296,7 +324,7 @@ func renderComment(lang config.Lang, f store.Finding, link, commit string, withF
 	case fix.Kind == store.FixHintOnly:
 		b.WriteString(tx.fixHint + ": " + prose(fix.Hint) + "\n\n" + tx.fixNote + "\n\n")
 	}
-	b.WriteString(fmt.Sprintf(tx.mute, MutePhrase(lang)) + "\n")
+	b.WriteString(fmt.Sprintf(tx.mute, MutePhrase(lang), AcceptPhrase(lang)) + "\n")
 	return b.String()
 }
 

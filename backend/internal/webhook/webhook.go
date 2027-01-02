@@ -69,9 +69,9 @@ type Deps struct {
 	// Forge is the client on team's bot account. Asked on every delivery, so
 	// it should keep its clients.
 	Forge func(team *config.Team) (Forge, error)
-	// MuteReply tells a mute reply and the reason it gives, "" for none; nil
-	// is report.MuteReply.
-	MuteReply func(text string) (reason string, mute bool)
+	// MuteReply tells a mute reply, its kind (store.MuteFalsePositive, …) and
+	// the reason it gives, "" for none; nil is report.MuteReply.
+	MuteReply func(text string) (kind, reason string, mute bool)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// PostTimeout bounds the confirmation reply; 0 is DefaultPostTimeout.
@@ -250,13 +250,13 @@ func (d Deps) prClosed(w http.ResponseWriter, r *http.Request, ev event) {
 	httpx.WriteJSON(w, http.StatusOK, result{Status: "ok", Reason: "pull request " + state})
 }
 
-// commentAdded mutes a finding when the comment is a reply with the mute
+// commentAdded mutes a finding when the comment is a reply with a mute
 // phrase directly under the finding's comment, keeping the reason the reply
-// gives, then confirms once per thread. The bot's own comments are skipped first, so its confirmation
-// never triggers anything.
+// gives, then confirms once per thread. The bot's own comments are skipped
+// first, so its confirmation never triggers anything.
 func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	ctx := r.Context()
-	reason, mute := d.MuteReply(ev.Text)
+	kind, reason, mute := d.MuteReply(ev.Text)
 	switch {
 	case isBot(ev.Event, ev.team.Forge.Username):
 		httpx.WriteJSON(w, http.StatusOK, ignored("own comment"))
@@ -283,9 +283,16 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 		httpx.WriteJSON(w, http.StatusOK, ignored("not a reply to a finding"))
 		return
 	}
-	// No secret goes into the DB: the mute stands, its reason is dropped. The
-	// whole reply is asked too, the reason may be cut in the middle of one.
+	// No secret goes into the DB: a false positive's mute stands, its reason is
+	// dropped; an accepted risk is none without one. The whole reply is asked
+	// too, the reason may be cut in the middle of one.
 	if scan.SecretLike(reason) || scan.SecretLike(scan.Clean(ev.Text)) {
+		if kind == store.MuteAcceptedRisk {
+			d.Log.WarnContext(ctx, "mute_refused", "project", ev.Project, "repo", ev.Repo, "pr", ev.PRID,
+				"comment", ev.CommentID, "kind", kind, "reason", "the reply may hold a secret")
+			httpx.WriteJSON(w, http.StatusOK, ignored("the reason may hold a secret"))
+			return
+		}
 		reason = ""
 	}
 	mutedBy := ev.AuthorSlug
@@ -297,14 +304,14 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 	for i, f := range fs {
 		ids[i] = f.ID
 	}
-	created, err := store.InsertMutes(ctx, d.DB, ids, ev.PRID, ev.CommentID, mutedBy, reason, now)
+	created, err := store.InsertMutes(ctx, d.DB, ids, ev.PRID, ev.CommentID, mutedBy, kind, reason, now)
 	if err != nil {
 		httpx.ServerError(w, r, fmt.Errorf("webhook: mute findings of comment %d: %w", ev.ParentID, err), "Internal Server Error")
 		return
 	}
 	for _, id := range created {
 		d.Log.InfoContext(ctx, "finding_muted", "project", ev.Project, "repo", ev.Repo, "pr", ev.PRID,
-			"finding", id, "comment", ev.CommentID)
+			"finding", id, "comment", ev.CommentID, "kind", kind)
 	}
 
 	// One confirmation per thread, keyed on the finding's comment. Gated on
@@ -319,7 +326,20 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 		httpx.WriteJSON(w, http.StatusOK, result{Status: "ok", Reason: "muted"})
 		return
 	}
-	if err := d.confirm(ctx, ev); err != nil {
+	// Nothing new muted, but never confirmed: the first reply's mute stands,
+	// which may be of the other kind.
+	if len(created) == 0 {
+		ms, err := store.FileMutes(ctx, d.DB, fs[0].TeamSlug, fs[0].Project, fs[0].Repo, fs[0].File)
+		if err != nil {
+			d.Log.WarnContext(ctx, "mute_lookup_failed", "finding", fs[0].ID, logging.Err(err))
+		}
+		for _, m := range ms {
+			if m.FindingID == fs[0].ID {
+				kind = m.Kind
+			}
+		}
+	}
+	if err := d.confirm(ctx, ev, kind); err != nil {
 		// The mute stands and the claim is back: a delivery of the same
 		// event again (the forge's retry, or a resend from its webhook
 		// history) posts the confirmation then. The non-2xx marks the
@@ -336,10 +356,10 @@ func (d Deps) commentAdded(w http.ResponseWriter, r *http.Request, ev event) {
 // thread's claim back when the post fails, so the next delivery retries.
 // Detached from the request: a client gone mid-post must not leave the claim
 // behind. A thread resolved since keeps its claim: it never takes a reply.
-func (d Deps) confirm(ctx context.Context, ev event) error {
+func (d Deps) confirm(ctx context.Context, ev event, kind string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.PostTimeout)
 	defer cancel()
-	_, err := ev.client.ReplyToComment(ctx, ev.Project, ev.Repo, ev.PRID, int(ev.CommentID), confirmation(ev.team.Language))
+	_, err := ev.client.ReplyToComment(ctx, ev.Project, ev.Repo, ev.PRID, int(ev.CommentID), confirmation(ev.team.Language, kind))
 	switch {
 	case err == nil:
 		return nil

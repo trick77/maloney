@@ -299,7 +299,7 @@ func TestReportAndMute(t *testing.T) {
 		}
 	}
 
-	m, created, err := InsertMute(ctx, sqlDB, crit[0], 17, 601, "alice", "the proxy checks it", t0.Add(2*time.Minute))
+	m, created, err := InsertMute(ctx, sqlDB, crit[0], 17, 601, "alice", MuteFalsePositive, "the proxy checks it", t0.Add(2*time.Minute))
 	if err != nil || !created {
 		t.Fatalf("mute = %+v, %v, %v", m, created, err)
 	}
@@ -307,12 +307,18 @@ func TestReportAndMute(t *testing.T) {
 		!slices.Equal(m.EvidenceHashes, f.EvidenceHashes) || !m.CreatedAt.Equal(t0.Add(2*time.Minute)) {
 		t.Errorf("mute row = %+v", m)
 	}
-	// A redelivery: the first mute, not created, not a second row.
-	again, created, err := InsertMute(ctx, sqlDB, crit[0], 17, 602, "bob", "another", t0.Add(3*time.Minute))
-	if err != nil || created || again.ID != m.ID || again.MutedBy != "alice" {
-		t.Errorf("redelivered mute = %+v, %v, %v", again, created, err)
+	// A redelivery, or a later reply of the other kind: the first mute, not
+	// created, not a second row.
+	for _, kind := range []string{MuteFalsePositive, MuteAcceptedRisk} {
+		again, created, err := InsertMute(ctx, sqlDB, crit[0], 17, 602, "bob", kind, "another", t0.Add(3*time.Minute))
+		if err != nil || created || again.ID != m.ID || again.MutedBy != "alice" || again.Kind != MuteFalsePositive {
+			t.Errorf("redelivered mute = %+v, %v, %v", again, created, err)
+		}
 	}
-	if _, _, err := InsertMute(ctx, sqlDB, 999, 17, 603, "x", "", t0); !errors.Is(err, ErrNotFound) {
+	if _, _, err := InsertMute(ctx, sqlDB, crit[1], 17, 604, "x", MuteAcceptedRisk, "", t0); err == nil {
+		t.Error("an accepted risk without a reason stored")
+	}
+	if _, _, err := InsertMute(ctx, sqlDB, 999, 17, 603, "x", MuteFalsePositive, "", t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("mute of a missing finding: %v", err)
 	}
 	ms, err := RepoMutes(ctx, db, "a", "P", "r")
@@ -359,14 +365,14 @@ func TestInsertMutesCoversEveryFindingOfAComment(t *testing.T) {
 		t.Fatalf("by comment = %v, %v; want %v", findingIDs(fs), err, crit)
 	}
 
-	if _, err := InsertMutes(ctx, db, append(slices.Clone(crit), 999), 17, 601, "alice", "", t0); !errors.Is(err, ErrNotFound) {
+	if _, err := InsertMutes(ctx, db, append(slices.Clone(crit), 999), 17, 601, "alice", MuteFalsePositive, "", t0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing finding: %v", err)
 	}
 	if ms, _ := RepoMutes(ctx, db, "a", "P", "r"); len(ms) != 0 {
 		t.Fatalf("a failed InsertMutes wrote %+v", ms)
 	}
 
-	created, err := InsertMutes(ctx, db, crit, 17, 601, "alice", "", t0)
+	created, err := InsertMutes(ctx, db, crit, 17, 601, "alice", MuteFalsePositive, "", t0)
 	if err != nil || !slices.Equal(created, crit) {
 		t.Fatalf("created = %v, %v; want %v", created, err, crit)
 	}
@@ -380,7 +386,7 @@ func TestInsertMutesCoversEveryFindingOfAComment(t *testing.T) {
 			t.Errorf("finding %d = %s, mute %+v", f.ID, f.Status, ms[i])
 		}
 	}
-	if again, err := InsertMutes(ctx, db, crit, 17, 602, "bob", "", t0); err != nil || len(again) != 0 {
+	if again, err := InsertMutes(ctx, db, crit, 17, 602, "bob", MuteFalsePositive, "", t0); err != nil || len(again) != 0 {
 		t.Errorf("redelivery created %v, %v", again, err)
 	}
 }
@@ -471,7 +477,7 @@ func TestUnreportedCriticalAcrossScans(t *testing.T) {
 	if err := SetPRState(ctx, db, pr1, PRDeclined, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := InsertMute(ctx, db, crit[1], 17, 1, "x", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, crit[1], 17, 1, "x", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	notCritical, err := ScanFindings(ctx, db, first, FindingNotCritical)
@@ -657,7 +663,7 @@ func TestUnreportedCriticalOfTheRepo(t *testing.T) {
 	// Posted for the repeat, muted there: the judged row keeps its verdict
 	// and is not posted in its place, nor is a later critical finding of its
 	// own that quotes a muted line.
-	if _, _, err := InsertMute(ctx, db, newest, 17, 1, "alice", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, newest, 17, 1, "alice", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	check("the first muted", back)

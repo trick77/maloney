@@ -21,4 +21,4 @@ Der Judge hat den Befund anhand dieser Zeilen bestätigt:
 return repo.find(request.getParameter("id"));
 ```
 
-Fehlalarm? Auf diesen Kommentar mit genau `Fehlalarm` antworten, dann wird der Befund stummgeschaltet. Nach einem Doppelpunkt kann eine Begründung folgen.
+Fehlalarm? Auf diesen Kommentar mit genau `Fehlalarm` antworten, dann wird der Befund stummgeschaltet. Nach einem Doppelpunkt kann eine Begründung folgen. Echter Befund, aber das Risiko ist akzeptiert? Mit `Risiko akzeptiert: <Begründung>` antworten, die Begründung ist Pflicht.

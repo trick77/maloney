@@ -98,7 +98,7 @@ func TestListFindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := InsertMute(ctx, db, mutedAgain, 18, 7, "alice", "checked by the proxy", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, mutedAgain, 18, 7, "alice", MuteFalsePositive, "checked by the proxy", t0); err != nil {
 		t.Fatal(err)
 	}
 	next := newScan("a", "r", "c4")
@@ -204,7 +204,7 @@ func TestListFindings(t *testing.T) {
 func TestListFindingsMutedRow(t *testing.T) {
 	db := openTestDB(t)
 	_, ids := judged(t, db, "c1", t0, map[string]string{"x": FindingCritical})
-	if _, _, err := InsertMute(t.Context(), db, ids["x"], 17, 7, "alice", "", t0); err != nil {
+	if _, _, err := InsertMute(t.Context(), db, ids["x"], 17, 7, "alice", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ListFindings(t.Context(), db, FindingFilter{Team: "a", Verdicts: []string{FindingCritical}})
@@ -229,7 +229,7 @@ func TestOpenCritical(t *testing.T) {
 	_, ids := judged(t, db, "c1", t0, map[string]string{"one": FindingCritical, "two": FindingCritical, "unposted": FindingCritical,
 		"fixed": FindingCritical, "muted": FindingCritical, "minor": FindingNotCritical})
 	exec(t, db, `UPDATE findings SET resolved_at = ? WHERE id = ?`, formatTime(t0), ids["fixed"])
-	if _, _, err := InsertMute(ctx, db, ids["muted"], 17, 7, "alice", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, ids["muted"], 17, 7, "alice", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	again := repeatIn(t, db, "c2", ids["two"], 21, "two")
@@ -309,7 +309,7 @@ func TestLifecycleStats(t *testing.T) {
 	add("a", FindingCritical, early.Add(-day), &early)
 	for _, resolved := range []*time.Time{nil, &since} {
 		id := add("a", FindingCritical, since.Add(-day), resolved)
-		if _, _, err := InsertMute(ctx, db, id, 17, id, "x", "", t0); err != nil {
+		if _, _, err := InsertMute(ctx, db, id, 17, id, "x", MuteFalsePositive, "", t0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -424,7 +424,7 @@ func TestScanResolvesFindings(t *testing.T) {
 	ctx := t.Context()
 	_, ids := judged(t, db, "c1", t0, map[string]string{"crit": FindingCritical, "minor": FindingNotCritical,
 		"open": FindingCritical, "none": FindingJudgedDropped, "muted": FindingCritical, "new": FindingUnjudged})
-	if _, _, err := InsertMute(ctx, db, ids["muted"], 1, 1, "alice", "", t0); err != nil {
+	if _, _, err := InsertMute(ctx, db, ids["muted"], 1, 1, "alice", MuteFalsePositive, "", t0); err != nil {
 		t.Fatal(err)
 	}
 	open, err := OpenFindings(ctx, db, "a", "P", "r")

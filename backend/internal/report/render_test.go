@@ -405,15 +405,29 @@ func TestMuteReply(t *testing.T) {
 	no := []string{"", "false", "false  positive", "false positive!", "false positive..", "is this a false positive?",
 		"**false positive**", "`false positive`", "Fehlalarm, sorry", "false-positive", "kein Fehlalarm",
 		"Fehlalarm:", "false positive: \n", "Fehlalarm:\u202e", ":", ": reason", "not a false positive: see line 3",
-		"Is it a false positive: yes or no?", "Frage: Fehlalarm", "Fehlalarm? Grund: Proxy"}
+		"Is it a false positive: yes or no?", "Frage: Fehlalarm", "Fehlalarm? Grund: Proxy",
+		// An accepted risk needs its reason, and only the risk can be accepted.
+		"Risiko akzeptiert", "risk accepted.", "Risiko akzeptiert:", "risk accepted: \n", "Risiko akzeptiert:\u202e",
+		"Akzeptiert: fixen wir morgen", "accepted: we fix it tomorrow", "Risiko nicht akzeptiert: zu hoch",
+		"Is the risk accepted: yes or no?"}
 	for _, s := range yes {
-		if reason, ok := MuteReply(s); !ok || reason != "" {
-			t.Errorf("MuteReply(%q) = %q, %v; want a mute without a reason", s, reason, ok)
+		if kind, reason, ok := MuteReply(s); !ok || kind != store.MuteFalsePositive || reason != "" {
+			t.Errorf("MuteReply(%q) = %q, %q, %v; want a false positive without a reason", s, kind, reason, ok)
 		}
 	}
 	for _, s := range no {
-		if reason, ok := MuteReply(s); ok || reason != "" {
-			t.Errorf("MuteReply(%q) = %q, %v; want no mute", s, reason, ok)
+		if kind, reason, ok := MuteReply(s); ok || kind != "" || reason != "" {
+			t.Errorf("MuteReply(%q) = %q, %q, %v; want no mute", s, kind, reason, ok)
+		}
+	}
+	for s, want := range map[string]string{
+		"Risiko akzeptiert: kurze URL":                    "kurze URL",
+		" RISK ACCEPTED:the URL must stay short. ":        "the URL must stay short.",
+		"risk accepted: " + strings.Repeat("ü", 501):      strings.Repeat("ü", 500),
+		"risiko akzeptiert:\r\nerste Zeile\r\nz\u202ewei": "erste Zeile\nzwei",
+	} {
+		if kind, reason, ok := MuteReply(s); !ok || kind != store.MuteAcceptedRisk || reason != want {
+			t.Errorf("MuteReply(%q) = %q, %q, %v; want an accepted risk, %q", s, kind, reason, ok, want)
 		}
 	}
 	for s, want := range map[string]string{
@@ -425,11 +439,36 @@ func TestMuteReply(t *testing.T) {
 		"Fehlalarm: " + strings.Repeat("ü", 501):   strings.Repeat("ü", 500),
 		"Fehlalarm: " + strings.Repeat("a b", 200): strings.TrimSpace(strings.Repeat("a b", 200)[:500]),
 	} {
-		if reason, ok := MuteReply(s); !ok || reason != want {
-			t.Errorf("MuteReply(%q) = %q, %v; want %q", s, reason, ok, want)
+		if kind, reason, ok := MuteReply(s); !ok || kind != store.MuteFalsePositive || reason != want {
+			t.Errorf("MuteReply(%q) = %q, %q, %v; want %q", s, kind, reason, ok, want)
 		}
 	}
 	if MutePhrase(config.DE) != MutePhraseDE || MutePhrase(config.EN) != MutePhraseEN || MutePhrase("") != MutePhraseDE {
 		t.Error("MutePhrase by language")
+	}
+	if AcceptPhrase(config.DE) != AcceptPhraseDE || AcceptPhrase(config.EN) != AcceptPhraseEN || AcceptPhrase("") != AcceptPhraseDE {
+		t.Error("AcceptPhrase by language")
+	}
+}
+
+// Comment and description name both replies as MuteReply reads them.
+func TestTextsNameBothReplies(t *testing.T) {
+	for lang, want := range map[config.Lang][]string{
+		config.DE: {"`Fehlalarm`", "`Risiko akzeptiert: <Begründung>`", "Pflicht"},
+		config.EN: {"`false positive`", "`risk accepted: <reason>`", "required"},
+	} {
+		for name, text := range map[string]string{
+			"comment":     renderComment(lang, store.Finding{Headline: "h", File: "f.go", Line: 1, EndLine: 1}, "https://x", "abc", false),
+			"description": prDescription(lang, prFacts{Critical: 1, Commit: "abc", Marker: "marker.md"}),
+		} {
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("%s %s lacks %q:\n%s", lang, name, w, text)
+				}
+			}
+			if strings.Contains(text, "%!") {
+				t.Errorf("%s %s is misformatted:\n%s", lang, name, text)
+			}
+		}
 	}
 }

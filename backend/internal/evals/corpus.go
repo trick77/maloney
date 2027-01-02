@@ -243,14 +243,24 @@ func chunkFiles(fs []File) []chunk.File {
 // source is a chunk's files as the tree production reads from.
 type source []File
 
-// ecosystems are the named files' ecosystems, sorted. Not Plan.Ecosystems: a
-// plan leaves test files out, and a control is one.
+// ecosystems are the named files' ecosystems, sorted, as production's plan has
+// them: its package.json tells what a client file without a framework import
+// is. A plan leaves test files out, and a control is one: the file alone tells.
 func (s source) ecosystems(paths []string) []files.Ecosystem {
+	plan, err := files.Order(context.Background(), s)
+	if err != nil { // never: it reads memory only
+		plan = &files.Plan{}
+	}
 	var out []files.Ecosystem
 	for _, f := range s {
-		if slices.Contains(paths, f.Path) {
-			out = append(out, files.Detect(f.Path, []byte(f.Content)))
+		if !slices.Contains(paths, f.Path) {
+			continue
 		}
+		eco := files.Detect(f.Path, []byte(f.Content))
+		if p, ok := plan.File(f.Path); ok {
+			eco = p.Ecosystem
+		}
+		out = append(out, eco)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

@@ -25,7 +25,7 @@ type goFacts struct {
 	top     []string                        // package-level functions, types, variables, constants
 	methods map[string]map[string]signature // receiver type -> its methods in this file
 	ifaces  map[string]*goIface
-	embeds  map[string][]string        // struct -> embedded types of its package
+	embeds  map[string][]goType        // struct -> embedded types
 	idents  map[string]bool            // unqualified identifiers used
 	pkgRefs map[string]map[string]bool // import path -> names used from it
 	selects map[string]bool            // fields and methods selected on a value
@@ -33,11 +33,12 @@ type goFacts struct {
 
 type goIface struct {
 	methods map[string]signature
-	embeds  []goEmbed
+	embeds  []goType
 }
 
-// goEmbed is an embedded interface; spec is "" for one of the same package.
-type goEmbed struct{ spec, name string }
+// goType names a type; spec is the import path of its package, "" for the same
+// one.
+type goType struct{ spec, name string }
 
 var goMajor = regexp.MustCompile(`^v\d+$`)
 
@@ -45,7 +46,7 @@ var goMajor = regexp.MustCompile(`^v\d+$`)
 func parseGo(body []byte) *goFacts {
 	f, _ := parser.ParseFile(token.NewFileSet(), "", body, parser.SkipObjectResolution)
 	g := &goFacts{
-		methods: map[string]map[string]signature{}, ifaces: map[string]*goIface{}, embeds: map[string][]string{},
+		methods: map[string]map[string]signature{}, ifaces: map[string]*goIface{}, embeds: map[string][]goType{},
 		idents: map[string]bool{}, pkgRefs: map[string]map[string]bool{}, selects: map[string]bool{},
 	}
 	if f == nil {
@@ -70,9 +71,12 @@ func parseGo(body []byte) *goFacts {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
 			if d.Recv == nil {
-				g.top = append(g.top, d.Name.Name)
+				// Every file may have an init, and every command a main.
+				if d.Name.Name != "init" && d.Name.Name != "main" {
+					g.top = append(g.top, d.Name.Name)
+				}
 			} else if len(d.Recv.List) > 0 {
-				if recv := typeName(d.Recv.List[0].Type); recv != "" {
+				if recv := typeOf(d.Recv.List[0].Type, nil).name; recv != "" {
 					if g.methods[recv] == nil {
 						g.methods[recv] = map[string]signature{}
 					}
@@ -84,7 +88,9 @@ func parseGo(body []byte) *goFacts {
 				switch s := s.(type) {
 				case *ast.ValueSpec:
 					for _, n := range s.Names {
-						g.top = append(g.top, n.Name)
+						if n.Name != "_" {
+							g.top = append(g.top, n.Name)
+						}
 					}
 				case *ast.TypeSpec:
 					g.top = append(g.top, s.Name.Name)
@@ -133,11 +139,9 @@ func (g *goFacts) addType(s *ast.TypeSpec, imports map[string]string) {
 				for _, n := range m.Names {
 					i.methods[n.Name] = signatureOf(mt)
 				}
-			case *ast.Ident:
-				i.embeds = append(i.embeds, goEmbed{name: mt.Name})
-			case *ast.SelectorExpr:
-				if x, ok := mt.X.(*ast.Ident); ok && imports[x.Name] != "" {
-					i.embeds = append(i.embeds, goEmbed{spec: imports[x.Name], name: mt.Sel.Name})
+			default:
+				if e := typeOf(mt, imports); e.name != "" {
+					i.embeds = append(i.embeds, e)
 				}
 			}
 		}
@@ -145,17 +149,17 @@ func (g *goFacts) addType(s *ast.TypeSpec, imports map[string]string) {
 	case *ast.StructType:
 		for _, f := range t.Fields.List {
 			if len(f.Names) == 0 {
-				if n := typeName(f.Type); n != "" {
-					g.embeds[s.Name.Name] = append(g.embeds[s.Name.Name], n)
+				if e := typeOf(f.Type, imports); e.name != "" {
+					g.embeds[s.Name.Name] = append(g.embeds[s.Name.Name], e)
 				}
 			}
 		}
 	}
 }
 
-// typeName is the name of a type of the same package behind a pointer or type
-// arguments, "" for any other.
-func typeName(e ast.Expr) string {
+// typeOf is the named type behind a pointer or type arguments, without a name
+// for any other.
+func typeOf(e ast.Expr, imports map[string]string) goType {
 	for {
 		switch t := e.(type) {
 		case *ast.StarExpr:
@@ -167,9 +171,14 @@ func typeName(e ast.Expr) string {
 		case *ast.IndexListExpr:
 			e = t.X
 		case *ast.Ident:
-			return t.Name
+			return goType{name: t.Name}
+		case *ast.SelectorExpr:
+			if x, ok := t.X.(*ast.Ident); ok && imports[x.Name] != "" {
+				return goType{spec: imports[x.Name], name: t.Sel.Name}
+			}
+			return goType{}
 		default:
-			return ""
+			return goType{}
 		}
 	}
 }
@@ -184,10 +193,10 @@ func signatureOf(t *ast.FuncType) signature {
 	return signature{params: count(t.Params), results: count(t.Results)}
 }
 
-// goMethod is a method with the file that declares it.
+// goMethod is a method with the files that declare it.
 type goMethod struct {
-	sig  signature
-	path string
+	sig   signature
+	paths []string
 }
 
 // goPkg is a directory's Go files together.
@@ -197,7 +206,7 @@ type goPkg struct {
 	methodFiles map[string][]string // method name -> files
 	types       map[string]map[string]goMethod
 	ifaces      map[string]*goIface
-	embeds      map[string][]string
+	embeds      map[string][]goType
 }
 
 // goPackages links a Go file to the files of its package that declare what it
@@ -215,7 +224,7 @@ func (l *linker) goPackages() {
 		p := pkgs[dir(f.Path)]
 		if p == nil {
 			p = &goPkg{dir: dir(f.Path), decls: map[string][]string{}, methodFiles: map[string][]string{},
-				types: map[string]map[string]goMethod{}, ifaces: map[string]*goIface{}, embeds: map[string][]string{}}
+				types: map[string]map[string]goMethod{}, ifaces: map[string]*goIface{}, embeds: map[string][]goType{}}
 			pkgs[p.dir] = p
 		}
 		for _, n := range g.top {
@@ -226,7 +235,8 @@ func (l *linker) goPackages() {
 				p.types[recv] = map[string]goMethod{}
 			}
 			for n, sig := range ms {
-				p.types[recv][n] = goMethod{sig, f.Path}
+				// Once per build-tagged file that declares it.
+				p.types[recv][n] = goMethod{sig, append(p.types[recv][n].paths, f.Path)}
 				if !slices.Contains(p.methodFiles[n], f.Path) {
 					p.methodFiles[n] = append(p.methodFiles[n], f.Path)
 				}
@@ -242,19 +252,22 @@ func (l *linker) goPackages() {
 	if len(pkgs) == 0 {
 		return
 	}
-	impls := newGoImpls(pkgs, l.ix)
+	impls, named := newGoImpls(pkgs, l.ix), l.namedInterfaces(pkgs)
 	for i := range l.kept {
 		f := &l.kept[i]
 		g := f.links.golang
 		if g == nil {
 			continue
 		}
+		if l.ctx.Err() != nil {
+			return
+		}
 		own := pkgs[dir(f.Path)]
+		var near []string // the files declaring what f uses
 		for n := range g.idents {
-			l.add(f, own.decls[n], true)
+			near = append(near, own.decls[n]...)
 		}
 		l.addMethods(f, own)
-		l.addImplementations(f, own, impls)
 		for _, imp := range f.imports {
 			d, ok := l.ix.goDir(imp.spec)
 			p := pkgs[d]
@@ -262,11 +275,14 @@ func (l *linker) goPackages() {
 				continue
 			}
 			for n := range g.pkgRefs[imp.spec] {
-				l.add(f, p.decls[n], true)
+				near = append(near, p.decls[n]...)
 			}
 			l.addMethods(f, p)
-			l.addImplementations(f, p, impls)
 		}
+		slices.Sort(near)
+		near = slices.Compact(near)
+		l.add(f, near, true)
+		l.addImplementations(f, near, named, impls)
 	}
 }
 
@@ -279,19 +295,52 @@ func (l *linker) addMethods(f *facts, p *goPkg) {
 }
 
 // addImplementations links f to the methods behind those it calls on the
-// interfaces of p.
-func (l *linker) addImplementations(f *facts, p *goPkg, impls *goImpls) {
-	for name := range p.ifaces {
-		var at []string
-		for _, ms := range impls.of(p, name) {
-			for n := range impls.methods(p, name) {
+// interfaces that it, or a file declaring what it uses, names: a handler's
+// struct and its interface fields often stand in another file than its methods.
+func (l *linker) addImplementations(f *facts, near []string, named map[string][]typeDecl, impls *goImpls) {
+	seen := map[typeDecl]bool{}
+	for _, r := range append([]string{f.Path}, near...) {
+		for _, k := range named[r] {
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			p := impls.pkgs[k.path]
+			var at []string
+			for n := range impls.methods(p, k.name) {
 				if f.links.golang.selects[n] {
-					at = append(at, ms[n].path)
+					at = append(at, impls.files(l, p, k.name, n)...)
+				}
+			}
+			l.add(f, l.bound(at), true)
+		}
+	}
+}
+
+// namedInterfaces are, per Go file, the interfaces of the repository it names,
+// each by the directory that declares it.
+func (l *linker) namedInterfaces(pkgs map[string]*goPkg) map[string][]typeDecl {
+	out := map[string][]typeDecl{}
+	for _, f := range l.kept {
+		g := f.links.golang
+		if g == nil {
+			continue
+		}
+		note := func(p *goPkg, names map[string]bool) {
+			for n := range names {
+				if p.ifaces[n] != nil {
+					out[f.Path] = append(out[f.Path], typeDecl{p.dir, n})
 				}
 			}
 		}
-		l.add(f, l.bound(at), true)
+		note(pkgs[dir(f.Path)], g.idents)
+		for spec, names := range g.pkgRefs {
+			if d, ok := l.ix.goDir(spec); ok && pkgs[d] != nil {
+				note(pkgs[d], names)
+			}
+		}
 	}
+	return out
 }
 
 // goImpls finds the types that meet an interface, each once.
@@ -299,20 +348,29 @@ type goImpls struct {
 	pkgs map[string]*goPkg
 	ix   *index
 	// byMethod are the types having a method, embedded ones included.
-	byMethod map[string][]goType
+	byMethod map[string][]methodSet
 	found    map[typeDecl][]map[string]goMethod
 	sets     map[typeDecl]map[string]signature
+	behind   map[goCall][]string
 }
 
-type goType struct {
-	dir     string
+// methodSet is what a type of a module has.
+type methodSet struct {
+	module  string
 	methods map[string]goMethod
 }
 
+// goCall is a method called on an interface.
+type goCall struct {
+	iface  typeDecl
+	method string
+}
+
 func newGoImpls(pkgs map[string]*goPkg, ix *index) *goImpls {
-	im := &goImpls{pkgs: pkgs, ix: ix, byMethod: map[string][]goType{},
+	im := &goImpls{pkgs: pkgs, ix: ix, byMethod: map[string][]methodSet{}, behind: map[goCall][]string{},
 		found: map[typeDecl][]map[string]goMethod{}, sets: map[typeDecl]map[string]signature{}}
 	for _, p := range pkgs {
+		module := ix.goModOf(p.dir)
 		names := map[string]bool{}
 		for n := range p.types {
 			names[n] = true
@@ -321,8 +379,8 @@ func newGoImpls(pkgs map[string]*goPkg, ix *index) *goImpls {
 			names[n] = true
 		}
 		for n := range names {
-			t := goType{dir: p.dir, methods: map[string]goMethod{}}
-			p.collect(n, t.methods, map[string]bool{})
+			t := methodSet{module: module, methods: map[string]goMethod{}}
+			im.collect(p, n, t.methods, map[typeDecl]bool{})
 			for m := range t.methods {
 				im.byMethod[m] = append(im.byMethod[m], t)
 			}
@@ -331,21 +389,46 @@ func newGoImpls(pkgs map[string]*goPkg, ix *index) *goImpls {
 	return im
 }
 
-// collect adds the methods of type name to out, its own before those of the
-// types it embeds.
-func (p *goPkg) collect(name string, out map[string]goMethod, seen map[string]bool) {
-	if seen[name] {
+// maxEmbedded bounds how deep embedded types are followed.
+const maxEmbedded = 8
+
+// collect adds the methods of p's type name to out, its own before those of
+// what it embeds. Those of an embedded interface have no file: who embeds one
+// to override a method of it still meets the interface.
+func (im *goImpls) collect(p *goPkg, name string, out map[string]goMethod, seen map[typeDecl]bool) {
+	if k := (typeDecl{p.dir, name}); seen[k] || len(seen) > maxEmbedded {
 		return
+	} else {
+		seen[k] = true
 	}
-	seen[name] = true
 	for n, m := range p.types[name] {
 		if _, ok := out[n]; !ok {
 			out[n] = m
 		}
 	}
-	for _, e := range p.embeds[name] {
-		p.collect(e, out, seen)
+	for n, sig := range im.methods(p, name) {
+		if _, ok := out[n]; !ok {
+			out[n] = goMethod{sig: sig}
+		}
 	}
+	for _, e := range p.embeds[name] {
+		if q := im.pkgOf(p, e); q != nil {
+			im.collect(q, e.name, out, seen)
+		}
+	}
+}
+
+// pkgOf is the package of what a type of p embeds, nil when it is not in the
+// repository.
+func (im *goImpls) pkgOf(p *goPkg, e goType) *goPkg {
+	if e.spec == "" {
+		return p
+	}
+	d, ok := im.ix.goDir(e.spec)
+	if !ok {
+		return nil
+	}
+	return im.pkgs[d]
 }
 
 // methods is the method set of p's interface name, without those of an embedded
@@ -365,35 +448,32 @@ func (im *goImpls) methods(p *goPkg, name string) map[string]signature {
 		out[n] = sig
 	}
 	for _, e := range it.embeds {
-		q := p
-		if e.spec != "" {
-			d, ok := im.ix.goDir(e.spec)
-			if q = im.pkgs[d]; !ok || q == nil {
-				continue
+		if q := im.pkgOf(p, e); q != nil {
+			for n, sig := range im.methods(q, e.name) {
+				out[n] = sig
 			}
-		}
-		for n, sig := range im.methods(q, e.name) {
-			out[n] = sig
 		}
 	}
 	return out
 }
 
 // of are the method sets of the types that meet p's interface name: those of
-// its own module when it has any, else those of every module.
+// its own module when it has any, else those of every module. One method that
+// many types have, such as Close, tells nothing: none.
 func (im *goImpls) of(p *goPkg, name string) []map[string]goMethod {
 	k := typeDecl{p.dir, name}
 	if f, ok := im.found[k]; ok {
 		return f
 	}
 	want := im.methods(p, name)
-	var cands []goType
+	var cands []methodSet
 	first := true
 	for n := range want {
 		if c := im.byMethod[n]; first || len(c) < len(cands) {
 			cands, first = c, false
 		}
 	}
+	module := im.ix.goModOf(p.dir)
 	var near, all []map[string]goMethod
 	for _, t := range cands {
 		meets := true
@@ -407,15 +487,34 @@ func (im *goImpls) of(p *goPkg, name string) []map[string]goMethod {
 			continue
 		}
 		all = append(all, t.methods)
-		if im.ix.goModOf(t.dir) == im.ix.goModOf(p.dir) {
+		if t.module == module {
 			near = append(near, t.methods)
 		}
 	}
 	if len(near) > 0 {
 		all = near
 	}
+	if len(want) == 1 && len(all) > maxImplementations {
+		all = nil
+	}
 	im.found[k] = all
 	return all
+}
+
+// files are the files behind method n of p's interface name, bounded: asked
+// for by every file that calls it, so found once.
+func (im *goImpls) files(l *linker, p *goPkg, name, n string) []string {
+	k := goCall{typeDecl{p.dir, name}, n}
+	if at, ok := im.behind[k]; ok {
+		return at
+	}
+	var at []string
+	for _, ms := range im.of(p, name) {
+		at = append(at, ms[n].paths...)
+	}
+	at = l.bound(at)
+	im.behind[k] = at
+	return at
 }
 
 // goDir is the directory an import path names, under the go.mod whose module

@@ -155,6 +155,12 @@ var SinkPatterns = map[Ecosystem][]Pattern{
 const accessCheck = `(?i:\w*(?:authenticat|authori[sz]|(?:require|check|ensure)_?(?:auth|login)|login_?required|(?:has|check|require)_?(?:permission|role|scope)|is_?admin|can_?access|(?:is|check)_?owner)\w*` +
 	`|(?:verify|validate|parse|decode|issue|sign|create|refresh)_?\w*token(?:_?(?:claims|signature))?)`
 
+// Shared by the JavaScript ecosystems.
+var (
+	jsServerAuth  = content("server-auth-library", `['"](?:jsonwebtoken|jose|passport(?:-[\w-]+)?|openid-client|next-auth|express-jwt|express-session|iron-session|bcrypt(?:js)?|argon2|casbin|@casl/ability|@nestjs/(?:jwt|passport))['"]`)
+	jsAccessCheck = content("access-check", `\b(?:function|const|async)\s+`+accessCheck+`\s*[=(:]`)
+)
+
 // AuthPatterns are per ecosystem: where it is decided who somebody is and what
 // they may do. Tokens, OIDC, sessions, passwords, rights.
 var AuthPatterns = map[Ecosystem][]Pattern{
@@ -172,15 +178,19 @@ var AuthPatterns = map[Ecosystem][]Pattern{
 		content("access-check", `\bfunc\s+(?:\([^)]*\)\s*)?`+accessCheck+`\s*[\[(]`),
 	},
 	TSJS: {
-		content("auth-library", `['"](?:jsonwebtoken|jose|passport(?:-[\w-]+)?|openid-client|next-auth|express-jwt|express-session|bcrypt(?:js)?|argon2|casbin|@casl/ability|@nestjs/(?:jwt|passport))['"]`),
+		jsServerAuth,
 		content("guard", `\bimplements\s[^{]*\bCanActivate\b`),
-		content("access-check", `\b(?:function|const|async)\s+`+accessCheck+`\s*[=(]`),
+		jsAccessCheck,
 	},
 	Angular: {
 		content("guard", `\bCanActivate(?:Fn|Child|ChildFn)?\b|\bHttpInterceptor(?:Fn)?\b`),
 		content("auth-library", `['"](?:angular-oauth2-oidc|angular-auth-oidc-client|keycloak-(?:js|angular)|oidc-client(?:-ts)?|@azure/msal-\w+)['"]`),
+		jsAccessCheck,
 	},
+	// Next.js checks sessions on the server, in files that count as React.
 	React: {
+		jsServerAuth,
+		jsAccessCheck,
 		content("auth-library", `['"](?:react-oidc-context|keycloak-js|oidc-client(?:-ts)?|next-auth(?:/\w+)?|@auth0/[\w-]+|@azure/msal-\w+)['"]`),
 	},
 	Python: {

@@ -265,7 +265,9 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		kept[i].Imports = ix.resolve(kept[i].Path, kept[i].imports)
 		byPath[kept[i].Path] = &kept[i]
 	}
-	link(kept, byPath, ix)
+	if err := link(ctx, kept, byPath, ix); err != nil {
+		return nil, fmt.Errorf("order: %w", err)
+	}
 
 	place := func(f *facts) {
 		plan.at[f.Path] = len(plan.Files)

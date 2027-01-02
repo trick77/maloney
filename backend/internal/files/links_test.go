@@ -95,7 +95,92 @@ var linkCases = []linkCase{
 		entry: "app/routes.py",
 		sink:  "app/db/invoice.py",
 	},
+	{
+		name: "java declaration with a quote in a comment",
+		files: map[string]string{
+			"web/Web.java":    "package web;\nimport svc.Users;\n@RestController\nclass Web { Users users; }\n",
+			"svc/Users.java":  "package svc;\npublic interface Users {}\n",
+			"db/DbUsers.java": "package db;\nimport svc.Users;\nclass DbUsers // don't extend\n  implements Users {}\n",
+		},
+		entry: "web/Web.java",
+		sink:  "db/DbUsers.java",
+	},
+	{
+		name: "kotlin controller that declares the interface itself",
+		files: map[string]string{
+			"a/Web.kt": "package a\ninterface Users\n@RestController\nclass Web(val users: Users)\n",
+			"a/Sql.kt": "package a\n@Service\nclass Sql : Users {}\n",
+		},
+		entry: "a/Web.kt",
+		sink:  "a/Sql.kt",
+	},
+	{
+		name: "python base class with nested type arguments",
+		files: map[string]string{
+			"app/routes.py": "from app.ports import Repo\n\n@router.get(\"/i\")\ndef get(repo: Repo): return repo.find()\n",
+			"app/ports.py":  "class Repo(Generic[T]): pass\n",
+			"app/db.py":     "from app.ports import Repo\n\nclass Sql(Repo[dict[str, int]]): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/db.py",
+	},
+	{
+		name: "python name read off an aliased package",
+		files: map[string]string{
+			"app/routes.py":            "import app.services as svc\n\n@router.get(\"/i\")\ndef get(): return svc.find()\n",
+			"app/services/__init__.py": "from .invoice import *\n",
+			"app/services/invoice.py":  "def find(): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/services/invoice.py",
+	},
+	{
+		name: "go handler whose struct stands in another file",
+		files: map[string]string{
+			"go.mod":              "module acme.test/shop\n",
+			"web/server.go":       "package web\n\nimport \"acme.test/shop/service\"\n\ntype Handler struct{ invoices service.Invoices }\n",
+			"web/invoice.go":      "package web\n\nfunc (h *Handler) Get(w http.ResponseWriter, r *http.Request) { h.invoices.FindInvoice(r.FormValue(\"q\")) }\n",
+			"service/invoices.go": "package service\n\ntype Invoices interface{ FindInvoice(q string) error }\n",
+			"postgres/invoice.go": "package postgres\n\nfunc (d *DB) FindInvoice(q string) error { return nil }\n",
+		},
+		entry: "web/invoice.go",
+		sink:  "postgres/invoice.go",
+	},
+	{
+		name: "go implementation with a method from an embedded type of another package",
+		files: map[string]string{
+			"go.mod":        "module acme.test/shop\n",
+			"web/h.go":      goUsersHandler,
+			"db/users.go":   "package db\n\nimport \"acme.test/shop/base\"\n\ntype DB struct{ base.Store }\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+			"base/store.go": "package base\n\ntype Store struct{}\n\nfunc (s Store) Drop() error { return nil }\n",
+		},
+		entry: "web/h.go",
+		sink:  "db/users.go",
+	},
+	{
+		name: "go decorator that embeds the interface",
+		files: map[string]string{
+			"go.mod":   "module acme.test/shop\n",
+			"web/h.go": goUsersHandler,
+			"cache.go": "package shop\n\nimport \"acme.test/shop/web\"\n\ntype Cached struct{ web.Users }\n\nfunc (c Cached) Find(q string) error { return nil }\n",
+		},
+		entry: "web/h.go",
+		sink:  "cache.go",
+	},
+	{
+		name: "go implementation in the first of two build-tagged files",
+		files: map[string]string{
+			"go.mod":    "module acme.test/shop\n",
+			"web/h.go":  goUsersHandler,
+			"db/u_a.go": "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n\nfunc (d *DB) Drop() error { return nil }\n",
+			"db/u_b.go": "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+		},
+		entry: "web/h.go",
+		sink:  "db/u_a.go",
+	},
 }
+
+const goUsersHandler = "package web\n\ntype Users interface {\n\tFind(q string) error\n\tDrop() error\n}\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n"
 
 // TestNoLink: what only looks like a link is none.
 func TestNoLink(t *testing.T) {
@@ -175,6 +260,41 @@ func TestNoLink(t *testing.T) {
 				"app/services/mail.py":     "class Mailer: pass\n",
 			},
 			from: "app/routes.py", to: "app/services/mail.py",
+		},
+		{
+			name: "python logger every module has",
+			files: map[string]string{
+				"app/routes.py":            "from app.services import Invoices\n\nlogger = logging.getLogger(__name__)\n\n@router.get(\"/i\")\ndef get():\n    try:\n        return Invoices()\n    finally:\n        pass\n",
+				"app/services/__init__.py": "from .invoice import Invoices\nfrom .mail import Mailer\n",
+				"app/services/invoice.py":  "class Invoices: pass\n",
+				"app/services/mail.py":     "logger = logging.getLogger(__name__)\ntry:\n    import x\nfinally:\n    pass\n",
+			},
+			from: "app/routes.py", to: "app/services/mail.py",
+		},
+		{
+			name: "java nested type of a common name",
+			files: map[string]string{
+				"a/Web.java": "package a;\n@RestController\nclass Web { Object x = Foo.Builder(\"}\"); }\n",
+				"a/Dto.java": "package a;\nclass Dto { /* } */ static class Builder {} }\n",
+			},
+			from: "a/Web.java", to: "a/Dto.java",
+		},
+		{
+			name: "go blank identifier and init",
+			files: map[string]string{
+				"web/h.go": "package web\n\nfunc init() {}\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { _ = r }\n",
+				"web/a.go": "package web\n\nvar _ I = (*T)(nil)\n\nfunc init() {}\n",
+			},
+			from: "web/h.go", to: "web/a.go",
+		},
+		{
+			name: "go method every other type has",
+			files: map[string]string{
+				"web/h.go": "package web\n\ntype closer interface{ Close() error }\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { defer r.Body.Close() }\n",
+				"a/a.go":   "package a\n\ntype A struct{}\n\nfunc (A) Close() error { return nil }\n\ntype B struct{}\n\nfunc (B) Close() error { return nil }\n\ntype C struct{}\n\nfunc (C) Close() error { return nil }\n",
+				"b/b.go":   "package b\n\ntype A struct{}\n\nfunc (A) Close() error { return nil }\n\ntype B struct{}\n\nfunc (B) Close() error { return nil }\n",
+			},
+			from: "web/h.go", to: "a/a.go",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

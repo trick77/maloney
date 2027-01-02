@@ -5,6 +5,44 @@ import (
 	"testing"
 )
 
+// A client file is read only when a pattern matches, so each spelling of a flaw
+// the prompts ask for must.
+func TestClientFlawsAreRead(t *testing.T) {
+	for body, read := range map[string]bool{
+		"el.innerHTML += location.hash;":                            true,
+		"el['innerHTML'] = v;":                                      true,
+		"$('#a').html(v);":                                          true,
+		"@HostBinding('innerHTML') v = '';":                         true,
+		"a.href = user.website;":                                    true,
+		"private readonly apiKey: string = 'q8Zt41LmPx02';":         true, // ship:allow-secret: fake credential shape
+		"const password = 'Pa$$w0rd2027';":                          true, // ship:allow-secret: fake credential shape
+		"const mailToken = 'q8Zt41LmPx02';":                         true, // ship:allow-secret: fake credential shape
+		"const c = { pwd: 'hunter2222' };":                          true, // ship:allow-secret: fake credential shape
+		"h.set('Authorization', 'Bearer 3f9c0d77aa21be44c1');":      true, // ship:allow-secret: fake credential shape
+		"h.set('Authorization', 'Bearer ' + token);":                false,
+		"const u = `/reset?token=${token}`;":                        false,
+		"const n = Math.random(); api.get('/users');":               false,
+		"export interface Login { user: string; password: string }": false,
+	} {
+		plan, err := Order(t.Context(), &fakeSource{files: map[string]string{
+			"package.json": `{"dependencies":{"react":"19"}}`, "src/a.ts": body + "\n"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f, _ := plan.File("src/a.ts"); !f.Client || f.Quiet == read {
+			t.Errorf("%s: client %v, quiet %v; want it read: %v", body, f.Client, f.Quiet, read)
+		}
+	}
+	plan, err := Order(t.Context(), &fakeSource{files: map[string]string{
+		"package.json": `{"dependencies":{"@angular/core":"20"}}`, "src/a.component.html": `<div [innerHtml]="v"></div>`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := plan.File("src/a.component.html"); f.Quiet {
+		t.Error("[innerHtml] is not read")
+	}
+}
+
 func TestSides(t *testing.T) {
 	const (
 		angular = `{"dependencies":{"@angular/core":"19"}}`
@@ -31,10 +69,10 @@ func TestSides(t *testing.T) {
 		},
 		{
 			name: "react with tooling in node",
-			files: map[string]string{"package.json": react, "vite.config.ts": "export default {}", "scripts/gen.js": "const fs = require('fs');\n",
+			files: map[string]string{"package.json": react, "vite.config.ts": "export default {}", "scripts/gen.js": "const { execSync } = require('child_process');\nexecSync('x');\n", "web-e2e/a.json": "{}",
 				"src/api.ts": "export const get = () => api.get('/users');\n", "src/App.tsx": "export const App = () => <p/>;\n"},
-			paths:      []string{"package.json", "scripts/gen.js", "vite.config.ts"},
-			quiet:      []string{"src/App.tsx", "src/api.ts"},
+			paths:      []string{"scripts/gen.js", "package.json", "vite.config.ts"},
+			quiet:      []string{"src/App.tsx", "src/api.ts", "web-e2e/a.json"},
 			clientOnly: true,
 		},
 		{
@@ -85,6 +123,25 @@ func TestSides(t *testing.T) {
 				"src/assets/i18n/de.json": `{"save":"Speichern"}`, "src/index.html": "<script>document.write(location.hash)</script>\n"},
 			paths:      []string{"package.json", "src/environments/environment.ts", "src/index.html", "src/mq.ts"},
 			quiet:      []string{"src/assets/i18n/de.json"},
+			clientOnly: true,
+		},
+		{
+			name: "server functions beside a client",
+			files: map[string]string{"package.json": react, "src/App.tsx": "export const App = () => <p/>;\n",
+				"api/users.ts":               "export default async (r: any) => sql.query(`SELECT * FROM u WHERE id = ${r.id}`);\n",
+				"api/me.js":                  "export default function handler(req, res) { res.json(me(req)); }\n",
+				"supabase/functions/a/go.ts": "import { x } from 'https://deno.land/x/a.ts';\nx();\n"},
+			paths: []string{"api/users.ts", "api/me.js", "package.json", "supabase/functions/a/go.ts"},
+			quiet: []string{"src/App.tsx"},
+		},
+		{
+			name: "a backend in one module with its user interface",
+			files: map[string]string{"package.json": angular, "pom.xml": "<project/>\n", "infra/role.json": `{"Action":"*"}`,
+				"src/main/resources/templates/a.html": "<p>plain</p>\n", "src/main/webapp/app/a.component.html": "<p>{{ x }}</p>\n",
+				"tools/go.mod": "module t\n", "tools/src/page.html": "<p>{{ .X }}</p>\n"},
+			paths: []string{"infra/role.json", "package.json", "pom.xml", "src/main/resources/templates/a.html",
+				"tools/go.mod", "tools/src/page.html"},
+			quiet:      []string{"src/main/webapp/app/a.component.html"},
 			clientOnly: true,
 		},
 		{

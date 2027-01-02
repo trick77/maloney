@@ -90,6 +90,9 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"sink/angular/eval":               {`new Function(src)()`, `new Map()`},
 	"sink/angular/inner-html":         {`el.innerHTML = html;`, `el.textContent = html;`},
 	"sink/angular/token-in-storage":   {`localStorage.setItem('token', t)`, `localStorage.setItem('theme', t)`},
+	"sink/angular/client-secret":      {`headers.set('X-Api-Key', 'q8Zt41LmPx02')`, `headers.set('X-Api-Key', this.key)`}, // ship:allow-secret: fake credential shape
+	"sink/react/client-secret":        {"const password = `hunter2222`;", "const url = `/login?token=${t}`;"},             // ship:allow-secret: fake credential shape
+	"sink/react/dynamic-url":          {`<a href={u.website}>x</a>`, `<a href="/home"><img src={logo} /></a>`},
 	"sink/angular/srcdoc":             {`<iframe [srcdoc]="page">`, `<iframe [src]="page">`},
 	"sink/angular/settings-file":      {"src/environments/environment.prod.ts", "src/app/environment.service.html"},
 	"sink/react/srcdoc":               {`<iframe srcDoc={page} />`, `<iframe src={page} />`},

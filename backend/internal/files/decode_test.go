@@ -65,8 +65,16 @@ func TestHashPaths(t *testing.T) {
 	}
 }
 
+func allBut(p *Plan, not string) map[string]bool {
+	may := map[string]bool{}
+	for _, f := range p.Files {
+		may[f.Path] = f.Path != not
+	}
+	return may
+}
+
 // Direct imports only, the first of each file up to the limit, an entry point
-// after the others.
+// after the others. One that may not be read takes no other's place.
 func TestImportsOf(t *testing.T) {
 	fs := []File{
 		{Path: "a.go", Imports: []string{"b.go", "lib.go", "util.go"}},
@@ -83,14 +91,16 @@ func TestImportsOf(t *testing.T) {
 	for _, tc := range []struct {
 		paths []string
 		limit int
+		not   string
 		want  []string
 	}{
-		{[]string{"a.go"}, 8, []string{"lib.go", "util.go", "b.go"}},
-		{[]string{"a.go"}, 2, []string{"lib.go", "util.go"}},
-		{[]string{"a.go", "b.go"}, 1, []string{"lib.go", "lib.go"}},
-		{[]string{"util.go", "gone.go"}, 8, nil},
+		{[]string{"a.go"}, 8, "", []string{"lib.go", "util.go", "b.go"}},
+		{[]string{"a.go"}, 2, "", []string{"lib.go", "util.go"}},
+		{[]string{"a.go"}, 2, "lib.go", []string{"util.go", "b.go"}},
+		{[]string{"a.go", "b.go"}, 1, "", []string{"lib.go", "lib.go"}},
+		{[]string{"util.go", "gone.go"}, 8, "", nil},
 	} {
-		if got := plan.ImportsOf(tc.paths, tc.limit); !slices.Equal(got, tc.want) {
+		if got := plan.ImportsOf(tc.paths, tc.limit, allBut(plan, tc.not)); !slices.Equal(got, tc.want) {
 			t.Errorf("imports of %q, at most %d = %q, want %q", tc.paths, tc.limit, got, tc.want)
 		}
 	}
@@ -110,16 +120,18 @@ func TestImporters(t *testing.T) {
 	for _, tc := range []struct {
 		changed []string
 		limit   int
+		not     string
 		want    []string
 	}{
-		{[]string{"lib.go"}, 8, []string{"z.go", "a.go", "c.go"}},
-		{[]string{"lib.go"}, 2, []string{"z.go", "a.go"}},
-		{[]string{"util.go", "lib.go"}, 1, []string{"z.go", "a.go"}},
-		{[]string{"util.go", "lib.go", "a.go"}, 8, []string{"z.go", "a.go", "b.go", "c.go"}},
-		{[]string{"b.go", "gone.go"}, 8, nil},
-		{nil, 8, nil},
+		{[]string{"lib.go"}, 8, "", []string{"z.go", "a.go", "c.go"}},
+		{[]string{"lib.go"}, 2, "", []string{"z.go", "a.go"}},
+		{[]string{"lib.go"}, 2, "z.go", []string{"a.go", "c.go"}},
+		{[]string{"util.go", "lib.go"}, 1, "", []string{"z.go", "a.go"}},
+		{[]string{"util.go", "lib.go", "a.go"}, 8, "", []string{"z.go", "a.go", "b.go", "c.go"}},
+		{[]string{"b.go", "gone.go"}, 8, "", nil},
+		{nil, 8, "", nil},
 	} {
-		if got := plan.Importers(tc.changed, tc.limit); !slices.Equal(got, tc.want) {
+		if got := plan.Importers(tc.changed, tc.limit, allBut(plan, tc.not)); !slices.Equal(got, tc.want) {
 			t.Errorf("importers of %q, at most %d = %q, want %q", tc.changed, tc.limit, got, tc.want)
 		}
 	}

@@ -91,8 +91,8 @@ type Day struct {
 // Scan is one scan of a repo at one commit, worked through in chunks;
 // NextIndex/NextLine is where the next chunk starts: the index of the file in
 // the scan order (server code before client code, entry points first, with the
-// files they import, recomputed from the tree at CommitID), then the line inside it. OrderHash is the hash
-// of the order the cursor counts in; a scan whose recomputed order hashes
+// files they import, recomputed from the tree at CommitID), then the line
+// inside it. OrderHash is the hash of the order the cursor counts in; a scan whose recomputed order hashes
 // differently (a release changed the ordering rules) restarts from index 0.
 // A repo over the clone size limit gets a row closed at once with status
 // too_large.
@@ -122,9 +122,13 @@ type Scan struct {
 	// FilesClientUnread are the client files without a risky pattern
 	// (files.File.Quiet), which no scan reads: in neither of the two.
 	FilesClientUnread int
-	FilesScanned      int
-	FilesSkipped      int
-	FailedAttempts    int
+	// QuietFiles (JSON) are such files the scan may read all the same, a
+	// finding in them not settled when it started. Kept with the scan: its
+	// list must not change under the cursor when one is settled meanwhile.
+	QuietFiles     []string
+	FilesScanned   int
+	FilesSkipped   int
+	FailedAttempts int
 	// ChunksScanned is the chunks the model answered since the cursor last
 	// started at index 0, held against config.Scan.MaxChunksPerRepo.
 	ChunksScanned int

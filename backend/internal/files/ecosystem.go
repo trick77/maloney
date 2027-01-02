@@ -45,7 +45,7 @@ var jsxSyntax = regexp.MustCompile(`className=|return\s*\(\s*<[A-Za-z]|=>\s*\(\s
 
 // Template dialects of a plain .html file.
 var (
-	angularTemplate = regexp.MustCompile(`\*ng[A-Z]\w*=|\[\(ngModel\)\]|\[innerHTML\]|\(click\)=|\[routerLink\]|@if\s*\(|@for\s*\(`)
+	angularTemplate = regexp.MustCompile(`\*ng[A-Z]\w*=|\[\(ngModel\)\]|\[inner(?:HTML|Html)\]|\(click\)=|\[routerLink\]|@if\s*\(|@for\s*\(`)
 	jinjaTemplate   = regexp.MustCompile(`\{%-?\s*(?:block|extends|if|for|include|load|csrf_token|autoescape|url|with)\b`)
 	thymeleaf       = regexp.MustCompile(`xmlns:th=|\sth:[a-z]+=`)
 )

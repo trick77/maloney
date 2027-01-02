@@ -22,20 +22,26 @@ const maxImporters = 8
 const maxImports = files.MaxImportsPerEntry
 
 // readable are the files of plan a scan may read, in its order: all but the
-// quiet ones (files.File.Quiet). A quiet file with an open finding, open by
-// path, is read too: else nothing would ever tell that the flaw is gone.
-func readable(plan *files.Plan, open map[string]bool) []files.File {
-	var out []files.File
+// quiet ones (files.File.Quiet), of which those in claimed are read too. quiet
+// are these.
+func readable(plan *files.Plan, claimed map[string]bool) (from []files.File, quiet []string) {
 	for _, f := range plan.Files {
-		if !f.Quiet || open[f.Path] {
-			out = append(out, f)
+		if f.Quiet && !claimed[f.Path] {
+			continue
+		}
+		from = append(from, f)
+		if f.Quiet {
+			quiet = append(quiet, f.Path)
 		}
 	}
-	return out
+	return from, quiet
 }
 
-// openFiles are the files of the findings, those in without left out.
-func openFiles(findings, without []store.Finding) map[string]bool {
+// claimedFiles are the files a finding still asks to read, whatever their
+// patterns say: those of the findings, the ones in without left out, as nothing
+// else would ever tell that the flaw is gone; and those whose finding no judge
+// has seen (KnownFile.Unsettled).
+func claimedFiles(findings, without []store.Finding, known map[string]store.KnownFile) map[string]bool {
 	gone := map[int64]bool{}
 	for _, f := range without {
 		gone[f.ID] = true
@@ -44,6 +50,11 @@ func openFiles(findings, without []store.Finding) map[string]bool {
 	for _, f := range findings {
 		if !gone[f.ID] {
 			out[f.File] = true
+		}
+	}
+	for p, k := range known {
+		if k.Unsettled {
+			out[p] = true
 		}
 	}
 	return out
@@ -85,10 +96,10 @@ func newList(plan *files.Plan, from []files.File, tree *gitrepo.Tree, known map[
 			read[f.Path] = true
 		}
 	}
-	for _, p := range plan.Importers(changed, maxImporters) {
+	for _, p := range plan.Importers(changed, maxImporters, may) {
 		read[p] = true
 	}
-	for _, p := range plan.ImportsOf(append(added, changed...), maxImports) {
+	for _, p := range plan.ImportsOf(append(added, changed...), maxImports, may) {
 		read[p] = true
 	}
 	for _, f := range from {
@@ -129,7 +140,7 @@ func (r *Runner) cutoff() time.Time {
 func (sr *scanRun) newScan(branch, commit string, fixed []store.Finding) store.NewScan {
 	return store.NewScan{TeamSlug: sr.repo.Team, Project: sr.repo.Project, Repo: sr.repo.Slug, Branch: branch,
 		CommitID: commit, OrderHash: files.HashPaths(sr.list), FilesTotal: len(sr.list),
-		FilesUnchanged: sr.readable - len(sr.list), FilesClientUnread: len(sr.plan.Files) - sr.readable, Forget: sr.forget, Profile: sr.known,
+		FilesUnchanged: sr.readable - len(sr.list), FilesClientUnread: len(sr.plan.Files) - sr.readable, QuietFiles: sr.quiet, Forget: sr.forget, Profile: sr.known,
 		TeamNotes: !sr.notes.None(), Fixed: idsOf(fixed)}
 }
 

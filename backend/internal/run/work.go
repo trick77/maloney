@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,6 +50,8 @@ type scanRun struct {
 	forget []string
 	// readable is how many of the plan's files a scan may read (readable).
 	readable int
+	// quiet are the quiet ones among them (store.Scan.QuietFiles).
+	quiet []string
 	// known is the repository profile a scan about to start takes over
 	// (knownProfile), nil for none.
 	known *string
@@ -130,17 +133,30 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		sr.close()
 		return err
 	}
-	open, err := store.OpenFindings(ctx, w.r.d.DB, s.TeamSlug, s.Project, s.Repo)
-	if err != nil {
-		sr.close()
-		return err
+	// The quiet files it started with, not those with a finding now: one
+	// resolved or muted meanwhile would change the list and void the cursor.
+	claimed := map[string]bool{}
+	for _, p := range s.QuietFiles {
+		claimed[p] = true
 	}
-	from := readable(sr.plan, openFiles(open, nil))
-	sr.readable = len(from)
-	sr.list = resumeList(from, known, s.ID)
-	if hash := files.HashPaths(sr.list); hash != s.OrderHash {
-		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.list), sr.readable-len(sr.list),
-			len(sr.plan.Files)-sr.readable, w.r.now()); err != nil {
+	relist := func() {
+		from, quiet := readable(sr.plan, claimed)
+		sr.readable, sr.quiet, sr.list = len(from), quiet, resumeList(from, known, s.ID)
+	}
+	relist()
+	if files.HashPaths(sr.list) != s.OrderHash {
+		// A release changed the patterns: what turned quiet with it may have a
+		// finding.
+		open, err := store.OpenFindings(ctx, w.r.d.DB, s.TeamSlug, s.Project, s.Repo)
+		if err != nil {
+			sr.close()
+			return err
+		}
+		maps.Copy(claimed, claimedFiles(open, nil, known))
+		relist()
+		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, store.ScanList{OrderHash: files.HashPaths(sr.list), FilesTotal: len(sr.list),
+			FilesUnchanged: sr.readable - len(sr.list), FilesClientUnread: len(sr.plan.Files) - sr.readable, QuietFiles: sr.quiet},
+			w.r.now()); err != nil {
 			sr.close()
 			return err
 		}

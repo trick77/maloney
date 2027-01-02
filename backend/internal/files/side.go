@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/trick77/maloney/internal/gitrepo"
@@ -56,7 +57,24 @@ var serverPackages = setOf(
 	"express", "fastify", "koa", "hono", "restify", "connect", "polka", "electron", "ws", "socket.io",
 	"@apollo/server", "apollo-server", "graphql-yoga", "@trpc/server", "json-server",
 	"firebase-functions", "@azure/functions", "aws-lambda", "@types/aws-lambda", "serverless",
+	"@vercel/node", "@netlify/functions", "@google-cloud/functions-framework", "@cloudflare/workers-types", "wrangler",
 )
+
+// serverImports start a module specifier only a server runtime loads: Deno and
+// Supabase functions name their packages by URL.
+var serverImports = []string{"https://", "jsr:", "npm:"}
+
+// handlerCode is what a server does, whatever its package.json says: answering
+// a request, SQL. Not a process started, which a build script does too (it is
+// read for its Node import), nor the route patterns of EntryPatterns, which a
+// browser's API client matches too (api.get('/users')).
+var handlerCode = regexp.MustCompile(`\breq(?:uest)?\.(?:body|query|params|cookies)\b` +
+	`|\(\s*_?req(?:uest)?\s*(?::[^,)]*)?,\s*_?(?:res|reply|response)\b` +
+	`|@Controller\s*\(|@(?:MessagePattern|EventPattern|SubscribeMessage|WebSocketGateway)\s*\(` +
+	`|APIGatewayProxy|\bexports\.handler\s*=|export\s+const\s+handler\b|\b(?:Deno|Bun)\.serve\s*\(|\bnew\s+Response\s*\(` +
+	`|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|DELETE|PATCH)\b|['"]use server['"]` +
+	`|(?i:['"\x60]\s*(?:select\s[^'"\x60]*\sfrom\s|insert\s+into\s|update\s+\w+\s+set\s|delete\s+from\s))` +
+	`|\$(?:query|execute)RawUnsafe\b`)
 
 // serverScopes are npm scopes of server frameworks.
 var serverScopes = []string{"@nestjs/", "@hapi/", "@fastify/", "@koa/", "@hono/"}
@@ -127,8 +145,20 @@ func readModules(ctx context.Context, src Source, entries []gitrepo.Entry, layou
 			ms[dir(e.Path)] = m
 		}
 	}
+	// A backend's own module below a client's package.json is not the client's.
+	for _, e := range entries {
+		if _, ok := ms[dir(e.Path)]; !ok && backendManifests[path.Base(e.Path)] {
+			ms[dir(e.Path)] = module{}
+		}
+	}
 	return ms
 }
+
+// backendManifests head a module of another language or runtime.
+var backendManifests = setOf(
+	"go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "pyproject.toml", "requirements.txt", "setup.py",
+	"deno.json", "deno.jsonc",
+)
 
 // of is the module p belongs to and its directory: the nearest one above p.
 func (ms modules) of(p string) (module, string) {
@@ -149,6 +179,15 @@ var nodeBuiltins = setOf(
 // karma.conf.js.
 var toolName = regexp.MustCompile(`\.conf(?:ig)?\.[cm]?[jt]s$`)
 
+var (
+	// clientDir holds a client's own pages and data, its tests' included. A page
+	// or a JSON file elsewhere may be a server's template, a policy or a
+	// deployment.
+	clientDir = regexp.MustCompile(`(?:^|/)(?:src|public|assets|static|i18n|locales?|(?:[\w-]+-)?e2e|cypress|fixtures|_*mocks_*|playwright-report|test-results)/`)
+	// jvmDir is a JVM backend's, in one module with its user interface.
+	jvmDir = regexp.MustCompile(`(?:^|/)src/main/(?:java|kotlin|resources)/`)
+)
+
 // sideOf decides where the file p of ecosystem eco runs, and the ecosystem it
 // is scanned under. Only JavaScript, TypeScript, HTML and JSON can be client
 // code; everything else, YAML, .env and proxy configuration included, is not.
@@ -168,24 +207,34 @@ func (ms modules) sideOf(p string, eco Ecosystem, body []byte) (side, Ecosystem)
 				node = true
 			case strings.HasPrefix(name, "@angular/"):
 				angular = true
-			case isServerPackage(name):
+			case isServerPackage(name) || slices.ContainsFunc(serverImports, func(s string) bool { return strings.HasPrefix(name, s) }):
 				server = true
 			}
 		}
+		// Angular's HTTP interceptors read a request too.
+		server = server || !angular && handlerCode.Match(body)
 	}
+	component := strings.HasSuffix(strings.ToLower(p), ".component.html")
 	switch {
 	case m.client():
 		switch {
-		case script && (node || server || toolName.MatchString(p)):
+		case script && toolName.MatchString(p):
+			return toolSide, eco
+		case server:
+			return serverSide, eco
+		case node:
 			return toolSide, eco
 		case ext == ".json" && (dir(p) == root || path.Base(p) == "package.json"):
 			return toolSide, eco // package.json, angular.json, tsconfig.json
+		case !script && !component && (eco == Java || eco == Python || jvmDir.MatchString(p) ||
+			dir(p) != root && !clientDir.MatchString(p)):
+			return serverSide, eco
 		case script && eco == TSJS:
 			return clientSide, m.ecosystem()
 		}
 		return clientSide, eco
 	case m.angular && m.server && !m.rendered:
-		if angular && !node && !server || strings.HasSuffix(strings.ToLower(p), ".component.html") {
+		if angular && !node && !server || component {
 			return clientSide, Angular
 		}
 	}

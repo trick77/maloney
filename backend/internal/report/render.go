@@ -64,10 +64,23 @@ func MuteReply(text string) (kind, reason string, mute bool) {
 	if r := []rune(reason); len(r) > maxMuteReason {
 		reason = strings.TrimSpace(string(r[:maxMuteReason]))
 	}
-	if reason == "" {
+	if reason == "" || kind == store.MuteAcceptedRisk && !saysWhy(reason) {
 		return "", "", false
 	}
 	return kind, reason, true
+}
+
+// The placeholders for the reason in the texts.
+const (
+	reasonPlaceholderDE = "<Begründung>"
+	reasonPlaceholderEN = "<reason>"
+)
+
+// saysWhy reports whether reason is more than punctuation or the placeholder
+// copied from the bot's own text.
+func saysWhy(reason string) bool {
+	return !strings.EqualFold(reason, reasonPlaceholderDE) && !strings.EqualFold(reason, reasonPlaceholderEN) &&
+		strings.ContainsFunc(reason, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // muteKind is the kind of mute the phrase s gives, "" for none.
@@ -115,8 +128,9 @@ func textsOf(lang config.Lang) texts {
 			proof:    "The judge confirmed the finding with these lines:",
 			masked:   "Lines that may hold a secret are masked.",
 			mute: "False positive? Reply to this comment with exactly `%s` to mute the finding. " +
-				"A reason may follow after a colon. Real, but you accept the risk? Reply with `%s: <reason>`, " +
-				"the reason is required.",
+				"A reason may follow after a colon. Real, but you accept the risk? Reply with `%s: " + reasonPlaceholderEN + "`, " +
+				"the reason is required and must hold no secret, commit hash or other long token. " +
+				"Without a confirmation in this thread nothing was muted: reply again, editing a reply has no effect.",
 			fixLine:  "Suggested change, replaces line %d at commit %s:",
 			fixLines: "Suggested change, replaces lines %d–%d at commit %s:",
 			fixHint:  "How to fix",
@@ -131,7 +145,7 @@ func textsOf(lang config.Lang) texts {
 				"files, the next scan goes on with the rest.",
 			rest: "False positive? Reply to the finding's comment with exactly `%s`: the finding is muted " +
 				"and not reported again. A reason may follow after a colon. Real, but you accept the risk? " +
-				"Reply with `%s: <reason>`, the reason is required; the finding is muted the same way.\n\n" +
+				"Reply with `%s: " + reasonPlaceholderEN + "`, the reason is required; the finding is muted the same way.\n\n" +
 				"This pull request changes no code: it only adds the marker file `%s`. Merging or declining " +
 				"it has no other effect on the code, and declining mutes nothing. Decline it once the " +
 				"findings are handled.",
@@ -154,7 +168,9 @@ func textsOf(lang config.Lang) texts {
 		masked:   "Zeilen, die ein Secret enthalten könnten, sind maskiert.",
 		mute: "Fehlalarm? Auf diesen Kommentar mit genau `%s` antworten, dann wird der Befund stummgeschaltet. " +
 			"Nach einem Doppelpunkt kann eine Begründung folgen. Echter Befund, aber das Risiko ist akzeptiert? " +
-			"Mit `%s: <Begründung>` antworten, die Begründung ist Pflicht.",
+			"Mit `%s: " + reasonPlaceholderDE + "` antworten, die Begründung ist Pflicht und darf kein Secret, keinen " +
+			"Commit-Hash und kein anderes langes Token enthalten. Ohne Bestätigung in diesem Thread wurde nichts " +
+			"stummgeschaltet: neu antworten, eine Antwort zu bearbeiten bewirkt nichts.",
 		fixLine:  "Vorgeschlagene Änderung, ersetzt Zeile %d im Commit %s:",
 		fixLines: "Vorgeschlagene Änderung, ersetzt Zeilen %d–%d im Commit %s:",
 		fixHint:  "Hinweis zur Behebung",
@@ -170,7 +186,7 @@ func textsOf(lang config.Lang) texts {
 			"Dateien erreicht, der nächste Scan macht mit dem Rest weiter.",
 		rest: "Fehlalarm? Auf den Kommentar des Befunds mit genau `%s` antworten: Der Befund wird " +
 			"stummgeschaltet und nicht mehr gemeldet. Nach einem Doppelpunkt kann eine Begründung folgen. " +
-			"Echter Befund, aber das Risiko ist akzeptiert? Mit `%s: <Begründung>` antworten, die Begründung " +
+			"Echter Befund, aber das Risiko ist akzeptiert? Mit `%s: " + reasonPlaceholderDE + "` antworten, die Begründung " +
 			"ist Pflicht; der Befund wird genauso stummgeschaltet.\n\n" +
 			"Dieser Pull Request ändert keinen Code: Er fügt nur die Markierungsdatei `%s` hinzu. Mergen " +
 			"oder Ablehnen hat sonst keine Wirkung auf den Code, und Ablehnen schaltet nichts stumm. " +

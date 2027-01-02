@@ -78,6 +78,7 @@ func TestImportsOf(t *testing.T) {
 	plan := &Plan{Files: fs, at: map[string]int{}}
 	for i, f := range fs {
 		plan.at[f.Path] = i
+		fs[i].ranked = f.Imports
 	}
 	for _, tc := range []struct {
 		paths []string

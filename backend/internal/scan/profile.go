@@ -67,10 +67,11 @@ type ProfileAuth struct {
 
 // SelectProfileFiles picks the files the profile call shows, deterministically,
 // within budget tokens (as chunk.RenderedCost counts them under count), in
-// this order: build and manifest files, security configuration, entry points
-// by name (main.go, *Application.java, app.module.ts, …), the plan's entry
-// points in plan order, and the root README.md's first profileReadmeLines
-// lines last. Each tier is sorted by depth, then path, and holds at most
+// this order: build and manifest files, security configuration by name, the
+// plan's files that decide on access (files.File.Auth) in plan order, entry
+// points by name (main.go, *Application.java, app.module.ts, …), the plan's
+// entry points in plan order, and the root README.md's first profileReadmeLines
+// lines last. Each other tier is sorted by depth, then path; each holds at most
 // profileTierFiles files; a file is picked once. Every pick but the README
 // is a file the scan reads at all (files.Classify), outside test and example
 // code; the README is docs, which the plan leaves out, so it is read here.
@@ -110,16 +111,20 @@ func SelectProfileFiles(ctx context.Context, plan *files.Plan, src files.Source,
 	}
 	pick(tier(isManifest))
 	pick(tier(isSecurityConfig))
-	pick(tier(isEntryName))
-	if plan != nil {
-		var eps []string
-		for _, f := range plan.Files {
-			if f.EntryPoint && !isTestPath(f.Path) {
-				eps = append(eps, f.Path)
+	planned := func(match func(f files.File) bool) []string {
+		var out []string
+		if plan != nil {
+			for _, f := range plan.Files {
+				if match(f) && !isTestPath(f.Path) {
+					out = append(out, f.Path)
+				}
 			}
 		}
-		pick(eps)
+		return out
 	}
+	pick(planned(func(f files.File) bool { return f.Auth }))
+	pick(tier(isEntryName))
+	pick(planned(func(f files.File) bool { return f.EntryPoint }))
 
 	cost := chunk.RenderedCost(count)
 	used := 0

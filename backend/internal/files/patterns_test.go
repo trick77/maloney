@@ -118,6 +118,27 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"sink/common/cloud-token":    {"key = AKIAABCDEFGHIJKLMNOP", "key = AKIA"}, // ship:allow-secret: fake key shape
 	"sink/common/secret-literal": {`private static final String DB_PASSWORD = "hunter22";`, `String password = request.getParameter("p");`},
 	"sink/other/secret-config":   {"spring.datasource.password=hunter22", "spring.datasource.password=${DB_PASSWORD}"},
+
+	"auth/java/security-config":    {"@Bean SecurityFilterChain chain(HttpSecurity http) {", "@Bean FilterChain chain() {"},
+	"auth/java/auth-extension":     {"class Tokens extends OncePerRequestFilter {", "private final PermissionEvaluator rights;"},
+	"auth/java/token":              {"Jwts.parserBuilder()", "Joints.parser()"},
+	"auth/java/oidc":               {"OidcUser user", "User user"},
+	"auth/java/rights":             {"SecurityContextHolder.getContext()", `@PreAuthorize("isAuthenticated()")`},
+	"auth/java/password":           {"new BCryptPasswordEncoder()", "new Encoder()"},
+	"auth/go/auth-library":         {`"github.com/golang-jwt/jwt/v5"`, `"golang.org/x/crypto/ssh"`},
+	"auth/go/credential-read":      {`r.Header.Get("Authorization")`, `r.Header.Get("Accept")`},
+	"auth/go/access-check":         {"func (s *Server) requireLogin(next Handler) Handler {", "func parseTokens(s string) []string {"},
+	"auth/tsjs/auth-library":       {`import jwt from 'jsonwebtoken';`, `import fs from 'fs';`},
+	"auth/tsjs/guard":              {"class Roles implements CanActivate {", "class Roles implements OnInit {"},
+	"auth/tsjs/access-check":       {"const isAdmin = (u) => u.role === 'admin';", "const tokenize = (s) => s.split(' ');"},
+	"auth/angular/guard":           {"export const signedIn: CanActivateFn = () =>", "export const signedIn = () =>"},
+	"auth/angular/auth-library":    {`from 'keycloak-angular'`, `from '@angular/core'`},
+	"auth/react/auth-library":      {`from "react-oidc-context"`, `from "react"`},
+	"auth/python/auth-library":     {"from jose import jwt", "import json"},
+	"auth/python/fastapi-security": {`OAuth2PasswordBearer(tokenUrl="token")`, `Depends(get_db)`},
+	"auth/python/django-extension": {"class IsOwner(permissions.BasePermission):", "class Owner(models.Model):"},
+	"auth/python/access-check":     {"def has_permission(self, request, view):", "def parse_tokens(text):"},
+	"auth/other/oidc-config":       {"issuer-uri: https://id.example", "service-uri: https://a.example"},
 }
 
 func TestPatternSamples(t *testing.T) {
@@ -127,6 +148,9 @@ func TestPatternSamples(t *testing.T) {
 	}
 	for eco, ps := range SinkPatterns {
 		tables["sink/"+string(eco)] = ps
+	}
+	for eco, ps := range AuthPatterns {
+		tables["auth/"+string(eco)] = ps
 	}
 	used := map[string]bool{}
 	for table, ps := range tables {

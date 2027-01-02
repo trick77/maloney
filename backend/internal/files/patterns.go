@@ -151,6 +151,49 @@ var SinkPatterns = map[Ecosystem][]Pattern{
 	},
 }
 
+// accessCheck names a function that decides on access or handles a token.
+const accessCheck = `(?i:\w*(?:authenticat|authori[sz]|(?:require|check|ensure)_?(?:auth|login)|login_?required|(?:has|check|require)_?(?:permission|role|scope)|is_?admin|can_?access|(?:is|check)_?owner)\w*` +
+	`|(?:verify|validate|parse|decode|issue|sign|create|refresh)_?\w*token(?:_?(?:claims|signature))?)`
+
+// AuthPatterns are per ecosystem: where it is decided who somebody is and what
+// they may do. Tokens, OIDC, sessions, passwords, rights.
+var AuthPatterns = map[Ecosystem][]Pattern{
+	Java: {
+		content("security-config", `\bSecurityFilterChain\b|@Enable(?:Web|Method|GlobalMethod|WebFlux)Security\b|\bWebSecurityConfigurerAdapter\b`),
+		content("auth-extension", `(?:\bimplements|\bextends|:)\s[^{;]*\b(?:AuthenticationProvider|AuthenticationManager|UserDetailsService|OncePerRequestFilter|PermissionEvaluator|AuthorizationManager|AccessDecisionVoter|HandlerInterceptor|ContainerRequestFilter)\b`),
+		content("token", `\b(?:Jwts|JwtDecoder|NimbusJwtDecoder|JwtParser|JWTVerifier|SignedJWT|JwtAuthenticationConverter)\b`),
+		content("oidc", `\b(?:OAuth2\w+|Oidc\w+|ClientRegistration\w*)\b`),
+		content("rights", `\bSecurityContextHolder\b|\bhasPermission\s*\(|\bisUserInRole\s*\(|\bgetAuthorities\s*\(`),
+		content("password", `\b\w*PasswordEncoder\b`),
+	},
+	Go: {
+		content("auth-library", `"[^"\n]*(?:/jwt(?:/v\d+)?|/go-jose(?:/v\d+)?(?:/jwt)?|/go-oidc(?:/v\d+)?(?:/oidc)?|/x/oauth2|/jwx(?:/v\d+)?/\w+|/casbin(?:/v\d+)?|/x/crypto/(?:bcrypt|argon2|scrypt))"`),
+		content("credential-read", `\.Get\s*\(\s*"Authorization"\s*\)|\.BasicAuth\s*\(\s*\)`),
+		content("access-check", `\bfunc\s+(?:\([^)]*\)\s*)?`+accessCheck+`\s*[\[(]`),
+	},
+	TSJS: {
+		content("auth-library", `['"](?:jsonwebtoken|jose|passport(?:-[\w-]+)?|openid-client|next-auth|express-jwt|express-session|bcrypt(?:js)?|argon2|casbin|@casl/ability|@nestjs/(?:jwt|passport))['"]`),
+		content("guard", `\bimplements\s[^{]*\bCanActivate\b`),
+		content("access-check", `\b(?:function|const|async)\s+`+accessCheck+`\s*[=(]`),
+	},
+	Angular: {
+		content("guard", `\bCanActivate(?:Fn|Child|ChildFn)?\b|\bHttpInterceptor(?:Fn)?\b`),
+		content("auth-library", `['"](?:angular-oauth2-oidc|angular-auth-oidc-client|keycloak-(?:js|angular)|oidc-client(?:-ts)?|@azure/msal-\w+)['"]`),
+	},
+	React: {
+		content("auth-library", `['"](?:react-oidc-context|keycloak-js|oidc-client(?:-ts)?|next-auth(?:/\w+)?|@auth0/[\w-]+|@azure/msal-\w+)['"]`),
+	},
+	Python: {
+		content("auth-library", `(?m)^[ \t]*(?:import|from)[ \t]+(?:jwt|jose|authlib|oauthlib|passlib|bcrypt|argon2|flask_login|flask_jwt_extended|itsdangerous|casbin)\b`),
+		content("fastapi-security", `\b(?:OAuth2PasswordBearer|OAuth2AuthorizationCodeBearer|OpenIdConnect|HTTPBearer|HTTPBasic|APIKeyHeader|SecurityScopes)\b`),
+		content("django-extension", `\((?:\w+\.)*(?:BasePermission|BaseAuthentication|ModelBackend|BaseBackend)\)`),
+		content("access-check", `\bdef\s+`+accessCheck+`\s*\(`),
+	},
+	Other: {
+		content("oidc-config", `\b(?:issuer-uri|jwk-set-uri|client-registration|oidc[_-]issuer)\b`),
+	},
+}
+
 // CommonSinks are secrets and keys in any file.
 var CommonSinks = []Pattern{
 	content("private-key", `-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`),

@@ -294,9 +294,9 @@ func TestJudgeNeighboursInterleave(t *testing.T) {
 	s := &script{replies: []reply{ok(`{"verdicts":[` + critical1 + `,` + dropped2 + `],"needs":[]}`)}}
 	run := Judge(t.Context(), judgeDeps(src, plan, s), JudgeRequest{Candidates: cands, Budget: 10_000})
 	checkCalls(t, run, s, 1)
-	// Candidate 1's hits in Resolve's order (one tier, by path): more.go,
-	// store.go.
-	if want := []string{"handler.go", "more.go", "auth.go", "store.go"}; !slices.Equal(run.Calls[0].Files, want) {
+	// Candidate 1's hits in Resolve's order (one tier): store.go, which
+	// handler.go uses, then more.go.
+	if want := []string{"handler.go", "store.go", "auth.go", "more.go"}; !slices.Equal(run.Calls[0].Files, want) {
 		t.Errorf("files = %v, want %v", run.Calls[0].Files, want)
 	}
 }

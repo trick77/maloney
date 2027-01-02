@@ -82,6 +82,28 @@ func TestSelectProfileFiles(t *testing.T) {
 	}
 }
 
+// A file that checks tokens or rights is shown under any name, before the
+// entry points.
+func TestSelectProfileFilesAuth(t *testing.T) {
+	src := memSource{
+		"pom.xml": "<project/>\n",
+		"src/main/java/com/acme/AcmeApplication.java": "package com.acme;\npublic class AcmeApplication {}\n",
+		"src/main/java/com/acme/Ownership.java":       "package com.acme;\npublic class Ownership implements PermissionEvaluator {}\n",
+	}
+	plan, err := files.Order(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SelectProfileFiles(t.Context(), plan, src, 100_000, byteCount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"pom.xml", "src/main/java/com/acme/Ownership.java", "src/main/java/com/acme/AcmeApplication.java"}
+	if !slices.Equal(shownPathsOf(got), want) {
+		t.Errorf("picked %v, want %v", shownPathsOf(got), want)
+	}
+}
+
 // reversed hands out its source's entries in reverse order.
 type reversed struct{ memSource }
 

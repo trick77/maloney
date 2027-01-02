@@ -210,20 +210,17 @@ func (ix *index) resolveJava(spec string) []string {
 // resolveGo maps an import path to the non-test .go files of its directory,
 // under the go.mod whose module path is the longest prefix of it.
 func (ix *index) resolveGo(spec string) []string {
-	for _, m := range ix.goMods {
-		rel, ok := strings.CutPrefix(spec, m.module)
-		if !ok || rel != "" && rel[0] != '/' {
-			continue
-		}
-		var out []string
-		for _, p := range ix.dirs[path.Join(m.dir, strings.TrimPrefix(rel, "/"))] {
-			if strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
-				out = append(out, p)
-			}
-		}
-		return out
+	d, ok := ix.goDir(spec)
+	if !ok {
+		return nil
 	}
-	return nil
+	var out []string
+	for _, p := range ix.dirs[d] {
+		if strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 var jsTryExts = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}

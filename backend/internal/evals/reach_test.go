@@ -1,6 +1,8 @@
 package evals
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -42,6 +44,22 @@ func TestReachOf(t *testing.T) {
 				t.Errorf("Together = %v for %+v", got.Together(), got)
 			}
 		})
+	}
+}
+
+// A run cut short has no measurement: what it had read so far would pass for a
+// flaw the scan never shows.
+func TestReachOf_cancelled(t *testing.T) {
+	repo := source{{Path: "a.py", Content: "x = 1\n"}, {Path: "b.py", Content: "y = 1\n"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	count := func(s string) int { // first asked while the chunk is built
+		cancel()
+		return len(s)
+	}
+	got, err := ReachOf(ctx, repo, Expectation{File: "b.py", Lines: [2]int{1, 1}}, count, 1000, 1)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %+v, %v", got, err)
 	}
 }
 

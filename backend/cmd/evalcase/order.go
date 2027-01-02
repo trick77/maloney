@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -145,7 +146,9 @@ func clone(ctx context.Context, git, root, base string, from evals.Source) (gitr
 	run := func(args ...string) error {
 		var stderr bytes.Buffer
 		// A fetch leaves its clean-up running behind, which fails the next one.
-		quiet := []string{"-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+		// --git-dir, not -C: a GIT_DIR from a hook or an alias would win over
+		// that, and the caller's own repository be written to.
+		quiet := []string{"--git-dir=" + dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 		cmd := exec.CommandContext(ctx, git, append(quiet, args...)...) //nolint:gosec // G204: argv without a shell, repo and commit are a checked case's
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		cmd.Stderr = &stderr
@@ -157,11 +160,18 @@ func clone(ctx context.Context, git, root, base string, from evals.Source) (gitr
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return repo, err
 	}
+	ref := "refs/evals/" + from.Commit
+	// A run killed in a fetch leaves its locks, and every later one would fail on
+	// them. Not the directory: another case may be reading in it.
+	for _, lock := range []string{"config.lock", "shallow.lock", ref + ".lock"} {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(lock))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return repo, err
+		}
+	}
 	if err := run("init", "--quiet", "--bare"); err != nil {
 		return repo, err
 	}
 	// The ref is written last, so it tells a commit that came whole.
-	ref := "refs/evals/" + from.Commit
 	if run("rev-parse", "--quiet", "--verify", ref) == nil {
 		return repo, nil
 	}

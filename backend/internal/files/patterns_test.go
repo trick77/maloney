@@ -136,7 +136,7 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"auth/tsjs/access-check":         {"const isAdmin = (u) => u.role === 'admin';", "const tokenize = (s) => s.split(' ');"},
 	"auth/angular/guard":             {"export const signedIn: CanActivateFn = () =>", "export const signedIn = () =>"},
 	"auth/angular/auth-library":      {`from 'keycloak-angular'`, `from '@angular/core'`},
-	"auth/react/auth-library":        {`from "react-oidc-context"`, `from "react"`},
+	"auth/react/auth-library":        {`from "next-auth/jwt"`, `from "next-auth/react"`},
 	"auth/python/auth-library":       {"from jose import jwt", "import json"},
 	"auth/python/fastapi-security":   {`OAuth2PasswordBearer(tokenUrl="token")`, `Depends(get_db)`},
 	"auth/python/django-extension":   {"class IsOwner(permissions.BasePermission):", "class Owner(models.Model):"},

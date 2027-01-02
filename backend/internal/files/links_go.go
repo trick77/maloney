@@ -59,8 +59,12 @@ func parseGo(body []byte) *goFacts {
 			continue
 		}
 		name := path.Base(spec)
-		if goMajor.MatchString(name) {
-			name = path.Base(path.Dir(spec))
+		if goMajor.MatchString(name) && imp.Name == nil {
+			// A major version names the package above it, an API version its
+			// own: the path does not tell which.
+			if up := path.Base(path.Dir(spec)); imports[up] == "" {
+				imports[up] = spec
+			}
 		}
 		if imp.Name != nil {
 			name = imp.Name.Name
@@ -99,19 +103,100 @@ func parseGo(body []byte) *goFacts {
 			}
 		}
 	}
-	g.uses(f, imports)
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			local := boundIn(d)
+			if d.Recv != nil {
+				g.uses(d.Recv, imports, nil)
+			}
+			g.uses(d.Type, imports, nil)
+			if d.Body != nil {
+				g.uses(d.Body, imports, local)
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.IMPORT {
+				g.uses(d, imports, nil)
+			}
+		}
+	}
 	return g
 }
 
-// uses records the names n uses. What stands left of a selector is walked by
-// itself: the name right of it is no identifier of the package.
-func (g *goFacts) uses(n ast.Node, imports map[string]string) {
+// boundIn are the names a function binds itself, its parameters' included: a
+// local config is not the package's.
+func boundIn(d *ast.FuncDecl) map[string]bool {
+	out := map[string]bool{}
+	bind := func(e ast.Expr) {
+		if id, ok := e.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+	}
+	ast.Inspect(d, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.StructType, *ast.InterfaceType:
+			return false // their names bind nothing
+		case *ast.Field:
+			for _, id := range n.Names {
+				bind(id)
+			}
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				bind(id)
+			}
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, e := range n.Lhs {
+					bind(e)
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				bind(n.Key)
+				bind(n.Value)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// uses records the names n uses but for those in local. A name that declares
+// something, a field's name and a literal's key are no use; what stands left of
+// a selector is walked by itself, the name right of it being no identifier of
+// the package.
+func (g *goFacts) uses(n ast.Node, imports map[string]string, local map[string]bool) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch n := n.(type) {
-		case *ast.ImportSpec:
+		case *ast.Field:
+			if n.Type != nil {
+				g.uses(n.Type, imports, local)
+			}
+			return false
+		case *ast.TypeSpec:
+			if n.TypeParams != nil {
+				g.uses(n.TypeParams, imports, local)
+			}
+			g.uses(n.Type, imports, local)
+			return false
+		case *ast.ValueSpec:
+			if n.Type != nil {
+				g.uses(n.Type, imports, local)
+			}
+			for _, v := range n.Values {
+				g.uses(v, imports, local)
+			}
+			return false
+		case *ast.KeyValueExpr:
+			if _, ok := n.Key.(*ast.Ident); !ok {
+				g.uses(n.Key, imports, local)
+			}
+			g.uses(n.Value, imports, local)
 			return false
 		case *ast.Ident:
-			g.idents[n.Name] = true
+			if !local[n.Name] {
+				g.idents[n.Name] = true
+			}
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && imports[x.Name] != "" {
 				spec := imports[x.Name]
@@ -122,7 +207,7 @@ func (g *goFacts) uses(n ast.Node, imports map[string]string) {
 				return false
 			}
 			g.selects[n.Sel.Name] = true
-			g.uses(n.X, imports)
+			g.uses(n.X, imports, local)
 			return false
 		}
 		return true
@@ -333,7 +418,13 @@ func (l *linker) namedInterfaces(pkgs map[string]*goPkg) map[string][]typeDecl {
 				}
 			}
 		}
-		note(pkgs[dir(f.Path)], g.idents)
+		own := pkgs[dir(f.Path)]
+		note(own, g.idents)
+		for n := range g.ifaces {
+			if !g.idents[n] {
+				out[f.Path] = append(out[f.Path], typeDecl{own.dir, n})
+			}
+		}
 		for spec, names := range g.pkgRefs {
 			if d, ok := l.ix.goDir(spec); ok && pkgs[d] != nil {
 				note(pkgs[d], names)
@@ -380,7 +471,7 @@ func newGoImpls(pkgs map[string]*goPkg, ix *index) *goImpls {
 		}
 		for n := range names {
 			t := methodSet{module: module, methods: map[string]goMethod{}}
-			im.collect(p, n, t.methods, map[typeDecl]bool{})
+			im.collect(p, n, t.methods, map[typeDecl]bool{}, 0)
 			for m := range t.methods {
 				im.byMethod[m] = append(im.byMethod[m], t)
 			}
@@ -395,12 +486,12 @@ const maxEmbedded = 8
 // collect adds the methods of p's type name to out, its own before those of
 // what it embeds. Those of an embedded interface have no file: who embeds one
 // to override a method of it still meets the interface.
-func (im *goImpls) collect(p *goPkg, name string, out map[string]goMethod, seen map[typeDecl]bool) {
-	if k := (typeDecl{p.dir, name}); seen[k] || len(seen) > maxEmbedded {
+func (im *goImpls) collect(p *goPkg, name string, out map[string]goMethod, seen map[typeDecl]bool, depth int) {
+	k := typeDecl{p.dir, name}
+	if seen[k] || depth > maxEmbedded {
 		return
-	} else {
-		seen[k] = true
 	}
+	seen[k] = true
 	for n, m := range p.types[name] {
 		if _, ok := out[n]; !ok {
 			out[n] = m
@@ -413,7 +504,7 @@ func (im *goImpls) collect(p *goPkg, name string, out map[string]goMethod, seen 
 	}
 	for _, e := range p.embeds[name] {
 		if q := im.pkgOf(p, e); q != nil {
-			im.collect(q, e.name, out, seen)
+			im.collect(q, e.name, out, seen, depth+1)
 		}
 	}
 }

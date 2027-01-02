@@ -30,6 +30,10 @@ const maxVisits = 8 * MaxImportsPerEntry
 const (
 	maxAuthFirst    = 20
 	maxLinksPerAuth = 3
+	// maxOwnAuth is how many entry points a file deciding on access may serve
+	// and still stay behind them: it is their service, which asks who the user
+	// is, and no check all of them share.
+	maxOwnAuth = 2
 )
 
 // maxSymbolsPerFile bounds the declarations kept per file for Resolve.
@@ -181,8 +185,9 @@ type facts struct {
 	links   linkFacts
 }
 
-// Order builds the plan: first the files that decide on access and are no entry
-// points (by path, at most maxAuthFirst), each followed by up to maxLinksPerAuth
+// Order builds the plan: first the files that decide on access, are no entry
+// points and serve none or more than maxOwnAuth of them (by path, at most
+// maxAuthFirst), each followed by up to maxLinksPerAuth
 // files it leads to; then the entry-point files (by path), each followed by the
 // files it leads to (File.Imports) that are not placed yet and are no entry
 // points themselves (breadth-first, at most MaxImportsPerEntry); then the
@@ -301,9 +306,21 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 	}
 	// Every entry point rests on who may do what, so the files that decide it
 	// are not left to the tail the chunk limit cuts.
+	serves := map[string]int{} // file -> the entry points that lead to it
+	for i := range kept {
+		if kept[i].EntryPoint {
+			for _, p := range kept[i].Imports {
+				serves[p]++
+			}
+		}
+	}
 	first := 0
 	for i := range kept {
-		if f := &kept[i]; f.Auth && !f.EntryPoint && !placed(f.Path) && first < maxAuthFirst {
+		f := &kept[i]
+		if own := serves[f.Path] > 0 && serves[f.Path] <= maxOwnAuth; own || !f.Auth || f.EntryPoint {
+			continue
+		}
+		if !placed(f.Path) && first < maxAuthFirst {
 			placeWithLinks(f, maxLinksPerAuth)
 			first++
 		}

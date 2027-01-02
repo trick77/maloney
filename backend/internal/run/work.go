@@ -47,6 +47,8 @@ type scanRun struct {
 	// cursor counts in it (newList, resumeList). forget is newList's.
 	list   []string
 	forget []string
+	// readable is how many of the plan's files a scan may read (readable).
+	readable int
 	// known is the repository profile a scan about to start takes over
 	// (knownProfile), nil for none.
 	known *string
@@ -128,9 +130,17 @@ func (w *dayWork) resume(ctx context.Context, s *store.Scan) error {
 		sr.close()
 		return err
 	}
-	sr.list = resumeList(sr.plan, known, s.ID)
+	open, err := store.OpenFindings(ctx, w.r.d.DB, s.TeamSlug, s.Project, s.Repo)
+	if err != nil {
+		sr.close()
+		return err
+	}
+	from := readable(sr.plan, openFiles(open, nil))
+	sr.readable = len(from)
+	sr.list = resumeList(from, known, s.ID)
 	if hash := files.HashPaths(sr.list); hash != s.OrderHash {
-		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.list), len(sr.plan.Files)-len(sr.list), w.r.now()); err != nil {
+		if err := store.ResetCursor(ctx, w.r.d.DB, s.ID, hash, len(sr.list), sr.readable-len(sr.list),
+			len(sr.plan.Files)-sr.readable, w.r.now()); err != nil {
 			sr.close()
 			return err
 		}

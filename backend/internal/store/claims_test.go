@@ -257,6 +257,8 @@ func TestPurgeScans(t *testing.T) {
 			`INSERT INTO fetches (team_slug, project_key, repo_slug, outcome, duration_ms) VALUES (?, ?, ?, 'ok', 1)`,
 			`INSERT INTO scanned_files (team_slug, project_key, repo_slug, path, file_oid, scan_id, scanned_at)
 				VALUES (?, ?, ?, 'f' || ?4, 'oid', 1, '2026-12-14T03:00:00Z')`,
+			`INSERT OR IGNORE INTO client_only_repos (team_slug, project_key, repo_slug, seen_at)
+				VALUES (?, ?, ?, '2026-12-14T03:00:00Z')`,
 			`INSERT INTO calls (team_slug, project_key, repo_slug, day, kind, outcome) VALUES (?, ?, ?, '2026-12-14', 'scan', 'ok')`,
 		} {
 			args := []any{team, project, repo}

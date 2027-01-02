@@ -82,7 +82,7 @@ func FileCoverages(ctx context.Context, q Querier, team string) ([]FileCoverage,
 	err := eachRow(ctx, q, "file coverage", func(rows *sql.Rows) error {
 		var c FileCoverage
 		var known int
-		if err := rows.Scan(&c.Project, &c.Repo, &c.Read, &c.Unchanged, &c.Total, &known); err != nil {
+		if err := rows.Scan(&c.Project, &c.Repo, &c.Read, &c.Unchanged, &c.Total, &c.ClientUnread, &known); err != nil {
 			return err
 		}
 		if known > 0 || c.Read == 0 {
@@ -94,6 +94,7 @@ func FileCoverages(ctx context.Context, q Querier, team string) ([]FileCoverage,
 		out = append(out, c)
 		return nil
 	}, `SELECT s.project_key, s.repo_slug, s.files_scanned, s.files_unchanged, s.files_total + s.files_unchanged,
+		       s.files_client_unread,
 		       (SELECT count(*) FROM scanned_files r
 		        WHERE r.team_slug = s.team_slug AND r.project_key = s.project_key AND r.repo_slug = s.repo_slug)
 		FROM scans s

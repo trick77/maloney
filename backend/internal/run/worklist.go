@@ -21,9 +21,37 @@ const maxImporters = 8
 // scan of the whole repository would show beside it.
 const maxImports = files.MaxImportsPerEntry
 
-// newList is what a scan about to start reads of plan, in its order: the
-// files not known as read (known: store.KnownFiles) at their current blob id
-// since cutoff, those whose findings were not seen through
+// readable are the files of plan a scan may read, in its order: all but the
+// quiet ones (files.File.Quiet). A quiet file with an open finding, open by
+// path, is read too: else nothing would ever tell that the flaw is gone.
+func readable(plan *files.Plan, open map[string]bool) []files.File {
+	var out []files.File
+	for _, f := range plan.Files {
+		if !f.Quiet || open[f.Path] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// openFiles are the files of the findings, those in without left out.
+func openFiles(findings, without []store.Finding) map[string]bool {
+	gone := map[int64]bool{}
+	for _, f := range without {
+		gone[f.ID] = true
+	}
+	out := map[string]bool{}
+	for _, f := range findings {
+		if !gone[f.ID] {
+			out[f.File] = true
+		}
+	}
+	return out
+}
+
+// newList is what a scan about to start reads of plan, in its order: of the
+// readable ones (from) the files not known as read (known: store.KnownFiles) at
+// their current blob id since cutoff, those whose findings were not seen through
 // (KnownFile.Unsettled), the direct importers of the ones that changed, and
 // what the changed and the new ones import directly. Neither goes a step
 // further: no importer or import brings files of its own.
@@ -34,11 +62,14 @@ const maxImports = files.MaxImportsPerEntry
 // of it in every scan and could use up the chunk limit each time. A file never
 // read brings no importers either, nor does one due again bring anything:
 // nothing says it changed. forget are the rows to remove with the scan's start
-// (store.NewScan.Forget).
-func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownFile, cutoff time.Time, through bool) (list, forget []string) {
+// (store.NewScan.Forget), those of files no longer readable among them: never
+// read again, they would count as due for good.
+func newList(plan *files.Plan, from []files.File, tree *gitrepo.Tree, known map[string]store.KnownFile, cutoff time.Time, through bool) (list, forget []string) {
 	read := map[string]bool{}
 	var changed, added []string
-	for _, f := range plan.Files {
+	may := map[string]bool{}
+	for _, f := range from {
+		may[f.Path] = true
 		k, ok := known[f.Path]
 		e, held := tree.Entry(f.Path)
 		switch {
@@ -60,13 +91,13 @@ func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownF
 	for _, p := range plan.ImportsOf(append(added, changed...), maxImports) {
 		read[p] = true
 	}
-	for _, f := range plan.Files {
+	for _, f := range from {
 		if read[f.Path] {
 			list = append(list, f.Path)
 		}
 	}
 	for p := range known {
-		if _, scanned := plan.File(p); !scanned || read[p] {
+		if !may[p] || read[p] {
 			forget = append(forget, p)
 		}
 	}
@@ -77,9 +108,9 @@ func newList(plan *files.Plan, tree *gitrepo.Tree, known map[string]store.KnownF
 // the rows of its files, so they are the ones without a row, still to read,
 // and the ones it recorded itself. A file that comes due meanwhile is not
 // among them, nor is one it skipped lost.
-func resumeList(plan *files.Plan, known map[string]store.KnownFile, scanID int64) []string {
+func resumeList(from []files.File, known map[string]store.KnownFile, scanID int64) []string {
 	var list []string
-	for _, f := range plan.Files {
+	for _, f := range from {
 		if k, ok := known[f.Path]; !ok || k.ScanID == scanID {
 			list = append(list, f.Path)
 		}
@@ -98,7 +129,7 @@ func (r *Runner) cutoff() time.Time {
 func (sr *scanRun) newScan(branch, commit string, fixed []store.Finding) store.NewScan {
 	return store.NewScan{TeamSlug: sr.repo.Team, Project: sr.repo.Project, Repo: sr.repo.Slug, Branch: branch,
 		CommitID: commit, OrderHash: files.HashPaths(sr.list), FilesTotal: len(sr.list),
-		FilesUnchanged: len(sr.plan.Files) - len(sr.list), Forget: sr.forget, Profile: sr.known,
+		FilesUnchanged: sr.readable - len(sr.list), FilesClientUnread: len(sr.plan.Files) - sr.readable, Forget: sr.forget, Profile: sr.known,
 		TeamNotes: !sr.notes.None(), Fixed: idsOf(fixed)}
 }
 

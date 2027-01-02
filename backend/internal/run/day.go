@@ -524,7 +524,8 @@ func (w *dayWork) passOver(ctx context.Context, project, repo, what string, err 
 // forge included); else fetched, ordered, its open findings checked against
 // the new commit (fixedAt) and what is to read of it (newList) scanned. That
 // may be no file: the scan then completes at once, so that the next day skips
-// the repo without a clone.
+// the repo without a clone. A repo of client code alone may have to wait for
+// its first scan (deferred).
 func (w *dayWork) start(ctx context.Context, c candidate) error {
 	r := w.r
 	db := r.d.DB
@@ -610,6 +611,14 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		w.removeClone(ctx, repo)
 		return nil
 	}
+	if later, err := w.deferred(ctx, sr); err != nil || later {
+		w.recordFetch(ctx, repo, nil, st, nil)
+		sr.close()
+		if err == nil {
+			w.removeClone(ctx, repo)
+		}
+		return err
+	}
 	id, err := store.InsertScan(ctx, db, sr.newScan(branch, commit, fixed), r.now())
 	if err != nil {
 		w.recordFetch(ctx, repo, nil, st, nil)
@@ -623,9 +632,43 @@ func (w *dayWork) start(ctx context.Context, c candidate) error {
 		return cmp.Or(err, fmt.Errorf("scan %d vanished", id))
 	}
 	r.log.InfoContext(ctx, "scan_started", "project", project, "repo", slug, "scan", id, "commit", shortSHA(commit),
-		"files", len(sr.list), "unchanged", sr.scan.FilesUnchanged)
+		"files", len(sr.list), "unchanged", sr.scan.FilesUnchanged,
+		"client_unread", sr.scan.FilesClientUnread)
 	w.logResolved(ctx, sr.scan, fixed, store.ResolvedGone)
 	return w.work(ctx, sr)
+}
+
+// deferred puts a repo of client code alone (files.Plan.ClientOnly) behind the
+// team's other repos still to get their first scan, and reports whether it did:
+// a flaw in a backend does more harm, and a day scans few repos. Only a clone
+// tells what a repo holds, so the repo is marked (store.MarkClientOnly) and
+// waits in the rotation from then on. A marked one is never deferred again: it
+// comes up once no other is left, today still if so.
+func (w *dayWork) deferred(ctx context.Context, sr *scanRun) (bool, error) {
+	if !sr.plan.ClientOnly() {
+		return false, nil
+	}
+	self := keyOf(sr.repo.Project, sr.repo.Slug)
+	refs := []store.RepoRef{{Project: sr.repo.Project, Repo: sr.repo.Slug}}
+	for _, c := range w.repos {
+		if k := keyOf(c.ref.Project, c.ref.Repo); k != self && !w.tried[k] {
+			refs = append(refs, c.ref)
+		}
+	}
+	due, err := store.FirstScansDue(ctx, w.r.d.DB, w.team.Slug, refs)
+	if err != nil {
+		return false, err
+	}
+	if len(due) < 2 || due[0] != refs[0] {
+		return false, nil
+	}
+	if err := store.MarkClientOnly(ctx, w.r.d.DB, w.team.Slug, sr.repo.Project, sr.repo.Slug, w.r.now()); err != nil {
+		return false, err
+	}
+	delete(w.tried, self)
+	w.r.log.InfoContext(ctx, "repo_deferred", "project", sr.repo.Project, "repo", sr.repo.Slug, "reason", "client_only",
+		"first_scans_due", len(due)-1)
+	return true, nil
 }
 
 // livePR reports whether the repo has a live report PR, a declined one

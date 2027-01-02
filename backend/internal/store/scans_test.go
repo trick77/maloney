@@ -104,7 +104,7 @@ func TestScanLifecycle(t *testing.T) {
 	if s.NextIndex != 3 || s.NextLine != 0 || s.FilesScanned != 3 || s.FailedAttempts != 0 || s.ChunksScanned != 2 {
 		t.Errorf("done = %+v; want 2 chunks, the rolled back ones uncounted", s)
 	}
-	if err := ResetCursor(ctx, db, id, "h2", 5, 4, t0.Add(5*time.Minute)); err != nil {
+	if err := ResetCursor(ctx, db, id, "h2", 5, 4, 3, t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
@@ -127,7 +127,7 @@ func TestScanLifecycle(t *testing.T) {
 	if _, err := FailChunk(ctx, db, id, nil, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("failure on an ended scan: %v", err)
 	}
-	if err := ResetCursor(ctx, db, id, "h3", 1, 0, t0); !errors.Is(err, ErrNotFound) {
+	if err := ResetCursor(ctx, db, id, "h3", 1, 0, 0, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("reset of an ended scan: %v", err)
 	}
 	s = mustScan(t)(LastScan(ctx, db, "a", "P", "r"))
@@ -198,16 +198,29 @@ func TestRotationOrder(t *testing.T) {
 	if _, err := InsertTooLargeScan(ctx, db, NewScan{TeamSlug: "b", Project: "P", Repo: "fresh"}, t0.Add(9*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	cands := []RepoRef{{"P", "new"}, {"P", "mid"}, {"Q", "fresh"}, {"P", "tie-b"}, {"P", "old"}, {"P", "fresh"}, {"P", "tie-a"}}
+	// Client code alone waits for the other first scans, not for a rescan; on a
+	// scanned repo the mark says nothing.
+	for _, repo := range []string{"a-ui", "new"} {
+		for range 2 {
+			if err := MarkClientOnly(ctx, db, "a", "p", repo, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cands := []RepoRef{{"P", "a-ui"}, {"P", "new"}, {"P", "mid"}, {"Q", "fresh"}, {"P", "tie-b"}, {"P", "old"}, {"P", "fresh"}, {"P", "tie-a"}}
 	got, err := RotationOrder(ctx, db, "a", cands)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []RepoRef{{"P", "fresh"}, {"Q", "fresh"}, {"P", "old"}, {"P", "tie-a"}, {"P", "tie-b"}, {"P", "mid"}, {"P", "new"}}
+	want := []RepoRef{{"P", "fresh"}, {"Q", "fresh"}, {"P", "a-ui"}, {"P", "old"}, {"P", "tie-a"}, {"P", "tie-b"}, {"P", "mid"}, {"P", "new"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("order = %v\nwant    %v", got, want)
 	}
-	if cands[0] != (RepoRef{"P", "new"}) {
+	if cands[0] != (RepoRef{"P", "a-ui"}) {
 		t.Error("the caller's slice was reordered")
+	}
+	due, err := FirstScansDue(ctx, db, "a", cands)
+	if want := []RepoRef{{"Q", "fresh"}, {"P", "fresh"}}; err != nil || !slices.Equal(due, want) {
+		t.Errorf("first scans due = %v, %v; want %v", due, err, want)
 	}
 }

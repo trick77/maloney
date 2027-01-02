@@ -33,17 +33,19 @@ func (w *dayWork) openNew(ctx context.Context, repo gitrepo.Repo, commit string)
 	if err != nil {
 		return nil, nil, err
 	}
-	sr.list, sr.forget = newList(sr.plan, sr.tree, known, w.r.cutoff(), readThrough(last))
+	fixed, err := fixedAt(ctx, chunk.SourceReader(sr.tree), open)
+	if err != nil {
+		sr.close()
+		return nil, nil, err
+	}
+	from := readable(sr.plan, openFiles(open, fixed))
+	sr.readable = len(from)
+	sr.list, sr.forget = newList(sr.plan, from, sr.tree, known, w.r.cutoff(), readThrough(last))
 	if len(sr.list) > 0 {
 		if sr.known, err = w.knownProfile(ctx, repo); err != nil {
 			sr.close()
 			return nil, nil, err
 		}
-	}
-	fixed, err := fixedAt(ctx, chunk.SourceReader(sr.tree), open)
-	if err != nil {
-		sr.close()
-		return nil, nil, err
 	}
 	return sr, fixed, nil
 }

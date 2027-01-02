@@ -72,27 +72,29 @@ func TeamDays(ctx context.Context, q Querier, team string, limit int) ([]DayStat
 // ScanSummary is a scan as the status page shows it: no repository profile.
 // Files done of total is FilesScanned + FilesSkipped of FilesTotal.
 type ScanSummary struct {
-	ID             int64
-	Branch         string
-	CommitID       string
-	Status         string
-	EndReason      *string
-	TeamNotes      bool
-	NextIndex      int
-	FilesTotal     int
-	FilesUnchanged int
-	FilesScanned   int
-	FilesSkipped   int
-	FailedAttempts int
-	StartedAt      time.Time
-	UpdatedAt      time.Time
-	FinishedAt     *time.Time
+	ID                int64
+	Branch            string
+	CommitID          string
+	Status            string
+	EndReason         *string
+	TeamNotes         bool
+	NextIndex         int
+	FilesTotal        int
+	FilesUnchanged    int
+	FilesClientUnread int
+	FilesScanned      int
+	FilesSkipped      int
+	FailedAttempts    int
+	StartedAt         time.Time
+	UpdatedAt         time.Time
+	FinishedAt        *time.Time
 }
 
 func summaryOf(s Scan) ScanSummary {
 	return ScanSummary{ID: s.ID, Branch: s.Branch, CommitID: s.CommitID, Status: s.Status, EndReason: s.EndReason,
 		TeamNotes: s.TeamNotes, NextIndex: s.NextIndex, FilesTotal: s.FilesTotal, FilesUnchanged: s.FilesUnchanged,
-		FilesScanned: s.FilesScanned, FilesSkipped: s.FilesSkipped, FailedAttempts: s.FailedAttempts, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt}
+		FilesClientUnread: s.FilesClientUnread,
+		FilesScanned:      s.FilesScanned, FilesSkipped: s.FilesSkipped, FailedAttempts: s.FailedAttempts, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt}
 }
 
 // RepoStatus is one scanned repo of a team: its newest scan, its open findings

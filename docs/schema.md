@@ -2,7 +2,7 @@
 
 # Database schema
 
-12 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+13 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## calls
 
@@ -85,6 +85,15 @@ Checks:
 
 - `CHECK (server <> '')`
 - `CHECK (project_key <> '')`
+
+## client_only_repos
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `team_slug` | TEXT | no |  | 1 |
+| `project_key` | TEXT | no |  | 2 |
+| `repo_slug` | TEXT | no |  | 3 |
+| `seen_at` | TEXT | no |  |  |
 
 ## days
 
@@ -344,7 +353,7 @@ Go types:
 
 Go types:
 
-- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextIndex/NextLine is where the next chunk starts: the index of the file in the scan order (entry points first, with the files they import, recomputed from the tree at CommitID), then the line inside it. OrderHash is the hash of the order the cursor counts in; a scan whose recomputed order hashes differently (a release changed the ordering rules) restarts from index 0. A repo over the clone size limit gets a row closed at once with status too_large.
+- `store.Scan` (internal/store): Scan is one scan of a repo at one commit, worked through in chunks; NextIndex/NextLine is where the next chunk starts: the index of the file in the scan order (server code before client code, entry points first, with the files they import, recomputed from the tree at CommitID), then the line inside it. OrderHash is the hash of the order the cursor counts in; a scan whose recomputed order hashes differently (a release changed the ordering rules) restarts from index 0. A repo over the clone size limit gets a row closed at once with status too_large.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -371,6 +380,7 @@ Go types:
 | `chunks_scanned` | INTEGER | no | `0` |  |
 | `files_unchanged` | INTEGER | no | `0` |  |
 | `team_notes` | INTEGER | no | `0` |  |
+| `files_client_unread` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -384,6 +394,7 @@ Checks:
 - `CHECK (chunks_scanned >= 0)`
 - `CHECK (files_unchanged >= 0)`
 - `CHECK (team_notes IN (0, 1))`
+- `CHECK (files_client_unread >= 0)`
 
 ## Types not stored as rows
 
@@ -410,6 +421,7 @@ In `internal/store`. FileCoverage is how much of a repo the team's scans have re
 | `Unchanged` | `int` | see `Read` |
 | `Left` | `*int` | Left are the repo's files without a row in scanned_files, of Total: new or changed ones no scan has got to, or skipped. Nil when the newest scan read files before the table existed, so what it read is not known. |
 | `Total` | `int` | see `Left` |
+| `ClientUnread` | `int` | ClientUnread are the client files no scan reads, not among Total. |
 
 ### store.FindingFix
 
@@ -481,6 +493,12 @@ erDiagram
         TEXT repo_slug
         TEXT claimed_by
         TEXT claimed_at
+    }
+    client_only_repos {
+        TEXT team_slug PK
+        TEXT project_key PK
+        TEXT repo_slug PK
+        TEXT seen_at
     }
     days {
         TEXT team_slug PK
@@ -626,5 +644,6 @@ erDiagram
         INTEGER chunks_scanned
         INTEGER files_unchanged
         INTEGER team_notes
+        INTEGER files_client_unread
     }
 ```

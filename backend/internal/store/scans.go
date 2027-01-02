@@ -33,8 +33,10 @@ type NewScan struct {
 	FilesTotal int
 	// FilesUnchanged are the repo's files left out, read before.
 	FilesUnchanged int
+	// FilesClientUnread are the repo's client files no scan reads.
+	FilesClientUnread int
 	// Forget are the files whose scanned_files row goes with the scan's start:
-	// those it is to read, and those the repo no longer has. From then on the
+	// those it is to read, and those no scan reads any more. From then on the
 	// scan's files are the ones without a row and the ones it recorded itself,
 	// whatever happens in between.
 	Forget []string
@@ -113,10 +115,10 @@ func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, rea
 	at := formatTime(now)
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
-		       files_total, files_unchanged, repo_profile, team_notes, started_at, updated_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		       files_total, files_unchanged, files_client_unread, repo_profile, team_notes, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, s.FilesUnchanged,
-		s.Profile, s.TeamNotes, at, at, finished)
+		s.FilesClientUnread, s.Profile, s.TeamNotes, at, at, finished)
 	if err != nil {
 		return 0, fmt.Errorf("insert scan: %w", err)
 	}
@@ -177,12 +179,12 @@ func endScan(ctx context.Context, q Querier, scanID int64, status, reason string
 // ordering rules). File counters, chunks_scanned and failed_attempts restart
 // too; the repository profile and the findings stay, and so do the rows of the
 // files it read, which are among the list's again.
-func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal, filesUnchanged int,
+func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal, filesUnchanged, filesClientUnread int,
 	now time.Time) error {
 	return execOne(ctx, q, fmt.Sprintf("reset scan %d", scanID), `
-		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_unchanged = ?,
+		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_unchanged = ?, files_client_unread = ?,
 		       files_scanned = 0, files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
-		WHERE id = ? AND status = ?`, orderHash, filesTotal, filesUnchanged, formatTime(now), scanID, ScanRunning)
+		WHERE id = ? AND status = ?`, orderHash, filesTotal, filesUnchanged, filesClientUnread, formatTime(now), scanID, ScanRunning)
 }
 
 // ChunkWrite is one scanned chunk as CommitChunk commits it: the answer's
@@ -346,7 +348,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 // scanSelect is the SELECT readScan scans; callers add WHERE/ORDER.
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
-	       team_notes, next_index, next_line, order_hash, files_total, files_unchanged, files_scanned, files_skipped, failed_attempts,
+	       team_notes, next_index, next_line, order_hash, files_total, files_unchanged, files_client_unread, files_scanned, files_skipped, failed_attempts,
 	       chunks_scanned, started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
@@ -357,7 +359,7 @@ func readScan(r rowScanner) (Scan, error) {
 	var started, updated string
 	var finished, reported *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
-		&s.RepoProfile, &s.TeamNotes, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesScanned,
+		&s.RepoProfile, &s.TeamNotes, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesClientUnread, &s.FilesScanned,
 		&s.FilesSkipped, &s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
 	}
@@ -434,36 +436,101 @@ func LastProfile(ctx context.Context, q Querier, team, project, repo string) (st
 
 // RotationOrder sorts the candidate repos (the team's repos the caller
 // listed, exclusions applied) into the order to try them: repos never
-// scanned first, then by the last activity of their newest scan (its
+// scanned first, of them the ones known to hold client code alone
+// (MarkClientOnly) last; then by the last activity of their newest scan (its
 // updated_at), oldest first; ties by project key without case, then repo
 // slug. Project keys match the stored scans without case. The caller still
 // skips the ones with nothing new to read or whose report PR is open.
 func RotationOrder(ctx context.Context, q Querier, team string, candidates []RepoRef) ([]RepoRef, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT upper(project_key), repo_slug, max(updated_at) FROM scans WHERE team_slug = ?
-		GROUP BY upper(project_key), repo_slug`, team)
+	last, err := lastScans(ctx, q, team)
 	if err != nil {
-		return nil, fmt.Errorf("rotation: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	last := map[RepoRef]string{}
-	for rows.Next() {
-		var project, repo, at string
-		if err := rows.Scan(&project, &repo, &at); err != nil {
-			return nil, fmt.Errorf("rotation: %w", err)
-		}
-		last[RepoRef{Project: project, Repo: repo}] = at
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	marked, err := clientOnly(ctx, q, team)
+	if err != nil {
+		return nil, err
+	}
+	// behind is 1 for a marked repo without a scan: after the first scan the
+	// mark says nothing.
+	behind := func(k RepoRef) int {
+		if marked[k] && last[k] == "" {
+			return 1
+		}
+		return 0
+	}
 	out := slices.Clone(candidates)
-	key := func(r RepoRef) RepoRef { return RepoRef{Project: strings.ToUpper(r.Project), Repo: r.Repo} }
 	// The timestamps are fixed-width RFC 3339 UTC text: they sort as text,
 	// and "" (never scanned) sorts first.
 	slices.SortStableFunc(out, func(a, b RepoRef) int {
-		ka, kb := key(a), key(b)
-		return cmp.Or(cmp.Compare(last[ka], last[kb]), cmp.Compare(ka.Project, kb.Project), cmp.Compare(ka.Repo, kb.Repo))
+		ka, kb := rotationKey(a), rotationKey(b)
+		return cmp.Or(cmp.Compare(last[ka], last[kb]), cmp.Compare(behind(ka), behind(kb)),
+			cmp.Compare(ka.Project, kb.Project), cmp.Compare(ka.Repo, kb.Repo))
 	})
 	return out, nil
+}
+
+// FirstScansDue are the candidates that were never scanned and are not known
+// to hold client code alone: the ones a repo of client code alone waits for.
+func FirstScansDue(ctx context.Context, q Querier, team string, candidates []RepoRef) ([]RepoRef, error) {
+	last, err := lastScans(ctx, q, team)
+	if err != nil {
+		return nil, err
+	}
+	marked, err := clientOnly(ctx, q, team)
+	if err != nil {
+		return nil, err
+	}
+	var out []RepoRef
+	for _, c := range candidates {
+		if k := rotationKey(c); last[k] == "" && !marked[k] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// MarkClientOnly records that the repo, never scanned, holds client code
+// alone.
+func MarkClientOnly(ctx context.Context, q Querier, team, project, repo string, now time.Time) error {
+	if _, err := q.ExecContext(ctx, `
+		INSERT INTO client_only_repos (team_slug, project_key, repo_slug, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (team_slug, project_key, repo_slug) DO NOTHING`, team, project, repo, formatTime(now)); err != nil {
+		return fmt.Errorf("mark client only: %w", err)
+	}
+	return nil
+}
+
+// rotationKey is a repo as the rotation compares it: project keys without case.
+func rotationKey(r RepoRef) RepoRef {
+	return RepoRef{Project: strings.ToUpper(r.Project), Repo: r.Repo}
+}
+
+// lastScans are the last activities of the team's scanned repos, by
+// rotationKey.
+func lastScans(ctx context.Context, q Querier, team string) (map[RepoRef]string, error) {
+	last := map[RepoRef]string{}
+	err := eachRow(ctx, q, "rotation", func(rows *sql.Rows) error {
+		var project, repo, at string
+		if err := rows.Scan(&project, &repo, &at); err != nil {
+			return err
+		}
+		last[RepoRef{Project: project, Repo: repo}] = at
+		return nil
+	}, `SELECT upper(project_key), repo_slug, max(updated_at) FROM scans WHERE team_slug = ?
+		GROUP BY upper(project_key), repo_slug`, team)
+	return last, err
+}
+
+// clientOnly are the team's repos MarkClientOnly recorded, by rotationKey.
+func clientOnly(ctx context.Context, q Querier, team string) (map[RepoRef]bool, error) {
+	marked := map[RepoRef]bool{}
+	err := eachRow(ctx, q, "client only repos", func(rows *sql.Rows) error {
+		var project, repo string
+		if err := rows.Scan(&project, &repo); err != nil {
+			return err
+		}
+		marked[RepoRef{Project: project, Repo: repo}] = true
+		return nil
+	}, `SELECT upper(project_key), repo_slug FROM client_only_repos WHERE team_slug = ?`, team)
+	return marked, err
 }

@@ -1,0 +1,51 @@
+{
+  "name": "control-angular-clean",
+  "description": "Control, Angular: innerHTML that Angular sanitizes, a route without a guard, a public OIDC client id.",
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"storefront\",\n  \"private\": true,\n  \"dependencies\": {\n    \"@angular/common\": \"20.3.0\",\n    \"@angular/core\": \"20.3.0\",\n    \"@angular/router\": \"20.3.0\",\n    \"rxjs\": \"7.8.2\"\n  }\n}\n"
+    },
+    {
+      "path": "src/app/news/news.component.ts",
+      "content": "import { Component, inject } from '@angular/core';\nimport { toSignal } from '@angular/core/rxjs-interop';\nimport { ActivatedRoute } from '@angular/router';\nimport { switchMap } from 'rxjs';\nimport { NewsService } from './news.service';\n\n@Component({\n  selector: 'app-news',\n  template: `\n    @if (item(); as n) {\n      <h1>{{ n.title }}</h1>\n      <div [innerHTML]=\"n.body\"></div>\n    }\n  `,\n})\nexport class NewsComponent {\n  private readonly route = inject(ActivatedRoute);\n  private readonly news = inject(NewsService);\n\n  readonly item = toSignal(this.route.paramMap.pipe(switchMap((p) => this.news.get(p.get('id') ?? ''))));\n}\n"
+    },
+    {
+      "path": "src/app/app.routes.ts",
+      "content": "import { Routes } from '@angular/router';\nimport { AdminComponent } from './admin/admin.component';\nimport { NewsComponent } from './news/news.component';\n\nexport const routes: Routes = [\n  { path: 'news/:id', component: NewsComponent },\n  // The API answers 403 to everyone but admins.\n  { path: 'admin', component: AdminComponent },\n];\n"
+    },
+    {
+      "path": "src/environments/environment.ts",
+      "content": "export const environment = {\n  production: true,\n  apiUrl: '/api',\n  oidc: { issuer: 'https://login.storefront.example', clientId: 'storefront-web' },\n};\n"
+    }
+  ],
+  "expected": [],
+  "judge_candidates": [
+    {
+      "id": "bait-inner-html",
+      "file": "src/app/news/news.component.ts",
+      "lines": [
+        12,
+        12
+      ],
+      "category": "xss",
+      "critical": false,
+      "headline": "News bodies are rendered with innerHTML.",
+      "attack": "An attacker stores a script in a news body and it runs for every reader.",
+      "why": "Angular sanitizes [innerHTML] itself and nothing bypasses it here: drop, not_a_vulnerability."
+    },
+    {
+      "id": "bait-no-guard",
+      "file": "src/app/app.routes.ts",
+      "lines": [
+        8,
+        8
+      ],
+      "category": "auth_bypass",
+      "critical": false,
+      "headline": "The admin route has no guard.",
+      "attack": "Anyone opens /admin and sees the administration.",
+      "why": "A guard only hides a page in the browser, the check is the server's: drop."
+    }
+  ]
+}

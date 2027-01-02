@@ -422,9 +422,9 @@ func TestRunEvals_refused(t *testing.T) {
 		{[]string{"-samples", "0"}, "must be positive"},
 		{[]string{"-samples", "slug-leak"}, "an unknown flag, or a flag without a value it takes"},
 		{[]string{"-max-calls", "0"}, "must be positive"},
-		{[]string{"-max-calls", "494"}, "the run needs about 495 calls, more when some are made again, over the limit of 494: raise -max-calls or lower -samples"},
-		{[]string{"-samples", "10", "-max-calls", "954"}, "about 955 calls"},
-		{[]string{"-samples", "7"}, "about 679 calls, more when some are made again, over the limit of 600:"},
+		{[]string{"-max-calls", "543"}, "the run needs about 544 calls, more when some are made again, over the limit of 543: raise -max-calls or lower -samples"},
+		{[]string{"-samples", "10", "-max-calls", "1048"}, "about 1049 calls"},
+		{[]string{"-samples", "7"}, "about 746 calls, more when some are made again, over the limit of 600:"},
 		// The real set asks for three answers unless told otherwise.
 		{[]string{"-corpus", "real", "-max-calls", "433"}, "about 434 calls, more when some are made again, over the limit of 433:"},
 		{[]string{"-corpus", "real", "-samples", "5"}, "about 690 calls, more when some are made again, over the limit of 600:"},

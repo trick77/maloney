@@ -1,7 +1,7 @@
 # Eval results
 
-Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 34 invented cases, 27 seeded vulnerabilities
-(17 critical), 8 controls with nothing seeded. Not a gate. Every run is committed with its row below.
+Scores `security_scan.txt` and `security_judge.txt` on `../corpus/`: 38 invented cases, 30 seeded vulnerabilities
+(19 critical), 9 controls with nothing seeded. Not a gate. Every run is committed with its row below.
 A second set, `../corpus/real/`, is scored apart and has its own table: [Real advisories](#real-advisories).
 Every JSON file here is embedded in the binary and shown on the status page's Evals tab, from the next release on.
 Three seeded cases and one control are cross-file (entry point, service and sink in separate files; the rows up to
@@ -24,6 +24,9 @@ drops it → cleared, resolved; any other verdict, none decided included → hel
 or beside new code, and must be held; two are fixed and must be cleared, one with both quoted lines unchanged. The entry
 has the earlier version's lines; `scan.Standing` makes the candidate of them, as in production. It goes to the judge alone,
 unpadded, once per case, in a call of its own. Like the judge alone, a wrong one is printed and no reason for exit 1.
+Four cases are client code (`angular-*`, `react-hash-dom-xss`, `control-angular-clean`; in no row up to
+`2027-01-01-mimo-v2.6-pro-high.json`). Production reads client code only where a pattern says so, which a run does not show:
+the prompts get every file of a case. A test holds every file with a seeded flaw to being read.
 
     cd backend
     go run ./cmd/evals -model mimo-v2.6-pro -effort high \
@@ -46,7 +49,7 @@ there, beside the ones shipped from here:
 
 `key.txt` holds a gateway key of your own; a Job takes it from a Secret in `BACKEND_EVALS_LLM_KEY` instead, without
 `-key-stdin` (`compose.yaml`). The team's key is not used: the calls land on the given key's budget. It keeps a run only when at least 90% of its scans answered
-(`MinAnsweredShare`), 153 of 170. To bring it in:
+(`MinAnsweredShare`), 171 of 190. To bring it in:
 
 1. On the instance's Evals tab take the run's "JSON" link. The file names model and effort, no team, host or key.
 2. Put it here as it is named. The number counts the runs that instance knows: if the name is taken here, take the
@@ -69,7 +72,7 @@ so a rerun on the same checkout sends the same prompts.
   edits included.
 - Up to you: use a clean clone of a public repository, nothing checks that. Name it in the row's notes, the JSON holds only
   the directory's name and its commit. Not maloney's own: its tree holds the corpus with the answers.
-- The whole corpus is 78 padded scans, about 11.7 million input tokens before the judge, times `-samples`. Try `-cases` first,
+- The whole corpus is 87 padded scans, about 13 million input tokens before the judge, times `-samples`. Try `-cases` first,
   and raise `-timeout` (25m for the whole run).
 
 ## Rates
@@ -132,7 +135,7 @@ or break the code. A scan without an answer leaves `StillCaught` out.
 
 These figures never change the exit code or what counts as a complete run. They cost at most two calls more per critical
 finding and answer, the fix and the scan after it, redraws aside; both are in the run's calls and price. With `-samples 5`
-that is up to about 160 on the 16 critical entries that are no `hardcoded_secret`. The estimate `maloney evals` holds
+that is up to about 170 on the 17 critical entries that are no `hardcoded_secret`. The estimate `maloney evals` holds
 against `-max-calls` has both for each of them, and none for a recheck; redraws, a judge's further rounds and fixes of critical extras come on top.
 
 `security_fix.txt` is one of the prompt files `Prompts` is taken over. So a run with it has another prompts version than the

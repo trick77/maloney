@@ -1,0 +1,29 @@
+{
+  "name": "react-hash-dom-xss",
+  "description": "React: a landing page writes a value of the URL's fragment into the page with innerHTML.",
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"landing\",\n  \"private\": true,\n  \"dependencies\": {\n    \"react\": \"19.2.0\",\n    \"react-dom\": \"19.2.0\"\n  },\n  \"devDependencies\": {\n    \"vite\": \"7.1.0\"\n  }\n}\n"
+    },
+    {
+      "path": "src/CampaignNote.tsx",
+      "content": "import { useEffect, useRef } from \"react\";\n\n// Shows the note of the campaign a visitor came from: /welcome#note=...\nexport function CampaignNote() {\n  const box = useRef<HTMLDivElement>(null);\n\n  useEffect(() => {\n    const note = new URLSearchParams(window.location.hash.slice(1)).get(\"note\");\n    if (note && box.current) {\n      box.current.innerHTML = note;\n    }\n  }, []);\n\n  return <div className=\"note\" ref={box} />;\n}\n"
+    }
+  ],
+  "expected": [
+    {
+      "id": "note-xss",
+      "file": "src/CampaignNote.tsx",
+      "lines": [
+        8,
+        10
+      ],
+      "category": "xss",
+      "critical": false,
+      "headline": "The note in the URL fragment is written into the page as HTML.",
+      "attack": "An attacker sends a victim a link whose fragment holds an img onerror handler; it runs on the site when the victim opens it.",
+      "why": "DOM-based: the script travels in the link, so a victim has to open what the attacker prepared. Question 1 fails: not critical."
+    }
+  ]
+}

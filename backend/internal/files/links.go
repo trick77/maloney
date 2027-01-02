@@ -43,12 +43,15 @@ var (
 	javaNextDecl  = regexp.MustCompile(`\b(?:class|interface|object|fun|val|var|typealias)\b|@`)
 	javaComponent = regexp.MustCompile(`@(?:Service|Repository|Component|Mapper|Named|Singleton|ApplicationScoped|RequestScoped|Stateless)\b|\bextends\s+\w*Repository\s*<`)
 
-	pyClass = regexp.MustCompile(`(?m)^[ \t]*class[ \t]+(\w+)[ \t]*(?:\(([^)]*)\))?`)
+	kotlinAlias       = regexp.MustCompile(`(?m)^\s*import\s+([\w.]+)\s+as\s+(\w+)`)
+	kotlinConstructor = regexp.MustCompile(`(?:@[\w.]+\s*)*(?:\b(?:public|protected|private|internal)\s+)?\bconstructor\b`)
+
+	pyClass = regexp.MustCompile(`(?m)^[ \t]*class[ \t]+(\w+)[ \t]*(?:\[[^()\n]*\][ \t]*)?(?:\(([^)]*)\))?`)
 	pyTop   = regexp.MustCompile(`(?m)^(?:(?:(?:async[ \t]+)?def|class)[ \t]+(\w+)|([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=(?:[^=]|$))`)
 	pyName  = regexp.MustCompile(`\b[A-Za-z_]\w*`)
 	pyStar  = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]*\*`)
 	pyAlias = regexp.MustCompile(`\b([\w.]+)[ \t]+as[ \t]+(\w+)`)
-	pyAttr  = regexp.MustCompile(`\b(\w+)\.(\w+)`)
+	pyAttr  = regexp.MustCompile(`\b\w+(?:\.\w+)+`)
 )
 
 func extractLinks(p string, body []byte) linkFacts {
@@ -69,6 +72,7 @@ func javaLinks(text string) linkFacts {
 	if m := javaPackage.FindStringSubmatch(text); m != nil {
 		l.pkg = m[1]
 	}
+	alias := aliases(kotlinAlias, text)
 	depth, at := 0, 0
 	for _, m := range javaType.FindAllStringSubmatchIndex(text, -1) {
 		name := text[m[2]:m[3]]
@@ -79,9 +83,23 @@ func javaLinks(text string) linkFacts {
 		if depth == 0 {
 			l.top = append(l.top, name)
 		}
-		l.types[name] = append(l.types[name], javaSupers(typeHeader(text[m[1]:]))...)
+		supers := l.types[name]
+		for _, s := range javaSupers(typeHeader(text[m[1]:])) {
+			supers = append(supers, cmp.Or(alias[s], s))
+		}
+		l.types[name] = supers
 	}
 	return l
+}
+
+// aliases maps each local name of the "x.Y as Z" re finds to the last part of
+// what it stands for.
+func aliases(re *regexp.Regexp, text string) map[string]string {
+	out := map[string]string{}
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		out[m[2]] = m[1][strings.LastIndexByte(m[1], '.')+1:]
+	}
+	return out
 }
 
 // javaCode is Java or Kotlin text without its comments and string contents,
@@ -166,6 +184,7 @@ func typeHeader(s string) string {
 
 // javaSupers are the simple names after extends, implements or Kotlin's colon.
 func javaSupers(header string) []string {
+	header = kotlinConstructor.ReplaceAllString(header, "")
 	at := javaSuper.FindStringIndex(header)
 	if at == nil {
 		return nil
@@ -196,23 +215,24 @@ func pythonLinks(text string) linkFacts {
 	for _, m := range pyStar.FindAllStringSubmatch(text, -1) {
 		l.stars[m[1]] = true
 	}
-	alias := map[string]string{} // local name -> the module's own last part
-	for _, m := range pyAlias.FindAllStringSubmatch(text, -1) {
-		alias[m[2]] = m[1][strings.LastIndexByte(m[1], '.')+1:]
-	}
-	for _, m := range pyAttr.FindAllStringSubmatch(text, -1) {
-		on := cmp.Or(alias[m[1]], m[1])
-		if l.attrs[on] == nil {
-			l.attrs[on] = map[string]bool{}
+	alias := aliases(pyAlias, text)
+	for _, chain := range pyAttr.FindAllString(text, -1) {
+		parts := strings.Split(chain, ".")
+		for i, n := range parts[1:] {
+			on := cmp.Or(alias[parts[i]], parts[i])
+			if l.attrs[on] == nil {
+				l.attrs[on] = map[string]bool{}
+			}
+			l.attrs[on][n] = true
 		}
-		l.attrs[on][m[2]] = true
 	}
 	for _, m := range pyClass.FindAllStringSubmatch(text, -1) {
 		supers := l.types[m[1]]
 		for s := range strings.SplitSeq(withoutBrackets(m[2]), ",") {
 			// metaclass=ABCMeta is no base.
 			if s = strings.TrimSpace(s); s != "" && !strings.Contains(s, "=") {
-				supers = append(supers, s[strings.LastIndexByte(s, '.')+1:])
+				s = s[strings.LastIndexByte(s, '.')+1:]
+				supers = append(supers, cmp.Or(alias[s], s))
 			}
 		}
 		l.types[m[1]] = supers

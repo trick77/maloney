@@ -178,6 +178,60 @@ var linkCases = []linkCase{
 		entry: "web/h.go",
 		sink:  "db/u_a.go",
 	},
+	{
+		name: "kotlin implementation with an annotated constructor and an aliased interface",
+		files: map[string]string{
+			"web/Web.kt":   "package web\nimport svc.Users\n@RestController\nclass Web(val users: Users)\n",
+			"svc/Users.kt": "package svc\ninterface Users\n",
+			"db/Sql.kt":    "package db\nimport svc.Users as Port\n@Service\nclass Sql @Autowired internal constructor(private val db: Db) : Port {}\n",
+		},
+		entry: "web/Web.kt",
+		sink:  "db/Sql.kt",
+	},
+	{
+		name: "python generic class with an aliased base",
+		files: map[string]string{
+			"app/routes.py": "from app.ports import Repo\n\n@router.get(\"/i\")\ndef get(repo: Repo): return repo.find()\n",
+			"app/ports.py":  "class Repo: pass\n",
+			"app/db.py":     "from app.ports import Repo as Port\n\nclass Sql[T: list[int]](Port): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/db.py",
+	},
+	{
+		name: "python package used by its full name",
+		files: map[string]string{
+			"app/routes.py":            "import app.services\n\n@router.get(\"/i\")\ndef get(): return app.services.find()\n",
+			"app/services/__init__.py": "from .invoice import *\n",
+			"app/services/invoice.py":  "def find(): pass\n",
+		},
+		entry: "app/routes.py",
+		sink:  "app/services/invoice.py",
+	},
+	{
+		name: "go interface of a package named v1",
+		files: map[string]string{
+			"go.mod":        "module acme.test/shop\n",
+			"web/h.go":      "package web\n\nimport \"acme.test/shop/api/v1\"\n\ntype H struct{ users v1.Users }\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n",
+			"api/v1/api.go": "package v1\n\ntype Users interface{ Find(q string) error }\n",
+			"db/u.go":       "package db\n\nfunc (d *DB) Find(q string) error { return nil }\n",
+		},
+		entry: "web/h.go",
+		sink:  "db/u.go",
+	},
+	{
+		name: "go store that embeds many",
+		files: map[string]string{
+			"go.mod":   "module acme.test/shop\n",
+			"web/h.go": goUsersHandler,
+			"db/all.go": "package db\n\ntype Store struct {\n\tA\n\tB\n\tC\n\tD\n\tE\n\tF\n\tG\n\tH\n\tI\n\tUsers\n\tOrders\n}\n" +
+				"\ntype (\n\tA struct{}\n\tB struct{}\n\tC struct{}\n\tD struct{}\n\tE struct{}\n\tF struct{}\n\tG struct{}\n\tH struct{}\n\tI struct{}\n)\n",
+			"db/orders.go": "package db\n\ntype Orders struct{}\n\nfunc (Orders) Drop() error { return nil }\n",
+			"db/users.go":  "package db\n\ntype Users struct{}\n\nfunc (Users) Find(q string) error { return nil }\n",
+		},
+		entry: "web/h.go",
+		sink:  "db/users.go",
+	},
 }
 
 const goUsersHandler = "package web\n\ntype Users interface {\n\tFind(q string) error\n\tDrop() error\n}\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { h.users.Find(\"\") }\n"
@@ -280,6 +334,14 @@ func TestNoLink(t *testing.T) {
 			from: "a/Web.java", to: "a/Dto.java",
 		},
 		{
+			name: "go names that only look like the package's",
+			files: map[string]string{
+				"web/h.go": "package web\n\ntype H struct{ status int }\n\nfunc (h *H) Delete(w http.ResponseWriter, r *http.Request) {\n\tconfig := 1\n\t_ = H{status: config}\n}\n",
+				"web/a.go": "package web\n\nvar config, status, web int\n\nfunc Delete() {}\n",
+			},
+			from: "web/h.go", to: "web/a.go",
+		},
+		{
 			name: "go blank identifier and init",
 			files: map[string]string{
 				"web/h.go": "package web\n\nfunc init() {}\n\nfunc (h *H) Get(w http.ResponseWriter, r *http.Request) { _ = r }\n",
@@ -326,6 +388,36 @@ func TestImplementationsBounded(t *testing.T) {
 	want := []string{"core/Job.java", "jobs/JA.java", "jobs/JB.java", "jobs/JC.java", "jobs/Z.java"}
 	if !slices.Equal(f.Imports, want) {
 		t.Errorf("leads to %v, want %v", f.Imports, want)
+	}
+}
+
+// A Go file that does not parse gives what it can, and no panic.
+func TestParseGoBroken(t *testing.T) {
+	const src = "package web\n\nimport \"x/y\"\n\ntype H struct{ y.Z }\n\ntype I interface{ Find(q string) error }\n\n" +
+		"func (h *H) Get(a, b int) (c error) {\n\tfor k, v := range m { _ = T{k: v} }\n\treturn\n}\n"
+	for i := range len(src) {
+		parseGo([]byte(src[:i]))
+		parseGo([]byte(src[:i] + "}{)(" + src[i:]))
+	}
+	if g := parseGo([]byte(src + "func (")); g.ifaces["I"] == nil || g.methods["H"] == nil {
+		t.Errorf("a broken end loses what stands before it: %+v", g)
+	}
+}
+
+// A service that asks who the user is stays behind the one controller it
+// serves; a check many of them share goes first.
+func TestOrderOwnAuthStays(t *testing.T) {
+	files := map[string]string{
+		"core/rights.py": "def has_permission(u): pass\n",
+		"svc/invoice.py": "def is_owner(u, i): pass\n",
+	}
+	for _, n := range []string{"a", "b", "c"} {
+		files["api/"+n+".py"] = "from core.rights import has_permission\n\n@router.get(\"/" + n + "\")\ndef get(): pass\n"
+	}
+	files["api/b.py"] = "from svc.invoice import is_owner\n" + files["api/b.py"]
+	want := []string{"core/rights.py", "api/a.py", "api/b.py", "svc/invoice.py", "api/c.py"}
+	if got := mustOrder(t, files).Paths(); !slices.Equal(got, want) {
+		t.Errorf("order %q, want %q", got, want)
 	}
 }
 

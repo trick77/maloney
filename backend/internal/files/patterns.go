@@ -191,7 +191,9 @@ var AuthPatterns = map[Ecosystem][]Pattern{
 	React: {
 		jsServerAuth,
 		jsAccessCheck,
-		content("auth-library", `['"](?:react-oidc-context|keycloak-js|oidc-client(?:-ts)?|next-auth(?:/\w+)?|@auth0/[\w-]+|@azure/msal-\w+)['"]`),
+		// Not the hook packages (next-auth/react, @auth0/auth0-react): every
+		// component that shows the user's name imports one.
+		content("auth-library", `['"](?:keycloak-js|oidc-client(?:-ts)?|next-auth/(?:jwt|middleware|providers/\w+)|@auth0/(?:nextjs-auth0|auth0-spa-js)|@azure/msal-(?:browser|node))['"]`),
 	},
 	Python: {
 		content("auth-library", `(?m)^[ \t]*(?:import|from)[ \t]+(?:jwt|jose|authlib|oauthlib|passlib|bcrypt|argon2|flask_login|flask_jwt_extended|itsdangerous|casbin)\b`),

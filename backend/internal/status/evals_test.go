@@ -484,7 +484,7 @@ func (s *silent) Ask(_ context.Context, _, _ string, schema llm.Schema) (string,
 	return `{"verdicts": [], "needs": []}`, llm.CallCost{Answered: true}, llm.OutcomeOK, nil
 }
 
-// answeredRun stores a run of day at path of whose 170 scans answered did.
+// answeredRun stores a run of day at path of whose 190 scans answered did.
 func answeredRun(t *testing.T, path, day string, answered int) (string, []byte) {
 	t.Helper()
 	r, err := evals.Record(t.Context(), evals.Options{Asker: &silent{answered}, Count: func(s string) int { return len(s) / 4 },
@@ -492,8 +492,8 @@ func answeredRun(t *testing.T, path, day string, answered int) (string, []byte) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, of := r.Scans(); got != answered || of != 170 {
-		t.Fatalf("%d of %d scans answered, want %d of 170", got, of, answered)
+	if got, of := r.Scans(); got != answered || of != 190 {
+		t.Fatalf("%d of %d scans answered, want %d of 190", got, of, answered)
 	}
 	return instanceRun(t, path, day, func(out *evals.Report) {
 		r.Corpus, r.Prompts = out.Corpus, out.Prompts
@@ -517,7 +517,7 @@ func TestEvals_unanswered(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	for day, answered := range map[string]int{"2027-01-02": 170, "2027-01-03": 153, "2027-01-04": 152, "2027-01-05": 3, "2027-01-06": 0} {
+	for day, answered := range map[string]int{"2027-01-02": 190, "2027-01-03": 171, "2027-01-04": 170, "2027-01-05": 3, "2027-01-06": 0} {
 		answeredRun(t, path, day, answered)
 	}
 	rec, err := d.Evals.Recorded()
@@ -575,7 +575,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
 	h := d.evals(recordedRef(t), d.Evals.Recorded)
-	name, raw := answeredRun(t, path, "2027-01-04", 152)
+	name, raw := answeredRun(t, path, "2027-01-04", 170)
 	id := "instance-" + strings.TrimSuffix(name, ".json")
 	runs := inventedRuns(t)
 	shipped, oldest := runs[0].ID, runs[len(runs)-1].ID
@@ -592,7 +592,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	if got := shownRun(t, all); got != shipped {
 		t.Errorf("%s is shown, want the shipped %s", got, shipped)
 	}
-	wantAll(t, all, "No complete run on this instance yet: the run shown below ships with the release.", `>152 of 170 scans answered<`)
+	wantAll(t, all, "No complete run on this instance yet: the run shown below ships with the release.", `>170 of 190 scans answered<`)
 	wantAll(t, open("?run="+oldest), "No complete run on this instance yet: the run shown below ships with the release and did not record its corpus and prompts, "+
 		"so its figures are not those of this release.")
 	all = open("?run=" + id)
@@ -613,7 +613,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	wantAll(t, textOf(all), "No complete run on this instance has this release's corpus and prompts on record yet: "+
 		"the run shown below ships with the release, made with "+runs[0].Model+" .")
 
-	older, _ := answeredRun(t, path, "2027-01-02", 153)
+	older, _ := answeredRun(t, path, "2027-01-02", 171)
 	all = open("")
 	if got := shownRun(t, all); got != "instance-"+strings.TrimSuffix(older, ".json") || strings.Contains(all, `class="panel origin"`) {
 		t.Errorf("%s is shown, want the older complete run", got)

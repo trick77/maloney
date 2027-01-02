@@ -452,22 +452,23 @@ func TestFilesByRepository(t *testing.T) {
 		Read: []store.ReadFile{{Path: "a.go", OID: "1"}, {Path: "b.go", OID: "1"}, {Path: "c.go", OID: "1"}}}, t0))
 	s.must(store.EndScan(ctx, s.db, first, store.ScanCompleted, store.EndChunkLimit, t0))
 	next := newScan("alpha", "PAY", "api", "c2", 3)
-	next.FilesUnchanged, next.Forget = 2, []string{"a.go"}
+	next.FilesUnchanged, next.FilesClientUnread, next.Forget = 2, 1200, []string{"a.go"}
 	second, err := store.InsertScan(ctx, s.db, next, t0)
 	s.must(err)
 	s.must(store.AdvanceCursor(ctx, s.db, second, store.Advance{Scanned: 1, Read: []store.ReadFile{{Path: "a.go", OID: "2"}}}, t0))
 	// Found too large since: it says nothing about the files.
 	s.tooLarge("alpha", "PAY", "api", t0)
 
-	row := func(repo, read, unchanged, left string) string {
+	row := func(repo, read, unchanged, left, client string) string {
 		return `<span class="name">` + repo + `</span></th>
       <td class="num" data-label="Read">` + read + `</td>
       <td class="num" data-label="Unchanged">` + unchanged + `</td>
-      <td class="num" data-label="Not read yet"` + left + `</td>`
+      <td class="num" data-label="Not read yet"` + left + `</td>
+      <td class="num" data-label="Client, left out">` + client + `</td>`
 	}
 	wantAll(t, page(t, d, path), `<p>All in Bitbucket project <span class="code">PAY</span>.</p>`,
-		row("api", "1", "2", `>2<span class="of"> of 5</span>`),
-		row("legacy", "38", "0", ` title="Not known until the next scan">–`))
+		row("api", "1", "2", `>2<span class="of"> of 5</span>`, "1,200"),
+		row("legacy", "38", "0", ` title="Not known until the next scan">–`, "0"))
 
 	// Two projects: each row names its own.
 	s.must(store.EndScan(ctx, s.db, second, store.ScanCompleted, "", t0))

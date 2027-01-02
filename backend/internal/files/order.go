@@ -54,8 +54,14 @@ type File struct {
 	Ecosystem  Ecosystem
 	EntryPoint bool
 	Sink       bool
-	// Auth: it checks a token, a login or a right (AuthPatterns).
+	// Auth: it checks a token, a login or a right (AuthPatterns). Never a
+	// client file: a check in the browser protects nothing.
 	Auth bool
+	// Client: the file runs in a browser only (sideOf).
+	Client bool
+	// Quiet: client code without a sink. A scan does not read it on its own;
+	// it stays in the plan, so that the judge can still ask for it.
+	Quiet bool
 	// Imports are the scanned files this one leads to, sorted: those it
 	// imports, and those no import line names (link).
 	Imports []string
@@ -70,7 +76,7 @@ type Skipped struct {
 }
 
 // Plan is the scan order of one tree: the same tree always yields the same
-// Files. A scan reads Files or, in that order, some of them.
+// Files. A scan reads Files but the quiet ones or, in that order, some of them.
 type Plan struct {
 	Files []File
 	// Skipped is sorted by path.
@@ -80,15 +86,24 @@ type Plan struct {
 
 	at map[string]int // path -> index in Files
 	ix *index
+	// backend: a file is code of a backend.
+	backend bool
 }
 
-// Paths is the scan order.
+// Paths is the scan order of the files a scan reads, the quiet ones left out.
 func (p *Plan) Paths() []string {
-	out := make([]string, len(p.Files))
-	for i, f := range p.Files {
-		out[i] = f.Path
+	out := make([]string, 0, len(p.Files))
+	for _, f := range p.Files {
+		if !f.Quiet {
+			out = append(out, f.Path)
+		}
 	}
 	return out
+}
+
+// ClientOnly reports whether the tree holds client code and no backend.
+func (p *Plan) ClientOnly() bool {
+	return !p.backend && slices.ContainsFunc(p.Files, func(f File) bool { return f.Client })
 }
 
 // HashPaths identifies the ordered list of files a scan reads: hex SHA-256
@@ -185,15 +200,17 @@ type facts struct {
 	links   linkFacts
 }
 
-// Order builds the plan: first the files that decide on access, are no entry
-// points and serve none or more than maxOwnAuth of them (by path, at most
-// maxAuthFirst), each followed by up to maxLinksPerAuth
-// files it leads to; then the entry-point files (by path), each followed by the
-// files it leads to (File.Imports) that are not placed yet and are no entry
-// points themselves (breadth-first, at most MaxImportsPerEntry); then the
-// remaining files with a sink or deciding on access (by path); then the rest (by
-// path). A file that cannot be read, holds a NUL byte or carries
-// a generated-code header is skipped with its reason; the checks run on the
+// Order builds the plan, server code before client code. Of the server code
+// first the files that decide on access, are no entry points and serve none or
+// more than maxOwnAuth of them (by path, at most maxAuthFirst), each followed by
+// up to maxLinksPerAuth files it leads to; then the entry-point files (by path),
+// each followed by the files it leads to (File.Imports) that are not placed yet
+// and are no entry points themselves (breadth-first, at most
+// MaxImportsPerEntry); then the remaining files with a sink or deciding on
+// access (by path); then the rest (by path). Of the client code the files with a
+// sink, then the quiet ones: what it can do to other users shows in a sink,
+// while a server's missing check shows in no pattern. A file that cannot be
+// read, holds a NUL byte or carries a generated-code header is skipped with its reason; the checks run on the
 // text Decode gives. A ctx error fails the plan, and so does a source that
 // answers no read any more (gitrepo.ErrReaderBroken): skipping every file
 // after it would cut the plan short and change its Hash.
@@ -201,6 +218,7 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 	entries := slices.Clone(src.Entries())
 	slices.SortFunc(entries, func(a, b gitrepo.Entry) int { return cmp.Compare(a.Path, b.Path) })
 	layout := NewLayout(entries)
+	mods := readModules(ctx, src, entries, layout)
 
 	plan := &Plan{SkippedByReason: map[string]int{}, at: map[string]int{}}
 	skip := func(p, reason string) {
@@ -238,9 +256,17 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 			skip(e.Path, ReasonGenerated)
 			continue
 		}
-		f := facts{File: File{Path: e.Path, Ecosystem: eco}, imports: extractImports(e.Path, body), links: extractLinks(e.Path, body)}
+		runs, eco := mods.sideOf(e.Path, eco, body)
+		f := facts{File: File{Path: e.Path, Ecosystem: eco, Client: runs == clientSide},
+			imports: extractImports(e.Path, body), links: extractLinks(e.Path, body)}
 		f.EntryPoint, f.Sink = signals(f.Ecosystem, e.Path, body)
-		f.Auth = anyMatch(AuthPatterns[f.Ecosystem], e.Path, body)
+		f.Auth = !f.Client && anyMatch(AuthPatterns[f.Ecosystem], e.Path, body)
+		if f.Client {
+			// A page or a JSON file is of no framework's ecosystem itself.
+			f.Sink = f.Sink || anyMatch(clientSinks, e.Path, body)
+			f.Quiet = !f.Sink
+		}
+		plan.backend = plan.backend || backend(f.File, runs)
 		symbols[e.Path] = declarations(e.Path, body)
 		if path.Base(e.Path) == "go.mod" {
 			goMods[dir(e.Path)] = body
@@ -293,7 +319,7 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		for n := 0; len(queue) > 0 && n < limit && len(seen) <= maxVisits; {
 			p := queue[0]
 			queue = queue[1:]
-			if seen[p] || byPath[p].EntryPoint {
+			if seen[p] || byPath[p].EntryPoint || byPath[p].Client {
 				continue
 			}
 			seen[p] = true
@@ -308,7 +334,7 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 	// are not left to the tail the chunk limit cuts.
 	serves := map[string]int{} // file -> the entry points that lead to it
 	for i := range kept {
-		if kept[i].EntryPoint {
+		if kept[i].EntryPoint && !kept[i].Client {
 			for _, p := range kept[i].Imports {
 				serves[p]++
 			}
@@ -326,14 +352,16 @@ func Order(ctx context.Context, src Source) (*Plan, error) {
 		}
 	}
 	for i := range kept {
-		if kept[i].EntryPoint {
+		if kept[i].EntryPoint && !kept[i].Client {
 			placeWithLinks(&kept[i], MaxImportsPerEntry)
 		}
 	}
-	for _, signal := range []bool{true, false} {
-		for i := range kept {
-			if !placed(kept[i].Path) && (!signal || kept[i].Sink || kept[i].Auth) {
-				place(&kept[i])
+	for _, client := range []bool{false, true} {
+		for _, signal := range []bool{true, false} {
+			for i := range kept {
+				if !placed(kept[i].Path) && kept[i].Client == client && (!signal || kept[i].Sink || kept[i].Auth) {
+					place(&kept[i])
+				}
 			}
 		}
 	}

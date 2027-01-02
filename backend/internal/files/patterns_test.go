@@ -90,6 +90,10 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"sink/angular/eval":               {`new Function(src)()`, `new Map()`},
 	"sink/angular/inner-html":         {`el.innerHTML = html;`, `el.textContent = html;`},
 	"sink/angular/token-in-storage":   {`localStorage.setItem('token', t)`, `localStorage.setItem('theme', t)`},
+	"sink/angular/srcdoc":             {`<iframe [srcdoc]="page">`, `<iframe [src]="page">`},
+	"sink/angular/settings-file":      {"src/environments/environment.prod.ts", "src/app/environment.service.html"},
+	"sink/react/srcdoc":               {`<iframe srcDoc={page} />`, `<iframe src={page} />`},
+	"sink/react/settings-file":        {"public/config.json", "src/app/reconfig.ts"},
 	"sink/react/dangerous-html":       {`dangerouslySetInnerHTML={{ __html: x }}`, `<p>{x}</p>`},
 	"sink/react/javascript-url":       {`<a href="javascript:void(0)">`, `<a href="/home">`},
 	"sink/react/eval":                 {`eval(x)`, `retrieval(x)`},
@@ -114,11 +118,6 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"sink/other/world-writable":   {"chmod -R 777 /app", "chmod 755 /app"},
 	"sink/other/proxy-config":     {"autoindex on;", "autoindex off;"},
 
-	"sink/common/private-key":    {"-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN CERTIFICATE-----"},
-	"sink/common/cloud-token":    {"key = AKIAABCDEFGHIJKLMNOP", "key = AKIA"}, // ship:allow-secret: fake key shape
-	"sink/common/secret-literal": {`private static final String DB_PASSWORD = "hunter22";`, `String password = request.getParameter("p");`},
-	"sink/other/secret-config":   {"spring.datasource.password=hunter22", "spring.datasource.password=${DB_PASSWORD}"},
-
 	"auth/java/security-config":      {"@Bean SecurityFilterChain chain(HttpSecurity http) {", "@Bean FilterChain chain() {"},
 	"auth/java/auth-extension":       {"class Tokens extends OncePerRequestFilter {", "private final PermissionEvaluator rights;"},
 	"auth/java/token":                {"Jwts.parserBuilder()", "Joints.parser()"},
@@ -142,6 +141,14 @@ var patternSamples = map[string]struct{ pos, neg string }{
 	"auth/python/django-extension":   {"class IsOwner(permissions.BasePermission):", "class Owner(models.Model):"},
 	"auth/python/access-check":       {"def has_permission(self, request, view):", "def parse_tokens(text):"},
 	"auth/other/oidc-config":         {"issuer-uri: https://id.example", "service-uri: https://a.example"},
+
+	"sink/common/private-key":     {"-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN CERTIFICATE-----"},
+	"sink/common/cloud-token":     {"key = AKIAABCDEFGHIJKLMNOP", "key = AKIA"},                                                              // ship:allow-secret: fake key shape
+	"sink/common/jwt":             {"const t = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl'", "const t = 'eyJhbGciOiJIUzI1NiJ9'"}, // ship:allow-secret: fake token shape
+	"sink/common/basic-auth":      {"headers.set('X', 'Basic c3ZjOmh1bnRlcjIyMg==')", "headers.set('X', 'Basic ' + value)"},                  // ship:allow-secret: fake credential shape
+	"sink/common/url-credentials": {"amqp://svc:hunter22@mq.internal", "https://host:8080/a@b"},                                              // ship:allow-secret: fake credential shape
+	"sink/common/secret-literal":  {`private static final String DB_PASSWORD = "hunter22";`, `String password = request.getParameter("p");`},
+	"sink/other/secret-config":    {"spring.datasource.password=hunter22", "spring.datasource.password=${DB_PASSWORD}"},
 }
 
 func TestPatternSamples(t *testing.T) {

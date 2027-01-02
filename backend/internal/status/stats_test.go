@@ -133,6 +133,7 @@ func TestFindingsTab(t *testing.T) {
 		tileOf("Findings created", "34"),
 		// 3 of 30: 27 critical and 3 muted ones reported in the period
 		tileOf("Muted", "10%")+`<dd class="n">3 of 30 reported</dd>`,
+		tileOf("Risk accepted", "0%")+`<dd class="n">0 of 30 reported</dd>`,
 		`<span class="l">Critical</span>`+meterOf("100.00%")+`<b>28</b>`,
 		meterOf("14.29%")+`<b>4</b>`,
 		`<span class="l">Unjudged</span>`+meterOf("")+`<b>0</b>`,

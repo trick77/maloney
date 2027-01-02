@@ -269,14 +269,21 @@ func (v *findingsStats) funnel(f store.FindingFigures) {
 		v.Statuses = append(v.Statuses, bar{Label: capital(s.label), Title: s.title, Value: strconv.Itoa(n), Width: width(n, most)})
 	}
 	v.Funnel = []tile{{Label: "Findings created", Title: "every finding the model raised", Value: strconv.Itoa(total)}}
-	muted := tile{Label: "Muted", Title: "findings reported in the period and marked a false positive since"}
-	if f.Reported >= minReported {
-		muted.Value = percent(f.ReportedMuted, f.Reported)
-		muted.Note = fmt.Sprintf("%d of %d reported", f.ReportedMuted, f.Reported)
-	} else {
-		muted = muted.withheld(fewReported)
+	for _, m := range []struct {
+		tile
+		n int
+	}{
+		{tile{Label: "Muted", Title: "findings reported in the period and marked a false positive since"}, f.ReportedMuted},
+		{tile{Label: "Risk accepted", Title: "findings reported in the period and accepted as a risk since"}, f.ReportedAccepted},
+	} {
+		if f.Reported >= minReported {
+			m.Value = percent(m.n, f.Reported)
+			m.Note = fmt.Sprintf("%d of %d reported", m.n, f.Reported)
+		} else {
+			m.tile = m.withheld(fewReported)
+		}
+		v.Funnel = append(v.Funnel, m.tile)
 	}
-	v.Funnel = append(v.Funnel, muted)
 }
 
 // tooFew is why the figures over the critical findings are withheld, "" for

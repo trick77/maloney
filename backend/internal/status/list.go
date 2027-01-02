@@ -186,6 +186,9 @@ func (d Deps) findingRow(t *config.Team, l store.ListedFinding, now time.Time) f
 	case l.State == store.StateMuted:
 		v.State = cell{Text: "Muted", Class: "off", Title: "marked a false positive in a report PR"}
 		if m := l.Mute; m != nil {
+			if m.Kind == store.MuteAcceptedRisk {
+				v.State.Text, v.State.Title = "Risk accepted", "accepted as a risk in a report PR, not reported again"
+			}
 			v.Notes = append(v.Notes, "By "+oneLine(m.MutedBy)+", "+ago(m.CreatedAt, now))
 			if m.Reason != nil {
 				v.Notes = append(v.Notes, strings.TrimSpace(scan.Clean(*m.Reason)))

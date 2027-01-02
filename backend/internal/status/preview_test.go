@@ -175,6 +175,22 @@ func seedPreview(t *testing.T, d Deps, now time.Time) {
 		comment_id = id, reported_at = created_at WHERE scan_id = ? AND status = ?`, api, store.FindingCritical)
 	s.must(err)
 
+	for i, m := range []struct{ headline, kind, reason string }{
+		{"Role check missing in the refund handler", store.MuteFalsePositive, "the proxy checks the role"},
+		{"Weak cipher for the link token", store.MuteAcceptedRisk, "a stronger one makes the URL too long, the token is not sensitive"},
+	} {
+		critical := "critical"
+		at := dayStart(1).Add(83 * time.Minute)
+		ids, err := store.InsertFindings(t.Context(), d.DB, []store.Finding{{ScanID: api, TeamSlug: team, Project: "PAY",
+			Repo: "payment-api", Day: at.Format(time.DateOnly), File: "internal/link/token.go", Line: 20 + i, EndLine: 20 + i,
+			Category: "crypto_misuse", Headline: m.headline, Explanation: markExplain, Attack: markAttack,
+			Evidence: []string{m.headline}, EvidenceHashes: []string{m.headline}, Fingerprint: "fp",
+			Status: store.FindingCritical, JudgeReason: &critical, ReportedAt: &at}})
+		s.must(err)
+		_, _, err = store.InsertMute(t.Context(), d.DB, ids[0], 1287, int64(900+i), "alice", m.kind, m.reason, at)
+		s.must(err)
+	}
+
 	gw := s.ended(team, "PAY", "card-gateway", "51ab0c9e2d7f4410", store.ScanCompleted, "", dayStart(6), dayStart(5).Add(40*time.Minute))
 	s.findings(gw, team, "PAY", "card-gateway", store.FindingJudgedDropped, 4)
 	s.findings(gw, team, "PAY", "card-gateway", store.FindingNotCritical, 1)

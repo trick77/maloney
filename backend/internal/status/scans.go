@@ -544,7 +544,7 @@ var statusCounts = []struct{ status, label, class, title string }{
 	{store.FindingJudgedDropped, "dropped", "mute", "dropped by the judge"},
 	{store.FindingRepeat, "repeat", "mute", "seen before, inherits the earlier verdict"},
 	{store.FindingDroppedValidation, "invalid", "mute", "dropped in validation (evidence not found, secret in text, ...)"},
-	{store.FindingMuted, "muted", "mute", "marked a false positive in a report PR"},
+	{store.FindingMuted, "muted", "mute", "marked a false positive or an accepted risk in a report PR"},
 }
 
 // counts are the non-zero finding counts.

@@ -33,4 +33,4 @@ Bind the id as a parameter.
 
 Vorschlag eines Modells, nicht getestet: vor dem Übernehmen prüfen.
 
-Fehlalarm? Auf diesen Kommentar mit genau `Fehlalarm` antworten, dann wird der Befund stummgeschaltet. Nach einem Doppelpunkt kann eine Begründung folgen. Echter Befund, aber das Risiko ist akzeptiert? Mit `Risiko akzeptiert: <Begründung>` antworten, die Begründung ist Pflicht.
+Fehlalarm? Auf diesen Kommentar mit genau `Fehlalarm` antworten, dann wird der Befund stummgeschaltet. Nach einem Doppelpunkt kann eine Begründung folgen. Echter Befund, aber das Risiko ist akzeptiert? Mit `Risiko akzeptiert: <Begründung>` antworten, die Begründung ist Pflicht und darf kein Secret, keinen Commit-Hash und kein anderes langes Token enthalten. Ohne Bestätigung in diesem Thread wurde nichts stummgeschaltet: neu antworten, eine Antwort zu bearbeiten bewirkt nichts.

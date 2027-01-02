@@ -98,7 +98,8 @@ const judgedFlaw = `(o.status IN ('` + FindingCritical + `', '` + FindingNotCrit
 
 // ListFindings are the team's judged findings matching the filter, newest
 // first, one entry per flaw however often it was found again. A finding the
-// judge dropped is none.
+// judge dropped is none. Its Mute is the newest given on one of the flaw's own
+// rows; only without one, another finding's that shares a line with it.
 func ListFindings(ctx context.Context, q Querier, f FindingFilter) ([]ListedFinding, error) {
 	states, err := jsonList(f.States)
 	if err != nil {
@@ -138,7 +139,8 @@ func ListFindings(ctx context.Context, q Querier, f FindingFilter) ([]ListedFind
 		    SELECT o.id, o.resolved_at,
 		           CASE o.status WHEN ?7 THEN ?8 ELSE o.status END AS verdict,
 		           o.status = ?7 AS muted,
-		           (`+flawMutes+` ORDER BY m.id DESC LIMIT 1) AS mute_id,
+		           (`+flawMutes+` ORDER BY EXISTS (SELECT 1 FROM findings x WHERE `+flawRows+` AND x.id = m.finding_id) DESC,
+		            m.id DESC LIMIT 1) AS mute_id,
 		           `+flawSeen+` AS seen_id,
 		           (SELECT x.id FROM findings x WHERE `+flawRows+` AND x.scan_pr_id IS NOT NULL
 		            ORDER BY x.reported_at DESC, x.id DESC LIMIT 1) AS posted_id

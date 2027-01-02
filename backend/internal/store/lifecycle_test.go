@@ -213,6 +213,42 @@ func TestListFindingsMutedRow(t *testing.T) {
 	}
 }
 
+// Two flaws joined by a repeat quoting both lines: each shows its own mute,
+// not the other's newer one. One without its own shows the other's.
+func TestListFindingsOwnMuteFirst(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	_, ids := judged(t, db, "c1", t0, map[string]string{"one": FindingCritical, "two": FindingCritical})
+	repeatIn(t, db, "c2", ids["one"], 3, "one", "two")
+	kindOf := func(id int64) string {
+		t.Helper()
+		got, err := ListFindings(ctx, db, FindingFilter{Team: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range got {
+			if l.Finding.ID == id && l.Mute != nil {
+				return l.Mute.Kind
+			}
+		}
+		return ""
+	}
+	if _, _, err := InsertMute(ctx, db, ids["two"], 17, 7, "bob", MuteFalsePositive, "", t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := kindOf(ids["one"]); got != MuteFalsePositive {
+		t.Errorf("without its own mute = %q, want the other's", got)
+	}
+	// Given on "one" first, so older than the one on "two".
+	exec(t, db, `UPDATE mutes SET id = 100 WHERE finding_id = ?`, ids["two"])
+	exec(t, db, `INSERT INTO mutes (id, team_slug, project_key, repo_slug, file, evidence_hashes, finding_id, pr_id, comment_id,
+		muted_by, kind, reason) SELECT 1, team_slug, project_key, repo_slug, file, evidence_hashes, id, 17, 8, 'alice', ?, 'why'
+		FROM findings WHERE id = ?`, MuteAcceptedRisk, ids["one"])
+	if one, two := kindOf(ids["one"]), kindOf(ids["two"]); one != MuteAcceptedRisk || two != MuteFalsePositive {
+		t.Errorf("mutes = %q and %q, want each its own", one, two)
+	}
+}
+
 // The open critical flaws and the live report PRs holding them: one posted for
 // a repeat counts for its flaw, a closed PR holds none, a fixed, muted or not
 // critical finding counts nowhere.

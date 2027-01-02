@@ -409,7 +409,7 @@ func TestMuteReply(t *testing.T) {
 		// An accepted risk needs its reason, and only the risk can be accepted.
 		"Risiko akzeptiert", "risk accepted.", "Risiko akzeptiert:", "risk accepted: \n", "Risiko akzeptiert:\u202e",
 		"Akzeptiert: fixen wir morgen", "accepted: we fix it tomorrow", "Risiko nicht akzeptiert: zu hoch",
-		"Is the risk accepted: yes or no?"}
+		"Is the risk accepted: yes or no?", "risk accepted: .", "Risiko akzeptiert: <Begründung>", "risk accepted: <reason>"}
 	for _, s := range yes {
 		if kind, reason, ok := MuteReply(s); !ok || kind != store.MuteFalsePositive || reason != "" {
 			t.Errorf("MuteReply(%q) = %q, %q, %v; want a false positive without a reason", s, kind, reason, ok)

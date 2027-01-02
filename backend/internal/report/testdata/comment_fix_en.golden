@@ -33,4 +33,4 @@ Bind the id as a parameter.
 
 Proposed by a model, not tested: review before you apply it.
 
-False positive? Reply to this comment with exactly `false positive` to mute the finding. A reason may follow after a colon. Real, but you accept the risk? Reply with `risk accepted: <reason>`, the reason is required.
+False positive? Reply to this comment with exactly `false positive` to mute the finding. A reason may follow after a colon. Real, but you accept the risk? Reply with `risk accepted: <reason>`, the reason is required and must hold no secret, commit hash or other long token. Without a confirmation in this thread nothing was muted: reply again, editing a reply has no effect.

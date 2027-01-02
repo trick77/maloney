@@ -124,8 +124,9 @@ func HashPaths(paths []string) string {
 
 // Importers are the files that lead to one of changed directly (File.Imports),
 // in scan order: of each changed file the first limit ones, entry points before
-// others, as that is where the input arrives.
-func (p *Plan) Importers(changed []string, limit int) []string {
+// others, as that is where the input arrives. Files not in may neither count nor
+// come.
+func (p *Plan) Importers(changed []string, limit int, may map[string]bool) []string {
 	left := make(map[string]int, len(changed))
 	for _, c := range changed {
 		left[c] = limit
@@ -133,7 +134,7 @@ func (p *Plan) Importers(changed []string, limit int) []string {
 	taken := map[string]bool{}
 	for _, entry := range []bool{true, false} {
 		for _, f := range p.Files {
-			if f.EntryPoint != entry {
+			if f.EntryPoint != entry || !may[f.Path] {
 				continue
 			}
 			for _, imp := range f.Imports {
@@ -155,15 +156,16 @@ func (p *Plan) Importers(changed []string, limit int) []string {
 
 // ImportsOf are the files the given ones lead to directly, of each the first
 // limit as Order ranks them, entry points last as Order leaves them out behind
-// another one. A file may be in it more than once.
-func (p *Plan) ImportsOf(paths []string, limit int) []string {
+// another one. Files not in may neither count nor come. A file may be in it
+// more than once.
+func (p *Plan) ImportsOf(paths []string, limit int, may map[string]bool) []string {
 	var out []string
 	for _, c := range paths {
 		f, _ := p.File(c)
 		n := limit
 		for _, entry := range []bool{false, true} {
 			for _, imp := range f.ranked {
-				if g, _ := p.File(imp); n > 0 && g.EntryPoint == entry {
+				if g, _ := p.File(imp); n > 0 && may[imp] && g.EntryPoint == entry {
 					out = append(out, imp)
 					n--
 				}

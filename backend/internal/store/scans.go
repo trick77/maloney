@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -35,6 +36,8 @@ type NewScan struct {
 	FilesUnchanged int
 	// FilesClientUnread are the repo's client files no scan reads.
 	FilesClientUnread int
+	// QuietFiles is Scan.QuietFiles.
+	QuietFiles []string
 	// Forget are the files whose scanned_files row goes with the scan's start:
 	// those it is to read, and those no scan reads any more. From then on the
 	// scan's files are the ones without a row and the ones it recorded itself,
@@ -113,12 +116,16 @@ func insertRunning(ctx context.Context, tx *sql.Tx, s NewScan, now time.Time) (i
 
 func insertScanRow(ctx context.Context, q Querier, s NewScan, status string, reason, finished *string, now time.Time) (int64, error) {
 	at := formatTime(now)
+	quiet, err := quietJSON(s.QuietFiles)
+	if err != nil {
+		return 0, err
+	}
 	res, err := q.ExecContext(ctx, `
 		INSERT INTO scans (team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, order_hash,
-		       files_total, files_unchanged, files_client_unread, repo_profile, team_notes, started_at, updated_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		       files_total, files_unchanged, files_client_unread, quiet_files, repo_profile, team_notes, started_at, updated_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.TeamSlug, s.Project, s.Repo, s.Branch, s.CommitID, status, reason, s.OrderHash, s.FilesTotal, s.FilesUnchanged,
-		s.FilesClientUnread, s.Profile, s.TeamNotes, at, at, finished)
+		s.FilesClientUnread, quiet, s.Profile, s.TeamNotes, at, at, finished)
 	if err != nil {
 		return 0, fmt.Errorf("insert scan: %w", err)
 	}
@@ -179,12 +186,39 @@ func endScan(ctx context.Context, q Querier, scanID int64, status, reason string
 // ordering rules). File counters, chunks_scanned and failed_attempts restart
 // too; the repository profile and the findings stay, and so do the rows of the
 // files it read, which are among the list's again.
-func ResetCursor(ctx context.Context, q Querier, scanID int64, orderHash string, filesTotal, filesUnchanged, filesClientUnread int,
-	now time.Time) error {
+func ResetCursor(ctx context.Context, q Querier, scanID int64, l ScanList, now time.Time) error {
+	quiet, err := quietJSON(l.QuietFiles)
+	if err != nil {
+		return err
+	}
 	return execOne(ctx, q, fmt.Sprintf("reset scan %d", scanID), `
 		UPDATE scans SET next_index = 0, next_line = 0, order_hash = ?, files_total = ?, files_unchanged = ?, files_client_unread = ?,
-		       files_scanned = 0, files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
-		WHERE id = ? AND status = ?`, orderHash, filesTotal, filesUnchanged, filesClientUnread, formatTime(now), scanID, ScanRunning)
+		       quiet_files = ?, files_scanned = 0, files_skipped = 0, chunks_scanned = 0, failed_attempts = 0, updated_at = ?
+		WHERE id = ? AND status = ?`, l.OrderHash, l.FilesTotal, l.FilesUnchanged, l.FilesClientUnread, quiet,
+		formatTime(now), scanID, ScanRunning)
+}
+
+// ScanList is the list of files a running scan goes on with; its fields are
+// Scan's.
+type ScanList struct {
+	OrderHash         string
+	FilesTotal        int
+	FilesUnchanged    int
+	FilesClientUnread int
+	QuietFiles        []string
+}
+
+// quietJSON is scans.quiet_files, NULL for none.
+func quietJSON(paths []string) (*string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(paths)
+	if err != nil {
+		return nil, fmt.Errorf("quiet files: %w", err)
+	}
+	s := string(b)
+	return &s, nil
 }
 
 // ChunkWrite is one scanned chunk as CommitChunk commits it: the answer's
@@ -348,7 +382,7 @@ func FailChunk(ctx context.Context, db *sql.DB, scanID int64, call *Call, now ti
 // scanSelect is the SELECT readScan scans; callers add WHERE/ORDER.
 const scanSelect = `
 	SELECT id, team_slug, project_key, repo_slug, branch, commit_id, status, end_reason, repo_profile,
-	       team_notes, next_index, next_line, order_hash, files_total, files_unchanged, files_client_unread, files_scanned, files_skipped, failed_attempts,
+	       team_notes, next_index, next_line, order_hash, files_total, files_unchanged, files_client_unread, quiet_files, files_scanned, files_skipped, failed_attempts,
 	       chunks_scanned, started_at, updated_at, finished_at, reported_at
 	FROM scans`
 
@@ -357,11 +391,16 @@ type rowScanner interface{ Scan(dest ...any) error }
 func readScan(r rowScanner) (Scan, error) {
 	var s Scan
 	var started, updated string
-	var finished, reported *string
+	var finished, reported, quiet *string
 	if err := r.Scan(&s.ID, &s.TeamSlug, &s.Project, &s.Repo, &s.Branch, &s.CommitID, &s.Status, &s.EndReason,
-		&s.RepoProfile, &s.TeamNotes, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesClientUnread, &s.FilesScanned,
+		&s.RepoProfile, &s.TeamNotes, &s.NextIndex, &s.NextLine, &s.OrderHash, &s.FilesTotal, &s.FilesUnchanged, &s.FilesClientUnread, &quiet, &s.FilesScanned,
 		&s.FilesSkipped, &s.FailedAttempts, &s.ChunksScanned, &started, &updated, &finished, &reported); err != nil {
 		return Scan{}, err
+	}
+	if quiet != nil {
+		if err := json.Unmarshal([]byte(*quiet), &s.QuietFiles); err != nil {
+			return Scan{}, fmt.Errorf("scan %d: quiet files: %w", s.ID, err)
+		}
 	}
 	var err error
 	if s.ReportedAt, err = parseTimePtr("reported_at", reported); err != nil {

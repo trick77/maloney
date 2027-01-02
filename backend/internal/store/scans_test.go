@@ -104,10 +104,14 @@ func TestScanLifecycle(t *testing.T) {
 	if s.NextIndex != 3 || s.NextLine != 0 || s.FilesScanned != 3 || s.FailedAttempts != 0 || s.ChunksScanned != 2 {
 		t.Errorf("done = %+v; want 2 chunks, the rolled back ones uncounted", s)
 	}
-	if err := ResetCursor(ctx, db, id, "h2", 5, 4, 3, t0.Add(5*time.Minute)); err != nil {
+	if err := ResetCursor(ctx, db, id, ScanList{OrderHash: "h2", FilesTotal: 5, FilesUnchanged: 4, FilesClientUnread: 3,
+		QuietFiles: []string{"ui/a.ts", "ui/b\n.ts"}}, t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = mustScan(t)(GetScan(ctx, db, id))
+	if s.FilesClientUnread != 3 || !slices.Equal(s.QuietFiles, []string{"ui/a.ts", "ui/b\n.ts"}) {
+		t.Errorf("reset = %+v, want its client files", s)
+	}
 	if s.NextIndex != 0 || s.OrderHash != "h2" || s.FilesTotal != 5 || s.FilesUnchanged != 4 || s.FilesScanned != 0 || s.FilesSkipped != 0 ||
 		s.ChunksScanned != 0 {
 		t.Errorf("reset = %+v", s)
@@ -127,7 +131,7 @@ func TestScanLifecycle(t *testing.T) {
 	if _, err := FailChunk(ctx, db, id, nil, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("failure on an ended scan: %v", err)
 	}
-	if err := ResetCursor(ctx, db, id, "h3", 1, 0, 0, t0); !errors.Is(err, ErrNotFound) {
+	if err := ResetCursor(ctx, db, id, ScanList{OrderHash: "h3", FilesTotal: 1}, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("reset of an ended scan: %v", err)
 	}
 	s = mustScan(t)(LastScan(ctx, db, "a", "P", "r"))

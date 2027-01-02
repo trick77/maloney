@@ -93,11 +93,13 @@ func TestQuietClientFilesNotRead(t *testing.T) {
 // for good, and the repo cloned every day.
 func TestFileTurnedQuiet(t *testing.T) {
 	for name, tc := range map[string]struct {
-		body string
-		read bool
+		body     string
+		unjudged bool
+		read     bool
 	}{
-		"finding open": {"import { Pipe } from '@angular/core';\n// checked now\nrun(input); // VULN\n", true},
-		"finding gone": {"import { Pipe } from '@angular/core';\n", false},
+		"finding open":         {"import { Pipe } from '@angular/core';\n// checked now\nrun(input); // VULN\n", false, true},
+		"finding never judged": {"import { Pipe } from '@angular/core';\n// checked now\nrun(input); // VULN\n", true, true},
+		"finding gone":         {"import { Pipe } from '@angular/core';\n", false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, 50)
@@ -107,6 +109,9 @@ func TestFileTurnedQuiet(t *testing.T) {
 			e.runDay(e.runner(), tm, day1)
 			if _, ok := e.known("a")[pipeFile]; !ok {
 				t.Fatalf("known = %v, want the pipe read", e.known("a"))
+			}
+			if tc.unjudged {
+				e.exec(`UPDATE findings SET status = 'unjudged' WHERE file = ?`, pipeFile)
 			}
 			e.commit(repo, pipeFile, tc.body)
 			if got := slices.Contains(e.filesOn(tm, day2), pipeFile); got != tc.read {
@@ -123,6 +128,36 @@ func TestFileTurnedQuiet(t *testing.T) {
 				t.Errorf("%d fetches after day 3, %d after day 4; want 3 each", before, n)
 			}
 		})
+	}
+}
+
+func (e *env) exec(query string, args ...any) {
+	e.t.Helper()
+	if _, err := e.db.ExecContext(e.t.Context(), query, args...); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// The finding that puts a quiet file on a scan's list is settled while the scan
+// runs: the list stays, else the scan would pay for its first files again.
+func TestQuietFileSettledMeanwhile(t *testing.T) {
+	e := newEnv(t, 50)
+	repo := e.addRepo("PRJ", "a", uiFiles())
+	tm := team("t1", whole("PRJ"))
+	e.runDay(e.runner(), tm, day1)
+
+	e.scan.MaxCallsPerDay = 1
+	e.commit(repo, "package.json", uiFiles()["package.json"]+"\n\n\n\n\n") // too long to share a chunk
+	e.commit(repo, pipeFile, "import { Pipe } from '@angular/core';\n//\n//\n//\nrun(input); // VULN\n")
+	if got := e.filesOn(tm, day2); !slices.Equal(got, []string{"package.json"}) {
+		t.Fatalf("day 2 read %q, want the first file alone", got)
+	}
+	if s := e.lastScan("t1", "PRJ", "a"); s.Status != store.ScanRunning || !slices.Equal(s.QuietFiles, []string{pipeFile}) {
+		t.Fatalf("scan after day 2 = %+v, want it running, the pipe on its list", s)
+	}
+	e.exec(`UPDATE findings SET status = 'muted' WHERE file = ?`, pipeFile)
+	if got := e.filesOn(tm, day3); !slices.Equal(got, []string{pipeFile}) {
+		t.Errorf("day 3 read %q, want the scan to go on with the pipe", got)
 	}
 }
 

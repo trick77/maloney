@@ -465,10 +465,10 @@ func TestLinks(t *testing.T) {
 			if at, other := slices.Index(paths, tc.sink), slices.Index(paths, "aaa/unrelated.sql"); at < 0 || at > other {
 				t.Errorf("order = %v, want %s before the unrelated file", paths, tc.sink)
 			}
-			if got := p.Importers([]string{tc.sink}, 8); !slices.Contains(got, tc.entry) {
+			if got := p.Importers([]string{tc.sink}, 8, allBut(p, "")); !slices.Contains(got, tc.entry) {
 				t.Errorf("Importers(%s) = %v, want %s", tc.sink, got, tc.entry)
 			}
-			if got := p.ImportsOf([]string{tc.entry}, MaxImportsPerEntry); !slices.Contains(got, tc.sink) {
+			if got := p.ImportsOf([]string{tc.entry}, MaxImportsPerEntry, allBut(p, "")); !slices.Contains(got, tc.sink) {
 				t.Errorf("ImportsOf(%s) = %v, want %s", tc.entry, got, tc.sink)
 			}
 		})

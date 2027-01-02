@@ -78,9 +78,13 @@ var EntryPatterns = map[Ecosystem][]Pattern{
 // jsBrowserSinks are shared by the client-side ecosystems.
 var jsBrowserSinks = []Pattern{
 	content("eval", `\beval\s*\(|\bnew\s+Function\s*\(`),
-	content("inner-html", `\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML\s*\(|createContextualFragment\s*\(|document\.write(?:ln)?\s*\(|setProperty\s*\([^;]*['"](?:inner|outer)HTML['"]`),
+	content("inner-html", `(?:\.|\[['"])(?:innerHTML|outerHTML)(?:['"]\])?\s*\+?=|\.html\s*\(\s*[^\s)]|insertAdjacentHTML\s*\(|createContextualFragment\s*\(|document\.write(?:ln)?\s*\(|setProperty\s*\([^;]*['"](?:inner|outer)HTML['"]`),
 	content("srcdoc", `(?i:\bsrcdoc\b)`),
 	content("token-in-storage", `(?:local|session)Storage\.setItem\s*\([^)]*(?i:token|jwt|secret)`),
+	// Wider than secret-literal, which only orders server code: typed fields,
+	// template strings, any character but a blank, and a header's value.
+	content("client-secret", `(?i)`+clientSecretKey+`[\w.-]*["'\x60\]]*\s*[?!]?\s*(?::\s*[\w<>| ]{1,40})?[:=]\s*["'\x60](?:[^\s"'\x60$]|\$[^\s"'\x60{]){6,}["'\x60]`+
+		`|`+clientSecretKey+`[\w.-]*["'\x60]\s*,\s*["'\x60][^\s"'\x60]*\d[^\s"'\x60]{5,}["'\x60]|\bbearer\s+[\w.~+/-]{10,}`),
 	// Where a credential is put under whatever name: always read.
 	onPath("settings-file", `(?:^|/)environments?/[^/]+$|(?:^|/)(?:environment|env|config)[\w.-]*\.[jt]s(?:on)?$`),
 }
@@ -129,12 +133,15 @@ var SinkPatterns = map[Ecosystem][]Pattern{
 	},
 	Angular: append([]Pattern{
 		content("bypass-sanitizer", `\bbypassSecurityTrust(?:Html|Script|Style|Url|ResourceUrl)\s*\(`),
-		content("inner-html-binding", `\[(?:innerHTML|outerHTML)\]\s*=`),
+		content("inner-html-binding", `(?i:\[(?:inner|outer)html\]\s*=|\b(?:bind-)?(?:inner|outer)html\s*=\s*["']|@HostBinding\s*\(\s*['"](?:inner|outer)html)`),
 		content("native-element", `\.nativeElement\b`),
 	}, jsBrowserSinks...),
 	React: append([]Pattern{
 		content("dangerous-html", `\bdangerouslySetInnerHTML\b`),
 		content("javascript-url", `href\s*=\s*\{?\s*['"\x60]javascript:`),
+		// A link or form target that is no literal. src only where a
+		// javascript: URL runs: an image's does not.
+		content("dynamic-url", `\b(?:href|action|formAction|xlinkHref)\s*=\s*\{\s*(?:[A-Za-z_$(]|\x60\$\{)|\.(?:href|action)\s*=\s*[^=\s'"]|createElement\s*\(\s*['"]a['"]|<(?:iframe|embed|object|frame)\b|setAttribute\s*\(\s*['"](?:href|src|action|formaction)['"]`),
 	}, jsBrowserSinks...),
 	Python: {
 		content("sql-fstring", `\bf["'](?:"")?\s*`+sqlVerb+`|\.execute\s*\(\s*f["']|\.execute\s*\(\s*["'][^"']*["']\s*%|\.execute\s*\([^)]*\.format\s*\(|\btext\s*\(\s*f["']`),
@@ -228,6 +235,8 @@ var CommonSinks = []Pattern{
 
 // secretKey names a key whose value is a credential.
 const secretKey = `(?:password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token)`
+
+const clientSecretKey = `(?:password|passwd|pwd|secret|credential|token|api[_-]?key|access[_-]?key|private[_-]?key)`
 
 // signals reports whether a file is an entry point and whether it has a sink.
 func signals(eco Ecosystem, p string, body []byte) (entry, sink bool) {

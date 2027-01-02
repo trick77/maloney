@@ -381,6 +381,7 @@ Go types:
 | `files_unchanged` | INTEGER | no | `0` |  |
 | `team_notes` | INTEGER | no | `0` |  |
 | `files_client_unread` | INTEGER | no | `0` |  |
+| `quiet_files` | TEXT | yes |  |  |
 
 Indexes:
 
@@ -645,5 +646,6 @@ erDiagram
         INTEGER files_unchanged
         INTEGER team_notes
         INTEGER files_client_unread
+        TEXT quiet_files
     }
 ```

@@ -46,6 +46,10 @@ func ReachOf(ctx context.Context, src files.Source, e Expectation, count func(st
 		if err != nil {
 			return Reach{}, err
 		}
+		// Build gives the chunk it had begun when ctx ended, and no error.
+		if err := ctx.Err(); err != nil {
+			return Reach{}, err
+		}
 		if slices.ContainsFunc(ch.Files, func(f chunk.File) bool { return f.Path == e.File && shows(f, e.Lines[0]) }) {
 			if r.Chunk == 0 {
 				r.Chunk = n

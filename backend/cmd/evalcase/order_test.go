@@ -79,6 +79,31 @@ func TestOrder_namesWhatItCannotFetch(t *testing.T) {
 	}
 }
 
+// Locks a killed run left must not fail the next one, nor a GIT_DIR of the
+// caller's be taken for the clone.
+func TestOrder_locksAndGitDir(t *testing.T) {
+	src, _ := orderCases(t, func(head string) []evals.Case { return []evals.Case{flaw("app-flaw", head)} })
+	clones, mine := t.TempDir(), t.TempDir()
+	dir := filepath.Join(clones, "evals", "example", "app.git")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range []string{"shallow.lock", "config.lock"} {
+		if err := os.WriteFile(filepath.Join(dir, lock), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gittest.Git(t, mine, "init", "--quiet")
+	t.Setenv("GIT_DIR", filepath.Join(mine, ".git"))
+	var out, errs bytes.Buffer
+	if code := dispatch(t.Context(), []string{"order", "-clones", clones}, &out, &errs, src); code != 0 {
+		t.Errorf("exit %d: %s%s", code, &out, &errs)
+	}
+	if bare := gittest.Git(t, mine, "config", "core.bare"); bare != "false" {
+		t.Errorf("the caller's repository was changed: core.bare = %s", bare)
+	}
+}
+
 func TestOrder_badUsage(t *testing.T) {
 	for _, args := range [][]string{{}, {"-clones", "x", "more"}, {"-clones", "x", "-max-chunks", "0"}, {"-nope"}} {
 		var errs bytes.Buffer

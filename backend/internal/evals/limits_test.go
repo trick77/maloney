@@ -110,16 +110,18 @@ func TestEstimateCalls_real(t *testing.T) {
 	}
 }
 
-// The estimate, less a judge call for each scan of a seeded case that asked no
-// judge as it kept nothing, is no more than what the newest unpadded stored run
-// made on its cases; one from before the fix call is held against the estimate
-// without it.
+// The estimate, less the calls its comment says a run may not make, is no more
+// than what the newest unpadded stored run made on its cases: a judge call for
+// each scan of a seeded case that kept nothing, the fix call and the scan after
+// it for each critical entry not rated critical, and that scan for each fix
+// without a valid proposal. A run from before the fix call is held against the
+// estimate without it.
 func TestEstimateCalls_storedRun(t *testing.T) {
 	t.Parallel()
 	runs := storedRuns(t)
 	r := runs[slices.IndexFunc(runs, func(r StoredRun) bool { return r.Pad == nil && r.CaseSet() == SetInvented })]
 	var cases []Case
-	unasked := 0
+	unasked, unfixed := 0, 0
 	for _, c := range corpus(t) {
 		i := slices.IndexFunc(r.Cases, func(of CaseResult) bool { return of.Case == c.Name })
 		if i < 0 {
@@ -134,12 +136,22 @@ func TestEstimateCalls_storedRun(t *testing.T) {
 				if s.Judge == nil || s.Judge.Calls == 0 {
 					unasked++
 				}
+				if !r.FixMeasured {
+					continue
+				}
+				unfixed += 2 * (s.CriticalExpected - len(s.CriticalCaught))
+				for _, f := range s.Fixes {
+					if f.Entry != "" && f.StillCaught == nil {
+						unfixed++
+					}
+				}
 			}
 		}
 	}
 	scans := len(cases) * r.Samples
-	if got, made := estimateCalls(cases, r.Samples, 1, r.FixMeasured), r.Spent().Calls; got <= scans || got-unasked > made {
-		t.Errorf("%d calls estimated for %d scans, %d seeded ones without a judge, run %s made %d", got, scans, unasked, r.ID, made)
+	if got, made := estimateCalls(cases, r.Samples, 1, r.FixMeasured), r.Spent().Calls; got <= scans || got-unasked-unfixed > made {
+		t.Errorf("%d calls estimated for %d scans, %d seeded ones without a judge, %d calls fewer for fixes, run %s made %d",
+			got, scans, unasked, unfixed, r.ID, made)
 	}
 }
 

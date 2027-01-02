@@ -280,7 +280,7 @@ func TestEvals_dollarsAddUp(t *testing.T) {
 func TestEvals_sameBytes(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir()
-	instanceRun(t, path, "2027-01-02", nil)
+	instanceRun(t, path, "2099-01-02", nil)
 	d, other := evalsDeps(), evalsDeps()
 	d.Evals, other.Evals = evals.NewDir(path), evals.NewDir(path)
 	h, again := Routes(d), Routes(other)
@@ -303,7 +303,8 @@ func TestEvals_sameBytes(t *testing.T) {
 
 // instanceRun stores a run of day at path as the command would: the newest
 // shipped one's figures, on recordedRef's corpus and prompts unless edit says
-// otherwise. It returns the file's name and bytes.
+// otherwise. It returns the file's name and bytes. The days are in 2099: a run
+// numbers itself after the day's shipped ones, and has to be newer than them.
 func instanceRun(t *testing.T, path, day string, edit func(*evals.Report)) (string, []byte) {
 	t.Helper()
 	r := inventedRuns(t)[0].Report
@@ -388,8 +389,8 @@ func TestEvals_origin(t *testing.T) {
 	all = check("a broken file", "", shipped[0].ID, "No readable run on this instance"+from)
 	wantAll(t, all, `<h2>Unreadable</h2>`, `<span class="code">2027-01-01-&lt;b&gt;.json</span>: unexpected end of JSON input`)
 
-	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
-	const old = "instance-2027-01-03-mimo-v2.6-pro-high"
+	instanceRun(t, path, "2099-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
+	const old = "instance-2099-01-03-mimo-v2.6-pro-high"
 	const none = "No complete run on this instance has this release's corpus and prompts on record yet: the run shown below ships with the release, made with "
 	check("a run with other prompts", "", shipped[0].ID, none+model+" .")
 	check("a run with other prompts, an old shipped one picked", "?run="+oldest, oldest, none+shipped[len(shipped)-1].Model+
@@ -397,11 +398,11 @@ func TestEvals_origin(t *testing.T) {
 	all = check("a run with other prompts picked", "?run="+old, old, "The run shown below had older prompts: its figures are not those of this release.")
 	wantAll(t, all, `title="Corpus `+ref.corpus+`, prompts 0123456789"><span class="l2">Maloney 1.2.3</span><span class="l2">Older prompts</span>`)
 
-	instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
+	instanceRun(t, path, "2099-01-02", func(r *evals.Report) { r.Version = "dev-abc" })
 	check("a run of this state, a shipped one picked", "?run="+shipped[0].ID, shipped[0].ID, "")
 	check("a run of this state, an old shipped one picked", "?run="+oldest, oldest,
 		"The run shown below did not record its corpus and prompts: its figures are not those of this release.")
-	all = check("an older run of this state", "", "instance-2027-01-02-mimo-v2.6-pro-high", "")
+	all = check("an older run of this state", "", "instance-2099-01-02-mimo-v2.6-pro-high", "")
 	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
 		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
 	if a, b := strings.Count(all, `<span class="pill own">This instance</span>`), strings.Count(all, `<span class="pill quiet">Shipped</span>`); a != 2 || b != rows {
@@ -421,8 +422,8 @@ func TestEvals_ofThisRelease(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	name, _ := instanceRun(t, path, "2027-01-02", func(r *evals.Report) { r.Corpus, r.Prompts = shippedRef().corpus, shippedRef().prompts })
-	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
+	name, _ := instanceRun(t, path, "2099-01-02", func(r *evals.Report) { r.Corpus, r.Prompts = shippedRef().corpus, shippedRef().prompts })
+	instanceRun(t, path, "2099-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
 	all, _ := parts(t, page(t, d, "/evals"))
 	id := "instance-" + strings.TrimSuffix(name, ".json")
 	if got := shownRun(t, all); got != id || strings.Contains(all, `class="panel origin"`) {
@@ -517,7 +518,7 @@ func TestEvals_unanswered(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	for day, answered := range map[string]int{"2027-01-02": 190, "2027-01-03": 171, "2027-01-04": 170, "2027-01-05": 3, "2027-01-06": 0} {
+	for day, answered := range map[string]int{"2099-01-02": 190, "2099-01-03": 171, "2099-01-04": 170, "2099-01-05": 3, "2099-01-06": 0} {
 		answeredRun(t, path, day, answered)
 	}
 	rec, err := d.Evals.Recorded()
@@ -575,7 +576,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
 	h := d.evals(recordedRef(t), d.Evals.Recorded)
-	name, raw := answeredRun(t, path, "2027-01-04", 170)
+	name, raw := answeredRun(t, path, "2099-01-04", 170)
 	id := "instance-" + strings.TrimSuffix(name, ".json")
 	runs := inventedRuns(t)
 	shipped, oldest := runs[0].ID, runs[len(runs)-1].ID
@@ -605,7 +606,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 
 	// The incomplete one has this release's corpus and prompts, the complete
 	// one recorded none.
-	instanceRun(t, path, "2027-01-03", func(r *evals.Report) { r.Corpus, r.Prompts = "", "" })
+	instanceRun(t, path, "2099-01-03", func(r *evals.Report) { r.Corpus, r.Prompts = "", "" })
 	all = open("")
 	if got := shownRun(t, all); got != shipped {
 		t.Errorf("%s is shown, want the shipped %s", got, shipped)
@@ -613,7 +614,7 @@ func TestEvals_incompleteRun(t *testing.T) {
 	wantAll(t, textOf(all), "No complete run on this instance has this release's corpus and prompts on record yet: "+
 		"the run shown below ships with the release, made with "+runs[0].Model+" .")
 
-	older, _ := answeredRun(t, path, "2027-01-02", 171)
+	older, _ := answeredRun(t, path, "2099-01-02", 171)
 	all = open("")
 	if got := shownRun(t, all); got != "instance-"+strings.TrimSuffix(older, ".json") || strings.Contains(all, `class="panel origin"`) {
 		t.Errorf("%s is shown, want the older complete run", got)
@@ -627,7 +628,7 @@ func TestEvals_unpricedRun(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	instanceRun(t, path, "2027-01-02", func(r *evals.Report) {
+	instanceRun(t, path, "2099-01-02", func(r *evals.Report) {
 		free := func(s *evals.CallStat) {
 			if s != nil {
 				s.NanoUSD, s.Unpriced = 0, s.Calls
@@ -636,8 +637,11 @@ func TestEvals_unpricedRun(t *testing.T) {
 		for i := range r.Cases {
 			for j := range r.Cases[i].Chunks {
 				for k := range r.Cases[i].Chunks[j].Samples {
-					free(&r.Cases[i].Chunks[j].Samples[k].Scan)
-					free(r.Cases[i].Chunks[j].Samples[k].Judge)
+					s := &r.Cases[i].Chunks[j].Samples[k]
+					free(&s.Scan)
+					free(s.Judge)
+					free(s.Fix)
+					free(s.Rescan)
 				}
 			}
 			free(r.Cases[i].JudgeAlone)
@@ -657,8 +661,8 @@ func TestEvals_originsAddUp(t *testing.T) {
 	d := evalsDeps()
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
-	instanceRun(t, path, "2027-01-02", nil)
-	instanceRun(t, path, "2027-01-02", nil)
+	instanceRun(t, path, "2099-01-02", nil)
+	instanceRun(t, path, "2099-01-02", nil)
 	all, _ := parts(t, page(t, d, "/evals"))
 	_, table, _ := strings.Cut(all, `<table class="t cards origins">`)
 	table, _, _ = strings.Cut(table, "</table>")
@@ -701,7 +705,7 @@ func TestEvals_file(t *testing.T) {
 		}
 		want[r.File] = raw
 	}
-	name, raw := instanceRun(t, path, "2027-01-02", nil)
+	name, raw := instanceRun(t, path, "2099-01-02", nil)
 	want[name] = raw
 	h := Routes(d)
 	_, body := get(t, h, "/evals")
@@ -848,8 +852,8 @@ func TestEvals_originFilter(t *testing.T) {
 	}
 	check("&origin=instance", originLocal, 0)
 
-	instanceRun(t, dir, "2027-01-02", nil)
-	instanceRun(t, dir, "2027-01-02", nil)
+	instanceRun(t, dir, "2099-01-02", nil)
+	instanceRun(t, dir, "2099-01-02", nil)
 	whole := check("", "All", len(shipped)+2)
 	check("&origin=nope", "All", len(shipped)+2)
 	for _, c := range []struct {
@@ -908,18 +912,28 @@ func TestEvals_fixes(t *testing.T) {
 	path := t.TempDir()
 	d.Evals = evals.NewDir(path)
 	yes, no := true, false
+	// The shipped run's own fixes go, calls and counts.
 	fixed := func(r *evals.Report, fixes ...evals.FixOutcome) {
 		r.FixMeasured = true
+		for _, c := range r.Cases {
+			for _, ch := range c.Chunks {
+				for i := range ch.Samples {
+					ch.Samples[i].Fixes, ch.Samples[i].Fix, ch.Samples[i].Rescan = nil, nil, nil
+				}
+			}
+		}
+		r.Totals.FixAsked, r.Totals.FixProposed, r.Totals.FixRejected, r.Totals.FixChecked, r.Totals.FixStillCaught = 0, 0, 0, 0, 0
+		r.Totals.FixReasons = nil
 		r.Cases[0].Chunks[0].Samples[0].Fixes = fixes
 	}
-	some, _ := instanceRun(t, path, "2027-01-02", func(r *evals.Report) {
+	some, _ := instanceRun(t, path, "2099-01-02", func(r *evals.Report) {
 		fixed(r, evals.FixOutcome{Status: scan.FixProposed, Entry: "x", StillCaught: &yes}, evals.FixOutcome{Status: scan.FixProposed, Entry: "x", StillCaught: &no},
 			evals.FixOutcome{Status: scan.FixProposed}, evals.FixOutcome{Status: scan.FixHintOnly, Reason: scan.FixNoop},
 			evals.FixOutcome{Status: scan.FixHintOnly, Reason: scan.FixNoReplacement})
 		r.Totals.FixAsked, r.Totals.FixProposed, r.Totals.FixRejected, r.Totals.FixChecked, r.Totals.FixStillCaught = 5, 3, 1, 2, 1
 		r.Totals.FixReasons = map[string]int{scan.FixNoop: 1}
 	})
-	none, _ := instanceRun(t, path, "2027-01-03", func(r *evals.Report) { fixed(r) })
+	none, _ := instanceRun(t, path, "2099-01-03", func(r *evals.Report) { fixed(r) })
 	columns := func(row string) string {
 		var out []string
 		for _, label := range []string{"Fix proposed", "Fix rejected", "Still caught"} {
@@ -1156,7 +1170,7 @@ func TestEvals_realRun(t *testing.T) {
 	t.Parallel()
 	d, path, ref := evalsDeps(), t.TempDir(), realRef(t)
 	d.Evals = evals.NewDir(path)
-	id := realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}})
+	id := realRun(t, path, "2099-01-05", ref, &advisoryAsker{asked: map[string]int{}})
 	h := d.evals(ref, d.Evals.Recorded)
 	_, body := get(t, h, "/evals?run="+id)
 	all, run := parts(t, body)
@@ -1279,7 +1293,7 @@ func TestEvals_realRunOfFew(t *testing.T) {
 	d, path, ref := evalsDeps(), t.TempDir(), realRef(t)
 	d.Evals = evals.NewDir(path)
 	h := d.evals(ref, d.Evals.Recorded)
-	_, body := get(t, h, "/evals?run="+realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}}, "profile-update"))
+	_, body := get(t, h, "/evals?run="+realRun(t, path, "2099-01-05", ref, &advisoryAsker{asked: map[string]int{}}, "profile-update"))
 	_, run := parts(t, body)
 	wantAll(t, run, naTile("Advisories caught", "No advisory of the scan&#39;s categories in its cases"),
 		naTile("Critical caught", "No critical advisory in its cases"), naTile("Fixed twins clean", "No fixed twin in its cases"),
@@ -1287,7 +1301,7 @@ func TestEvals_realRunOfFew(t *testing.T) {
 		`<td data-label="As expected"><span class="na">–</span></td>`, `<td data-label="Beside it"><span class="na">Nothing</span></td>`,
 		`<span class="l">Real advisories</span><svg class="meter" aria-hidden="true" focusable="false"></svg><b>–</b>`)
 
-	_, body = get(t, h, "/evals?run="+realRun(t, path, "2027-01-06", ref, &silent{}))
+	_, body = get(t, h, "/evals?run="+realRun(t, path, "2099-01-06", ref, &silent{}))
 	_, run = parts(t, body)
 	wantAll(t, run, naTile("Advisories caught", "No scan answered"), naTile("Critical caught", "No scan answered"),
 		naTile("Outside list located", "No scan answered"), naTile("Fixed twins clean", "No scan answered"))
@@ -1305,7 +1319,7 @@ func TestEvals_realBesideInvented(t *testing.T) {
 	_, body := get(t, h, older)
 	_, before := parts(t, body)
 
-	id := realRun(t, path, "2027-01-05", ref, &advisoryAsker{asked: map[string]int{}})
+	id := realRun(t, path, "2099-01-05", ref, &advisoryAsker{asked: map[string]int{}})
 	_, body = get(t, h, older)
 	if _, after := parts(t, body); after != before || strings.Contains(after, "Real advisories") || strings.Contains(after, ">Origin<") {
 		t.Error("an invented run is another beside a real one")
@@ -1317,7 +1331,7 @@ func TestEvals_realBesideInvented(t *testing.T) {
 	}
 	wantAll(t, textOf(all), "No run of the invented cases on this instance yet: the run shown below ships with the release, made with "+shipped[0].Model+" .")
 
-	name, _ := instanceRun(t, path, "2027-01-02", nil)
+	name, _ := instanceRun(t, path, "2099-01-02", nil)
 	_, body = get(t, h, "/evals")
 	all, _ = parts(t, body)
 	if got := shownRun(t, all); got != "instance-"+strings.TrimSuffix(name, ".json") || strings.Contains(all, `class="panel origin"`) {

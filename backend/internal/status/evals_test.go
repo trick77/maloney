@@ -289,8 +289,8 @@ func TestEvals_sameBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range rec.Runs {
-		for _, c := range caseChoices {
-			path := "/" + evalsHref(r.ID, c, "")
+		for i, c := range caseChoices {
+			path := "/" + evalsHref(r.ID, c, originChoices[i%len(originChoices)], "")
 			_, a := get(t, h, path)
 			_, b := get(t, h, path)
 			_, f := get(t, again, path)
@@ -404,7 +404,7 @@ func TestEvals_origin(t *testing.T) {
 	all = check("an older run of this state", "", "instance-2027-01-02-mimo-v2.6-pro-high", "")
 	wantAll(t, all, `<span class="l2">Maloney dev-abc</span><span class="l2">Same corpus and prompts as this release</span>`,
 		`<span class="l2">Version not recorded</span><span class="l2">Corpus and prompts not recorded</span>`)
-	if a, b := strings.Count(all, `<span class="l2">This instance</span>`), strings.Count(all, `<span class="l2">Shipped</span>`); a != 2 || b != rows {
+	if a, b := strings.Count(all, `<span class="pill own">This instance</span>`), strings.Count(all, `<span class="pill quiet">Shipped</span>`); a != 2 || b != rows {
 		t.Errorf("%d runs of this instance and %d shipped, want 2 and %d", a, b, rows)
 	}
 
@@ -775,7 +775,7 @@ func TestEvals_filters(t *testing.T) {
 	for _, r := range storedRuns(t) {
 		shown, marked := map[string]int{}, 0
 		for _, c := range caseChoices {
-			_, run := parts(t, page(t, d, "/"+evalsHref(r.ID, c, "")))
+			_, run := parts(t, page(t, d, "/"+evalsHref(r.ID, c, originChoices[0], "")))
 			_, list, _ := strings.Cut(run, `id="cases"`)
 			if isReal(r) && c.value == "controls" {
 				c.label = "Fixed twins"
@@ -810,6 +810,77 @@ func TestEvals_filters(t *testing.T) {
 		}
 		if shown["all"] != len(r.Cases) || shown["critical"]+shown["not_critical"]+shown["controls"] != shown["all"] || shown["controls"] != r.Totals.Controls+r.Totals.Fixed {
 			t.Errorf("%s: %v", r.ID, shown)
+		}
+	}
+}
+
+// The origin filter narrows the table of runs and nothing else: every sum and
+// the run shown stay, in and out of the table.
+func TestEvals_originFilter(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	d := evalsDeps()
+	d.Evals = evals.NewDir(dir)
+	shipped := storedRuns(t)
+	current := regexp.MustCompile(`#runs" aria-current="true">(.*?) (\d+)</a>`)
+	// rest is the page without the table of runs and the links, which carry the filter.
+	rest := func(body string) string {
+		before, after, _ := strings.Cut(body, `id="runs"`)
+		_, after, _ = strings.Cut(after, `<p class="thin cut">`)
+		return textOf(before + after)
+	}
+	check := func(query, label string, want int) string {
+		t.Helper()
+		body := page(t, d, "/evals?cases=critical&run="+shipped[0].ID+query)
+		all, run := parts(t, body)
+		_, table, _ := strings.Cut(all, `id="runs"`)
+		if m := current.FindStringSubmatch(table); m == nil || m[1] != label || m[2] != strconv.Itoa(want) {
+			t.Errorf("%q: the current filter is %v, want %s %d", query, m, label, want)
+		}
+		if n := strings.Count(table, `data-label="Tested"`); n != want {
+			t.Errorf("%q: %d rows, want %d", query, n, want)
+		}
+		if (want == 0) != strings.Contains(table, "No run of this origin.") {
+			t.Errorf("%q: %d rows and the empty state disagree", query, want)
+		}
+		wantAll(t, run, "<h1>Run of "+runDay(shipped[0])+", run "+strconv.Itoa(shipped[0].Number)+"</h1>")
+		return body
+	}
+	check("&origin=instance", originLocal, 0)
+
+	instanceRun(t, dir, "2027-01-02", nil)
+	instanceRun(t, dir, "2027-01-02", nil)
+	whole := check("", "All", len(shipped)+2)
+	check("&origin=nope", "All", len(shipped)+2)
+	for _, c := range []struct {
+		value, label, pill string
+		rows               int
+	}{{"instance", originLocal, `<span class="pill own">This instance</span>`, 2}, {"shipped", originShipped, `<span class="pill quiet">Shipped</span>`, len(shipped)}} {
+		body := check("&origin="+c.value, c.label, c.rows)
+		all, run := parts(t, body)
+		if n := strings.Count(all, c.pill); n != c.rows {
+			t.Errorf("%s: %d rows of it, want %d", c.value, n, c.rows)
+		}
+		if rest(body) != rest(whole) {
+			t.Errorf("%s: the page differs outside the table", c.value)
+		}
+		// Every link to a run and to other cases keeps the origin.
+		for part, fragment := range map[string]string{all: "#run\"", run: "#cases\""} {
+			links := regexp.MustCompile(`href="(evals\?[^"]*`+fragment+`)`).FindAllStringSubmatch(part, -1)
+			if len(links) == 0 {
+				t.Errorf("%s: no link to %s", c.value, fragment)
+			}
+			for _, m := range links {
+				if !strings.Contains(m[1], "origin="+c.value+"&amp;run=") {
+					t.Errorf("%s: %s loses the origin", c.value, m[1])
+				}
+			}
+		}
+		// And the filter's own keep the cases and the run.
+		for _, want := range []string{"evals?cases=critical&amp;run=" + shipped[0].ID + "#runs",
+			"evals?cases=critical&amp;origin=instance&amp;run=" + shipped[0].ID + "#runs",
+			"evals?cases=critical&amp;origin=shipped&amp;run=" + shipped[0].ID + "#runs"} {
+			wantAll(t, all, `href="`+want+`"`)
 		}
 	}
 }

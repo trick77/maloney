@@ -57,6 +57,7 @@ type fixture struct {
 	name    string
 	files   map[string]string
 	order   []string
+	quiet   []string            // in the plan, not read
 	imports map[string][]string // per path; a path not listed imports nothing
 	entries []string
 	skipped map[string]string
@@ -324,16 +325,13 @@ export class SafeHtmlPipe implements PipeTransform {
 		"src/environments/environment.ts": "export const environment = { production: false, apiUrl: '/api' };\n",
 	},
 	order: []string{
-		"src/app/app.routes.ts",
-		"src/app/user/user.component.ts",
-		"src/app/user/user.component.html", // has a sink
-		"src/app/services/user.service.ts",
-		"src/main.ts",
-		"src/app/shared/safe-html.pipe.ts",
 		"angular.json",
 		"package.json",
+		"src/app/shared/safe-html.pipe.ts",
+		"src/app/user/user.component.html",
 		"src/environments/environment.ts",
 	},
+	quiet: []string{"src/app/app.routes.ts", "src/app/services/user.service.ts", "src/app/user/user.component.ts", "src/main.ts"},
 	imports: map[string][]string{
 		"src/main.ts":                    {"src/app/app.routes.ts"},
 		"src/app/app.routes.ts":          {"src/app/user/user.component.ts"},
@@ -343,7 +341,7 @@ export class SafeHtmlPipe implements PipeTransform {
 	skipped: map[string]string{"src/app/user/user.component.css": ReasonUnknown, "src/app/user/user.component.spec.ts": ReasonTest},
 	ecos: map[string]Ecosystem{
 		"src/app/user/user.component.html": Angular, "src/app/services/user.service.ts": Angular,
-		"src/app/shared/safe-html.pipe.ts": Angular, "src/environments/environment.ts": TSJS,
+		"src/app/shared/safe-html.pipe.ts": Angular, "src/environments/environment.ts": Angular,
 	},
 }
 
@@ -375,14 +373,12 @@ export default function Profile() {
 		"dist/assets/index-abc.js":        "var a=1;",
 	},
 	order: []string{
-		"src/components/Bio.tsx",
-		"src/main.tsx",
-		"src/pages/Profile.tsx",
-		"src/api/client.ts",
-		"src/components/Raw.jsx",
 		"package.json",
 		"vite.config.ts",
+		"src/components/Bio.tsx",
+		"src/components/Raw.jsx",
 	},
+	quiet: []string{"src/api/client.ts", "src/main.tsx", "src/pages/Profile.tsx"},
 	imports: map[string][]string{
 		"src/main.tsx":          {"src/pages/Profile.tsx"},
 		"src/pages/Profile.tsx": {"src/api/client.ts", "src/components/Bio.tsx"},
@@ -391,7 +387,7 @@ export default function Profile() {
 	skipped: map[string]string{
 		"dist/assets/index-abc.js": ReasonBuildDir, "src/App.test.tsx": ReasonTest, "src/components/__tests__/Bio.js": ReasonTest,
 	},
-	ecos: map[string]Ecosystem{"src/main.tsx": React, "src/api/client.ts": TSJS, "src/components/Raw.jsx": React},
+	ecos: map[string]Ecosystem{"src/main.tsx": React, "src/api/client.ts": React, "src/components/Raw.jsx": React},
 }
 
 var pythonFixture = fixture{
@@ -457,8 +453,11 @@ func TestOrderFixtures(t *testing.T) {
 			if got := plan.Paths(); !slices.Equal(got, fx.order) {
 				t.Errorf("order:\n got %q\nwant %q", got, fx.order)
 			}
-			var entries []string
+			var entries, quiet []string
 			for _, f := range plan.Files {
+				if f.Quiet {
+					quiet = append(quiet, f.Path)
+				}
 				want := fx.imports[f.Path]
 				if !slices.Equal(f.Imports, want) && len(f.Imports)+len(want) > 0 {
 					t.Errorf("%s imports %q, want %q", f.Path, f.Imports, want)
@@ -470,6 +469,9 @@ func TestOrderFixtures(t *testing.T) {
 			slices.Sort(entries)
 			if !slices.Equal(entries, fx.entries) {
 				t.Errorf("entry points %q, want %q", entries, fx.entries)
+			}
+			if !slices.Equal(quiet, fx.quiet) {
+				t.Errorf("quiet %q, want %q", quiet, fx.quiet)
 			}
 			skipped := map[string]string{}
 			for _, s := range plan.Skipped {
@@ -485,8 +487,8 @@ func TestOrderFixtures(t *testing.T) {
 			}
 			// every entry exactly once: scanned or skipped
 			seen := map[string]int{}
-			for _, p := range plan.Paths() {
-				seen[p]++
+			for _, f := range plan.Files {
+				seen[f.Path]++
 			}
 			for _, s := range plan.Skipped {
 				seen[s.Path]++
@@ -704,7 +706,7 @@ func TestEcosystems(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := plan.Ecosystems([]string{"src/environments/environment.ts", "src/main.ts", "angular.json", "src/app/app.routes.ts", "missing.ts"})
-	if want := []Ecosystem{Angular, Other, TSJS}; !slices.Equal(got, want) {
+	if want := []Ecosystem{Angular, Other}; !slices.Equal(got, want) {
 		t.Errorf("Ecosystems = %q, want %q", got, want)
 	}
 }

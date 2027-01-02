@@ -1,11 +1,15 @@
 package files
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
 // Pattern is one signal: an entry point (untrusted input arrives) or a sink
 // (where it hurts). It matches the file's content, or its path when OnPath.
-// A cheap heuristic over text, no parser: it may miss and it may overreach;
-// it only decides the scan order.
+// A cheap heuristic over text, no parser: it may miss and it may overreach.
+// For server code it only decides the scan order. Client code without a sink is
+// not read at all (File.Quiet): a sink missing here is a flaw never found.
 type Pattern struct {
 	Name   string
 	Re     *regexp.Regexp
@@ -74,9 +78,15 @@ var EntryPatterns = map[Ecosystem][]Pattern{
 // jsBrowserSinks are shared by the client-side ecosystems.
 var jsBrowserSinks = []Pattern{
 	content("eval", `\beval\s*\(|\bnew\s+Function\s*\(`),
-	content("inner-html", `\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(`),
+	content("inner-html", `\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML\s*\(|createContextualFragment\s*\(|document\.write(?:ln)?\s*\(|setProperty\s*\([^;]*['"](?:inner|outer)HTML['"]`),
+	content("srcdoc", `(?i:\bsrcdoc\b)`),
 	content("token-in-storage", `(?:local|session)Storage\.setItem\s*\([^)]*(?i:token|jwt|secret)`),
+	// Where a credential is put under whatever name: always read.
+	onPath("settings-file", `(?:^|/)environments?/[^/]+$|(?:^|/)(?:environment|env|config)[\w.-]*\.[jt]s(?:on)?$`),
 }
+
+// clientSinks apply to every client file, pages and JSON included.
+var clientSinks = slices.Concat(SinkPatterns[Angular], SinkPatterns[React])
 
 // SinkPatterns are per ecosystem: where untrusted input does damage.
 // CommonSinks apply to every file on top.
@@ -210,6 +220,9 @@ var AuthPatterns = map[Ecosystem][]Pattern{
 var CommonSinks = []Pattern{
 	content("private-key", `-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`),
 	content("cloud-token", `\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b`),
+	content("jwt", `\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]+`),
+	content("basic-auth", `['"\x60](?i:basic)\s+[A-Za-z0-9+/]{12,}={0,2}['"\x60]`),
+	content("url-credentials", `://[^\s/:@'"<>{}$]+:[^\s/@'"<>{}$%]{3,}@`),
 	content("secret-literal", `(?i)[\w.-]*`+secretKey+`[\w.-]*["']?\s*[:=]\s*["'][^"'\s$<{%]{6,}["']`),
 }
 

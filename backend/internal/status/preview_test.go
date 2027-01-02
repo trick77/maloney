@@ -12,6 +12,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/maloney/internal/config"
+	"github.com/trick77/maloney/internal/evals"
 	"github.com/trick77/maloney/internal/llm"
 	"github.com/trick77/maloney/internal/store"
 )
@@ -57,6 +58,10 @@ func TestPreview(t *testing.T) {
 		},
 	}
 	seedPreview(t, d, now)
+	runs := t.TempDir()
+	d.Evals = evals.NewDir(runs)
+	instanceRun(t, runs, "2027-01-02", nil)
+	instanceRun(t, runs, "2027-01-03", func(r *evals.Report) { r.Prompts = "0123456789" })
 	mux := http.NewServeMux()
 	mux.Handle("/", Routes(d))
 	mux.Handle("/login", Login(LoginPage{Status: http.StatusOK, TokenPath: "/login", OIDCPath: "/auth/login"}))

@@ -28,16 +28,17 @@ import (
 // evalsPage is one request's page.
 type evalsPage struct {
 	frame
-	Origin     []span
-	Together   []tile
-	Kinds      []bar
-	Origins    []originRow
-	Rows       []runRow
-	Sizes      string
-	Unreadable []evals.Unreadable
-	Run        evalRun
-	Filter     filterView
-	Groups     []caseGroup
+	Origin       []span
+	Together     []tile
+	Kinds        []bar
+	Origins      []originRow
+	OriginFilter filterView
+	Rows         []runRow
+	Sizes        string
+	Unreadable   []evals.Unreadable
+	Run          evalRun
+	Filter       filterView
+	Groups       []caseGroup
 }
 
 // evalsRef is what this release ships: its cases, and the fingerprints a run is
@@ -77,7 +78,8 @@ type originRow struct {
 // runRow is a run in the table of all.
 type runRow struct {
 	Href, Date, Number      string
-	Origin, JSON, File      string
+	JSON, File              string
+	Origin                  cell
 	Set                     string // setReal or ""
 	Current, Incomplete     bool
 	Model, Effort           string
@@ -221,8 +223,9 @@ var shippedRef = sync.OnceValue(func() evalsRef {
 	return evalsRef{cases: cases, corpus: corpus, realCases: realCases, realCorpus: realCorpus, prompts: prompts}
 })
 
-// evalsView lays out what is recorded, runs[picked] with its cases.
-func evalsView(rec evals.Recorded, ref evalsRef, picked int, show caseChoice) evalsPage {
+// evalsView lays out what is recorded, runs[picked] with its cases. from narrows
+// the table of runs alone: every sum, and the run shown, is of all of them.
+func evalsView(rec evals.Recorded, ref evalsRef, picked int, show caseChoice, from originChoice) evalsPage {
 	runs := rec.Runs
 	p := evalsPage{Origin: originNote(rec, runs[picked], ref), Unreadable: rec.Unreadable,
 		Sizes: fmt.Sprintf("Standard: the model reads each case's files by themselves. Large: the files of each case with a flaw sit "+
@@ -230,9 +233,23 @@ func evalsView(rec evals.Recorded, ref evalsRef, picked int, show caseChoice) ev
 			"Production reads %s tokens at once by default.", thousandTokens(config.DefaultChunkTokens))}
 	prices := runPrices(runs)
 	for i, r := range runs {
+		if !from.keep(r) {
+			continue
+		}
 		row := newRunRow(r, prices[i], ref)
-		row.Href, row.Current = evalsHref(r.ID, show, "run"), i == picked
+		row.Href, row.Current = evalsHref(r.ID, show, from, "run"), i == picked
 		p.Rows = append(p.Rows, row)
+	}
+	p.OriginFilter = filterView{Label: "Origin"}
+	for _, o := range originChoices {
+		n := 0
+		for _, r := range runs {
+			if o.keep(r) {
+				n++
+			}
+		}
+		p.OriginFilter.Choices = append(p.OriginFilter.Choices, tabView{Label: o.label + " " + strconv.Itoa(n),
+			Href: evalsHref(runs[picked].ID, show, o, "runs"), Current: o.value == from.value})
 	}
 	p.Run = newEvalRun(runs[picked], prices[picked], ref, picked == 0)
 	all, models := evals.Together(runs), len(modelsOf(runs))
@@ -370,6 +387,14 @@ func originOf(r evals.StoredRun) string {
 	return originShipped
 }
 
+// originPill stands back for a shipped run: the instance's own are the few.
+func originPill(r evals.StoredRun) cell {
+	if r.Local {
+		return cell{Text: originOf(r), Class: "own"}
+	}
+	return cell{Text: originOf(r), Class: "quiet"}
+}
+
 // originRows are the sums per origin and of all, the numbers in full: rounded
 // ones would not add up.
 func originRows(runs []evals.StoredRun, prices []money) []originRow {
@@ -473,7 +498,7 @@ func runKinds(runs []evals.StoredRun, prices []money) []bar {
 func newRunRow(r evals.StoredRun, shown money, ref evalsRef) runRow {
 	t, spent := r.Totals, r.Spent()
 	row := runRow{Date: runDay(r), Number: "Run " + strconv.Itoa(r.Number), Model: r.Model, Effort: r.Effort,
-		Origin: originOf(r), JSON: runFileHref(r.ID), File: r.File,
+		Origin: originPill(r), JSON: runFileHref(r.ID), File: r.File,
 		Incomplete: !r.Complete(), Unanswered: r.Unanswered(),
 		Kind: runKind(r.ChunkTokens()), Answers: answers(r), Cases: casesText(t.Cases), Tested: tested(r, ref),
 		Caught: ratioOf(t.Caught, t.Seeded), Critical: ratioOf(t.CriticalCaught, t.CriticalExpected), Judge: ratioOf(t.AloneAgree, t.Alone),
@@ -555,7 +580,7 @@ func newEvalRun(r evals.StoredRun, shown money, ref evalsRef, latest bool) evalR
 	if !r.Complete() {
 		v.Pills = append(v.Pills, cell{Text: "Incomplete", Class: "warn"})
 	}
-	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"}, cell{Text: originOf(r), Class: "own"})
+	v.Pills = append(v.Pills, cell{Text: r.Model + " · " + r.Effort, Class: "on"}, originPill(r))
 
 	kind := []span{plain("Standard run, ")}
 	per := " per case"
@@ -1298,11 +1323,27 @@ var caseChoices = []caseChoice{
 	{"controls", "Controls", func(c caseView) bool { return c.control }},
 }
 
-// evalsHref is the page with the run and the cases picked, at the fragment.
-func evalsHref(run string, c caseChoice, fragment string) string {
+// originChoice is a value of the runs' filter, as caseChoice is of the cases'.
+type originChoice struct {
+	value, label string
+	keep         func(evals.StoredRun) bool
+}
+
+var originChoices = []originChoice{
+	{"all", "All", func(evals.StoredRun) bool { return true }},
+	{"instance", originLocal, func(r evals.StoredRun) bool { return r.Local }},
+	{"shipped", originShipped, func(r evals.StoredRun) bool { return !r.Local }},
+}
+
+// evalsHref is the page with the run, the cases and the runs' origin picked, at
+// the fragment.
+func evalsHref(run string, c caseChoice, from originChoice, fragment string) string {
 	q := url.Values{"run": {run}}
 	if c.value != caseChoices[0].value {
 		q.Set("cases", c.value)
+	}
+	if from.value != originChoices[0].value {
+		q.Set("origin", from.value)
 	}
 	u := url.URL{Path: evalsPath, RawQuery: q.Encode(), Fragment: fragment}
 	return u.String()
@@ -1329,7 +1370,8 @@ func noRun(nested bool) http.Handler {
 var noRunPage, noRunFile = noRun(false), noRun(true)
 
 // evals serves the page: ?run= picks a run by its id, evals.Newest without one,
-// ?cases= the cases, all of them for a value that is none of the choices.
+// ?cases= the cases and ?origin= the runs in the table, all of them for a value
+// that is none of the choices.
 func (d Deps) evals(ref evalsRef, read func() (evals.Recorded, error)) http.HandlerFunc {
 	ref.words = teamWording
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -1353,7 +1395,13 @@ func (d Deps) evals(ref evalsRef, read func() (evals.Recorded, error)) http.Hand
 				show = c
 			}
 		}
-		render(w, r, "evals.html", d.evalsPage(rec, ref, picked, show))
+		from := originChoices[0]
+		for _, o := range originChoices {
+			if o.value == q.Get("origin") {
+				from = o
+			}
+		}
+		render(w, r, "evals.html", d.evalsPage(rec, ref, picked, show, from))
 	}
 }
 
@@ -1382,8 +1430,8 @@ func (d Deps) evalsFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // evalsPage is the page with runs[picked] shown.
-func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseChoice) evalsPage {
-	p := evalsView(rec, ref, picked, show)
+func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseChoice, from originChoice) evalsPage {
+	p := evalsView(rec, ref, picked, show, from)
 	run, facts := p.Run, p.Facts
 	p.frame = d.baseFrame()
 	p.Title = evalsTab + "\u2002·\u2002Maloney"
@@ -1406,7 +1454,7 @@ func (d Deps) evalsPage(rec evals.Recorded, ref evalsRef, picked int, show caseC
 			}
 		}
 		p.Filter.Choices = append(p.Filter.Choices, tabView{Label: c.label + " " + strconv.Itoa(n),
-			Href: evalsHref(run.ID, c, "cases"), Current: c.value == show.value})
+			Href: evalsHref(run.ID, c, from, "cases"), Current: c.value == show.value})
 	}
 	for _, g := range run.groups {
 		kept := caseGroup{Label: g.Label, kind: g.kind}
